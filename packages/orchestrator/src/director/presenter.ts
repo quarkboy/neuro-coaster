@@ -1,0 +1,220 @@
+import type {
+  GuestsSummary,
+  InventedRideInfo,
+  ParkDate,
+  ParkSnapshot,
+  ResearchSummary,
+  RideSummary,
+  StaffSummary,
+  ZoneSummary,
+} from "@neuro-coaster/protocol";
+import type { ParkAnalysis } from "../world/analyzer.ts";
+import type { BuildCategory, InspectTopic } from "./schemas.ts";
+
+const MONTHS = ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct"];
+
+export function formatDollars(tenths: number): string {
+  const neg = tenths < 0;
+  const abs = Math.abs(tenths);
+  const dollars = abs / 10;
+  const formatted = Number.isInteger(dollars) ? dollars.toFixed(0) : dollars.toFixed(2);
+  return `${neg ? "-" : ""}$${formatted}`;
+}
+
+export function formatDate(date: ParkDate): string {
+  const m = MONTHS[date.month] ?? `M${date.month + 1}`;
+  return `${m} ${date.day}, Yr ${date.year}`;
+}
+
+export interface DirectorWorldView {
+  snapshot: ParkSnapshot;
+  rides: RideSummary[];
+  guests: GuestsSummary;
+  staff: StaffSummary[];
+  research: ResearchSummary;
+  analysis: ParkAnalysis;
+}
+
+export function formatParkBrief(world: DirectorWorldView): string {
+  const { snapshot, rides, analysis, guests } = world;
+  const lines = [
+    `Park: ${snapshot.parkName} (${snapshot.parkOpen ? "OPEN" : "CLOSED"}) | ${formatDate(snapshot.date)}`,
+    `Cash: ${formatDollars(snapshot.cash)} (Loan: ${formatDollars(snapshot.bankLoan)}/${formatDollars(snapshot.maxBankLoan)}) | Rating: ${snapshot.rating}/999 | Guests: ${snapshot.guests}`,
+    `Rides/Stalls: ${rides.length} | Weather: ${snapshot.weather.current} (${snapshot.weather.temperature}C)`,
+    `Objective: ${snapshot.scenario.objectiveType} (by Yr ${snapshot.scenario.objectiveYear}, status=${snapshot.scenario.status})`,
+  ];
+
+  if (analysis.bottlenecks.length > 0) {
+    lines.push(
+      `Alerts: ${analysis.bottlenecks
+        .slice(0, 3)
+        .map((b) => b.message)
+        .join(" | ")}`,
+    );
+  } else if (guests.topThoughts.length > 0) {
+    lines.push(
+      `Top guest thoughts: ${guests.topThoughts
+        .slice(0, 3)
+        .map((t) => `${t.type} (x${t.count})`)
+        .join(", ")}`,
+    );
+  }
+  lines.push(
+    "Controls: call start_build(category) to browse options, then start_build(category, item_number) to pick a site; hire staff with manage_staff; inspect details with inspect_park.",
+  );
+  return lines.join("\n");
+}
+
+export function formatInspectReport(topic: InspectTopic, world: DirectorWorldView): string {
+  const { snapshot, rides, guests, staff, research, analysis } = world;
+
+  switch (topic) {
+    case "finances":
+      return [
+        `Finances for ${snapshot.parkName}:`,
+        `- Cash: ${formatDollars(snapshot.cash)}`,
+        `- Bank loan: ${formatDollars(snapshot.bankLoan)} / max ${formatDollars(snapshot.maxBankLoan)}`,
+        `- Park value: ${formatDollars(snapshot.parkValue)} | Company value: ${formatDollars(snapshot.companyValue)}`,
+        `- Park entry fee: ${formatDollars(snapshot.entranceFee)}`,
+      ].join("\n");
+
+    case "guests": {
+      const lines = [
+        `Guests in park: ${guests.totalInPark} (Lost: ${guests.lostCount}, Hungry: ${guests.hungryCount}, Thirsty: ${guests.thirstyCount}, Toilet: ${guests.toiletCount}, Tired: ${guests.tiredCount}, Nauseous: ${guests.nauseousCount})`,
+      ];
+      if (guests.topThoughts.length > 0) {
+        lines.push(
+          "Top thoughts: " +
+            guests.topThoughts
+              .slice(0, 5)
+              .map((t) => {
+                const rideName =
+                  t.item !== 65535 ? rides.find((r) => r.id === t.item)?.name : undefined;
+                return rideName
+                  ? `${t.type} on "${rideName}" (${t.count})`
+                  : `${t.type} (${t.count})`;
+              })
+              .join(", "),
+        );
+      }
+      if (guests.sampleGuests.length > 0) {
+        lines.push(
+          "Sample guests: " +
+            guests.sampleGuests
+              .map((g) => `#${g.id} "${g.name}"${g.isLost ? " [LOST]" : ""}${g.topThought ? ` (${g.topThought})` : ""}`)
+              .join("; "),
+        );
+      }
+      return lines.join("\n");
+    }
+
+    case "rides": {
+      if (rides.length === 0) return "No rides or stalls built yet.";
+      return [
+        `Rides & Stalls (${rides.length}):`,
+        ...rides.map((r) => {
+          const price =
+            r.type === 35 && r.price[0] !== undefined && r.price[1] !== undefined
+              ? `${formatDollars(r.price[0])}/${formatDollars(r.price[1])}`
+              : r.price[0] !== undefined
+                ? formatDollars(r.price[0])
+                : "$0";
+          const customerLabel =
+            r.classification === "stall"
+              ? "sales"
+              : r.classification === "facility"
+                ? "visitors"
+                : "riders";
+          const ein =
+            r.excitement > 0
+              ? ` | E=${(r.excitement / 100).toFixed(2)} I=${(r.intensity / 100).toFixed(2)} N=${(r.nausea / 100).toFixed(2)}`
+              : "";
+          return `#${r.id} "${r.name}" [${r.classification}, ${r.status}] price=${price} profit=${formatDollars(r.totalProfit)} ${customerLabel}=${r.totalCustomers}${ein}`;
+        }),
+      ].join("\n");
+    }
+
+    case "staff": {
+      if (staff.length === 0) return "No staff hired yet.";
+      return [
+        `Staff (${staff.length}):`,
+        ...staff.map((s) => `#${s.id} "${s.name}" (${s.staffType}) at tile (${Math.floor(s.x / 32)},${Math.floor(s.y / 32)})`),
+      ].join("\n");
+    }
+
+    case "research":
+      return [
+        `Research funding level: ${research.funding}/3 | Priorities: ${research.priorities.join(", ") || "none"}`,
+        `Invented rides (${research.inventedRides.length}): ${research.inventedRides
+          .slice(0, 15)
+          .map((r) => `${r.name} [${r.category}]`)
+          .join(", ")}`,
+      ].join("\n");
+
+    case "scenario":
+      return [
+        `Scenario: ${snapshot.scenario.name} (${snapshot.scenario.filename})`,
+        `Status: ${snapshot.scenario.status} | Objective: ${snapshot.scenario.objectiveType}`,
+        `Targets: guests=${snapshot.scenario.objectiveGuests}, parkValue=${formatDollars(snapshot.scenario.objectiveParkValue)}, by Year ${snapshot.scenario.objectiveYear}`,
+      ].join("\n");
+
+    case "zones":
+      return formatZonesReport(analysis.zones);
+  }
+}
+
+function formatZonesReport(zones: ZoneSummary[]): string {
+  if (zones.length === 0) return "No owned zones available.";
+  return [
+    `Zones (${zones.length}):`,
+    ...zones.slice(0, 8).map(
+      (z) =>
+        `#${z.id} ${z.name} at (${z.centerX},${z.centerY}) — buildable=${z.buildableTiles} tiles, traffic=${z.trafficScore}, rides=[${z.rideIds.join(",")}]`,
+    ),
+  ].join("\n");
+}
+
+export interface BuildMenuOption {
+  number: number;
+  label: string;
+  rideItem?: InventedRideInfo;
+  td6Name?: string;
+}
+
+export function formatBuildCatalog(category: BuildCategory, options: BuildMenuOption[]): string {
+  if (options.length === 0) {
+    return `No unlocked or placeable options currently available in ${category}.`;
+  }
+  return [
+    `Available ${category} options (call start_build with category="${category}" and item_number):`,
+    ...options.map((o) => `${o.number}. ${o.label}`),
+  ].join("\n");
+}
+
+export interface SiteProposalView {
+  choice: number;
+  summary: string;
+}
+
+export function formatPlacementMenu(
+  menuId: number,
+  itemName: string,
+  proposals: SiteProposalView[],
+): string {
+  return [
+    `PLACEMENT_MODE (menu_id=${menuId}) for "${itemName}":`,
+    ...proposals.map((p) => `${p.choice}. ${p.summary}`),
+    `Call choose_site(menu_id=${menuId}, choice=1..${proposals.length}), preview_site, or cancel_build.`,
+  ].join("\n");
+}
+export function formatCrisisPrompt(crisis: {
+  eventId: number;
+  summary: string;
+  options: Array<{ choice: number; label: string }>;
+}): string {
+  return [
+    `PARK EVENT (event_id=${crisis.eventId}): ${crisis.summary}`,
+    ...crisis.options.map((o) => `${o.choice}. ${o.label}`),
+    `Call resolve_event(event_id=${crisis.eventId}, choice=1..${crisis.options.length}).`,
+  ].join("\n");
+}

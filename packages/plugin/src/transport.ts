@@ -1,0 +1,114 @@
+import {
+  PROTOCOL_VERSION,
+  encodeIpcLine,
+  parseIpcLine,
+  type IpcEventName,
+  type IpcRequest,
+  type IpcResponse,
+} from "@neuro-coaster/protocol";
+
+export type RequestHandler = (
+  req: IpcRequest,
+  reply: (res: IpcResponse) => void,
+) => void;
+
+/**
+ * Localhost-only NDJSON TCP listener bridging OpenRCT2 to the external orchestrator.
+ */
+export class PluginTransport {
+  private server: Listener | null = null;
+  private clients: Socket[] = [];
+
+  start(port: number, onRequest: RequestHandler): void {
+    const server = network.createListener();
+    this.server = server;
+
+    server.on("connection", (conn: Socket) => {
+      this.clients.push(conn);
+      let buf = "";
+
+      conn.on("data", (chunk: string) => {
+        buf += chunk;
+        let nl = buf.indexOf("\n");
+        while (nl !== -1) {
+          const rawLine = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          nl = buf.indexOf("\n");
+
+          if (!rawLine.trim()) {
+            continue;
+          }
+
+          let req: IpcRequest;
+          try {
+            const msg = parseIpcLine(rawLine);
+            if (msg.type !== "req") {
+              continue;
+            }
+            req = msg;
+          } catch (err) {
+            const errRes: IpcResponse = {
+              v: PROTOCOL_VERSION,
+              type: "res",
+              id: -1,
+              ok: false,
+              error: {
+                code: "BAD_REQUEST",
+                message: err instanceof Error ? err.message : String(err),
+              },
+            };
+            conn.write(encodeIpcLine(errRes));
+            continue;
+          }
+
+          onRequest(req, (res) => {
+            try {
+              conn.write(encodeIpcLine(res));
+            } catch {
+              // Ignore writes to a disconnected client socket.
+            }
+          });
+        }
+      });
+
+      const removeClient = (): void => {
+        this.clients = this.clients.filter((c) => c !== conn);
+      };
+      conn.on("close", removeClient);
+      conn.on("error", removeClient);
+    });
+
+    server.listen(port, "127.0.0.1");
+  }
+
+  broadcastEvent(event: IpcEventName, payload: unknown): void {
+    if (this.clients.length === 0) {
+      return;
+    }
+    const line = encodeIpcLine({
+      v: PROTOCOL_VERSION,
+      type: "evt",
+      event,
+      payload,
+    });
+    for (const client of this.clients) {
+      try {
+        client.write(line);
+      } catch {
+        // Disconnected clients are cleaned up by close/error handlers.
+      }
+    }
+  }
+
+  stop(): void {
+    if (this.server) {
+      try {
+        this.server.close();
+      } catch {
+        // Ignore close errors during teardown.
+      }
+      this.server = null;
+    }
+    this.clients = [];
+  }
+}

@@ -1,0 +1,287 @@
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * TD6 / RCT2 track design parser modeled directly after OpenRCT2's
+ * `SawyerCoding.cpp`, `RCT2.h`, `TD46.cpp`, and `T6Importer.cpp`.
+ */
+
+export interface Td6TrackElement {
+  type: number;
+  flags: number;
+  hasChain: boolean;
+  isInverted: boolean;
+  colourScheme: number;
+  stationIndex: number;
+  brakeBoosterSpeed: number;
+  seatRotation: number;
+}
+
+export interface Td6EntranceElement {
+  tileX: number;
+  tileY: number;
+  zUnits: number;
+  direction: number;
+  isExit: boolean;
+}
+
+export interface ParsedTd6 {
+  name: string;
+  filePath?: string;
+  rideType: number;
+  rideMode: number;
+  vehicleObjectId: string;
+  numberOfTrains: number;
+  numberOfCarsPerTrain: number;
+  minWaitingTime: number;
+  maxWaitingTime: number;
+  operationSetting: number;
+  departFlags: number;
+  liftHillSpeed: number;
+  numCircuits: number;
+  spaceRequiredX: number;
+  spaceRequiredY: number;
+  excitement: number;
+  intensity: number;
+  nausea: number;
+  isMaze: boolean;
+  version: "td6" | "td7";
+  trackElements: Td6TrackElement[];
+  entranceElements: Td6EntranceElement[];
+}
+
+const TD6_HEADER_SIZE = 0xa3;
+const ROTATION_CONTROL_TOGGLE_ALIAS = 256;
+
+/** Track element types that carry a brake/booster speed in TD6 flags. */
+const TRACK_TYPES_WITH_SPEED = new Set<number>([
+  99,  // brakes
+  100, // booster
+  172, // blockBrakes (TD7 only; TD6 uses default)
+]);
+
+const STATION_TRACK_TYPES = new Set<number>([
+  1, // endStation
+  2, // beginStation
+  3, // middleStation
+]);
+
+export function decodeSawyerRle(fileBytes: Uint8Array): Uint8Array {
+  if (fileBytes.length < 5) {
+    throw new Error("TD6 file too small");
+  }
+  // Last 4 bytes are the file checksum.
+  const srcLen = fileBytes.length - 4;
+  const out: number[] = [];
+
+  for (let i = 0; i < srcLen; i++) {
+    const code = fileBytes[i];
+    if (code & 0x80) {
+      i++;
+      if (i >= srcLen) {
+        throw new Error("Truncated TD6 RLE run");
+      }
+      const count = 257 - code;
+      const val = fileBytes[i];
+      for (let k = 0; k < count; k++) {
+        out.push(val);
+      }
+    } else {
+      const literalCount = code + 1;
+      for (let k = 0; k < literalCount; k++) {
+        i++;
+        if (i >= srcLen) {
+          throw new Error("Truncated TD6 RLE literal");
+        }
+        out.push(fileBytes[i]);
+      }
+    }
+  }
+
+  return new Uint8Array(out);
+}
+
+function readLegacyObjectIdentifier(buf: Uint8Array, offset: number): string {
+  // RCTObjectEntry: 4-byte flags, 8-byte ASCII name, 4-byte checksum.
+  let raw = "";
+  for (let i = 0; i < 8; i++) {
+    raw += String.fromCharCode(buf[offset + 4 + i]);
+  }
+  return raw.trim();
+}
+
+export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string): ParsedTd6 {
+  const data = decodeSawyerRle(fileBytes);
+  if (data.length < TD6_HEADER_SIZE + 2) {
+    throw new Error(`Decompressed TD6 "${name}" smaller than header`);
+  }
+
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+
+  const rideType = view.getUint8(0x00);
+  const rideMode = view.getUint8(0x06);
+  const versionAndColour = view.getUint8(0x07);
+  const versionBits = versionAndColour >> 2;
+  if (versionBits !== 2 && versionBits !== 3) {
+    throw new Error(`Unsupported TD6 version bits (${versionBits}) in "${name}"`);
+  }
+  const version: "td6" | "td7" = versionBits === 3 ? "td7" : "td6";
+
+  const departFlags = view.getUint8(0x4b);
+  const numberOfTrains = view.getUint8(0x4c);
+  const numberOfCarsPerTrain = view.getUint8(0x4d);
+  const minWaitingTime = view.getUint8(0x4e);
+  const maxWaitingTime = view.getUint8(0x4f);
+  const operationSetting = view.getUint8(0x50);
+  const excitement = view.getUint8(0x5b) * 10;
+  const intensity = view.getUint8(0x5c) * 10;
+  const nausea = view.getUint8(0x5d) * 10;
+  const vehicleObjectId = readLegacyObjectIdentifier(data, 0x70);
+  const spaceRequiredX = view.getUint8(0x80);
+  const spaceRequiredY = view.getUint8(0x81);
+  const liftAndCircuits = view.getUint8(0xa2);
+  const liftHillSpeed = liftAndCircuits & 0x1f;
+  const numCircuits = liftAndCircuits >> 5;
+
+  // RIDE_TYPE_MAZE = 20
+  const isMaze = rideType === 20;
+  let pos = TD6_HEADER_SIZE;
+  const trackElements: Td6TrackElement[] = [];
+  const entranceElements: Td6EntranceElement[] = [];
+
+  if (isMaze) {
+    while (pos + 4 <= data.length) {
+      const all = view.getUint32(pos, true);
+      pos += 4;
+      if (all === 0) break;
+    }
+  } else {
+    const isWildMouse = rideType === 54 || rideType === 94;
+    if (version === "td7") {
+      while (pos + 2 <= data.length) {
+        const type = view.getUint16(pos, true);
+        if (type === 0xffff) {
+          pos += 2;
+          break;
+        }
+        const flags = view.getUint8(pos + 2);
+        pos += 3;
+        trackElements.push(decodeElement(type, flags, "td7"));
+      }
+    } else {
+      while (pos < data.length) {
+        const rawType = view.getUint8(pos);
+        if (rawType === 0xff) {
+          pos += 1;
+          break;
+        }
+        if (pos + 2 > data.length) break;
+        const flags = view.getUint8(pos + 1);
+        pos += 2;
+        const type = isWildMouse && rawType === 0xfc ? ROTATION_CONTROL_TOGGLE_ALIAS : rawType;
+        trackElements.push(decodeElement(type, flags, "td6"));
+      }
+    }
+
+    while (pos < data.length) {
+      const zByte = view.getInt8(pos);
+      if ((zByte & 0xff) === 0xff) {
+        pos += 1;
+        break;
+      }
+      if (pos + 6 > data.length) break;
+      const dirByte = view.getUint8(pos + 1);
+      const px = view.getInt16(pos + 2, true);
+      const py = view.getInt16(pos + 4, true);
+      pos += 6;
+
+      entranceElements.push({
+        tileX: Math.trunc(px / 32),
+        tileY: Math.trunc(py / 32),
+        zUnits: zByte === -128 ? -1 : zByte,
+        direction: dirByte & 0x03,
+        isExit: (dirByte >> 7) !== 0,
+      });
+    }
+  }
+
+  return {
+    name,
+    filePath,
+    rideType,
+    rideMode,
+    vehicleObjectId,
+    numberOfTrains,
+    numberOfCarsPerTrain,
+    minWaitingTime,
+    maxWaitingTime,
+    operationSetting,
+    departFlags,
+    liftHillSpeed,
+    numCircuits,
+    spaceRequiredX,
+    spaceRequiredY,
+    excitement,
+    intensity,
+    nausea,
+    isMaze,
+    version,
+    trackElements,
+    entranceElements,
+  };
+}
+
+function decodeElement(
+  type: number,
+  flags: number,
+  version: "td6" | "td7",
+): Td6TrackElement {
+  let stationIndex = 0;
+  let brakeBoosterSpeed = 30;
+  let seatRotation = 4;
+
+  if (STATION_TRACK_TYPES.has(type)) {
+    stationIndex = flags & 0x0f;
+  } else {
+    const speedOrRot = flags & 0x0f;
+    if (TRACK_TYPES_WITH_SPEED.has(type) && (type !== 172 || version === "td7")) {
+      brakeBoosterSpeed = speedOrRot << 1;
+    } else {
+      seatRotation = speedOrRot;
+    }
+  }
+
+  return {
+    type,
+    flags,
+    hasChain: (flags & 0x80) !== 0,
+    isInverted: (flags & 0x40) !== 0,
+    colourScheme: (flags & 0x30) >> 4,
+    stationIndex,
+    brakeBoosterSpeed,
+    seatRotation,
+  };
+}
+
+export function scanTd6Directory(tracksDir: string): ParsedTd6[] {
+  if (!fs.existsSync(tracksDir)) {
+    return [];
+  }
+  const results: ParsedTd6[] = [];
+  const entries = fs.readdirSync(tracksDir, { withFileTypes: true });
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    if (!/\.td[67]$/i.test(ent.name)) continue;
+    const fullPath = path.join(tracksDir, ent.name);
+    try {
+      const bytes = fs.readFileSync(fullPath);
+      const parsed = parseTd6(bytes, ent.name.replace(/\.td[67]$/i, ""), fullPath);
+      if (!parsed.isMaze && parsed.trackElements.length > 0 && parsed.entranceElements.length >= 2) {
+        results.push(parsed);
+      }
+    } catch {
+      // Skip corrupt/unsupported track files gracefully.
+    }
+  }
+  return results;
+}
