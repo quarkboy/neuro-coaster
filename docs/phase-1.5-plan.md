@@ -79,7 +79,7 @@ Phase 1 was refactored so the motor is an implementation of existing seams rathe
 
 ## 3. OpenRCT2 `v0.5.7` Surgical C++ Patch Details
 
-Kept strictly inside `src/openrct2-ui/` (plus minimal shared lookup hooks if needed) so `libopenrct2` headless simulation remains untouched and cleanly diffed in `openrct2/patches/0001-neuro-motor.patch`:
+Kept strictly inside `src/openrct2-ui/` so `libopenrct2` headless simulation remains untouched and cleanly diffed in `openrct2/patches/0001-neuro-motor.patch`. §3.1–3.3 are the design; **§3.4 is the API as built in Milestone 1.5.1** and is what the plugin adapter should be written against.
 
 ### 3.1 60fps Virtual Cursor & Ripple Renderer
 - **Hook:** `UiContext::Draw(RenderTarget& rt)` in `src/openrct2-ui/UiContext.cpp` (executed after `de.PaintWindows()` and `Painter` overlays, covering both Software and OpenGL renderers).
@@ -104,6 +104,38 @@ Registered as `globalThis.neuroMotor` in `src/openrct2-ui/scripting/UiExtensions
   - `Finances.cpp` & `Research.cpp`: `WIDX_CLOSE`, `WIDX_TAB_1..6`, `WIDX_LOAN_INCREASE`, `WIDX_LOAN_DECREASE`, `WIDX_CAMPAIGN_1..6`, `WIDX_RESEARCH_FUNDING_DROPDOWN_BUTTON`.
 - **`clickWidget(kind, number, widgetKey, opts)`:** Visually presses the widget (and optionally triggers safe UI navigation callbacks like tab switches, close `X`, patrol preview toggle, or zoom/rotate toolbar buttons) alongside `Audio::Play(SoundId::click1, ...)`.
 - **`worldToScreen(x, y, z)`:** Projects tile/world `(x, y, z)` through `Translate3DTo2DWithZ(vp->rotation, ...)` and `ui.mainViewport` bounds/zoom into live window pixel coordinates so cursor clicks track isometric terrain elevation accurately even after camera pans/rotations.
+
+### 3.4 `globalThis.neuroMotor` As Built (API version 1)
+
+Present only in the patched GUI binary; `typeof neuroMotor === "undefined"` in stock builds and in `openrct2-cli`. All coordinates are screen pixels unless stated. Nothing here blocks: animations advance in `UiContext::Draw`, and the caller learns that one has finished by reading `state()`.
+
+| Call | Behaviour |
+|---|---|
+| `version` | `1`. |
+| `state()` | `{ visible, x, y, cursor, pressed, moving, moveId, panning, panId, widgetPressed, screenWidth, screenHeight }`. `moving` / `panning` turn false when the latest `moveTo` / `panTo` ends or is cancelled. |
+| `setCursor({ visible?, x?, y?, cursor? })` | Sets any of these at once. Giving a position stops a running move. |
+| `moveTo({ x, y, durationMs, controlX?, controlY?, easing?, cursor? })` | Quadratic Bezier from the current position; the control point is absolute and defaults to the midpoint (a straight line). Shows the cursor. Returns the move id. |
+| `press({ sound? })`, `release()`, `click({ sound?, holdMs? })` | Press offset and ripple at the cursor, with `click1` unless `sound: false`. `click` releases by itself after `holdMs` (default 60). These never click anything in the game. |
+| `panTo({ x, y, z, durationMs, easing? })` or `panTo({ left, top, ... })` | Glides the main viewport so the world position (world units, 32 per tile) is centred, or to a raw view position. Returns the pan id, or `null` without a main viewport. |
+| `cancel()` | Stops the running move and pan where they are. |
+| `openWindow(kind, { id?, tab? })` | Opens the window, or brings an open one forward without resetting its page. `tab` is a zero-based page and is switched the way a click on the tab would. Returns `{ kind, number, x, y, width, height, page }` or `null`. |
+| `inspectWindow(kind, number?)` | The same fields plus `widgets`, keyed by name: `{ onPage, page?, index, left, top, right, bottom, isVisible, isDisabled, isPressed }`. Widget indices are reused between pages, so a widget of another page has `onPage: false` and no rectangle. `null` if the window is not open. |
+| `clickWidget(kind, number, key, { activate?, sound?, holdMs? })` | Shows the widget pressed for `holdMs` (default 100) with `click1`. With `activate: true` it also runs the window's own mouse-down and mouse-up handlers, exactly as a real click would, **including any game action behind the button**; without it nothing but the look changes. Returns `false` if the window is closed or the widget is off-page, hidden or disabled. |
+| `closeWindow(kind, number?)` | Closes it; `false` if it was not open. |
+| `worldToScreen({ x, y, z })` | `{ x, y, visible }` for a world position in the main viewport. |
+
+- **Cursor names:** `arrow`, `hand_point`, `hand_open`, `hand_closed`, `path_down`, `house_down`, `entrance_down`, `bulldozer`, `dig_down`, `water_down`, `cross_hair`, `picker`, `up_arrow`, `up_down_arrow`, `diagonal_arrows`, `tree_down`, `fountain_down`, `statue_down`, `bench_down`, `bin_down`, `lamppost_down`, `fence_down`, `flower_down`, `volcano_down`, `walk_down`, `paint_down`, `zzz`.
+- **Easing names:** `minimum_jerk` (default), `linear`, `ease_out`, `ease_in_out`.
+- **Window kinds:** `top_toolbar`, `ride` (`id` = ride id), `staff_list`, `staff` (`id` = entity id; guests are refused), `finances`, `research`, `construct_ride`, `footpath`, `park`. `number` is that same id for `ride` and `staff` and may be omitted for the others.
+- **Widget keys** (each table lives next to the window's own widget enum, so a renamed or removed widget fails the build):
+  - `top_toolbar`: `pause`, `zoom_out`, `zoom_in`, `rotate_anti_clockwise`, `rotate_clockwise`, `map`, `path`, `construct_ride`, `rides`, `park`, `staff`, `guests`, `finances`, `research`, `news`.
+  - `ride`: `close`, `tab_1`…`tab_10`; main page `open`, `construction`, `rename`, `locate`, `demolish`, `close_light`, `simulate_light`, `test_light`, `open_light`; income page (8) `primary_price`, `primary_price_increase`, `primary_price_decrease`, `secondary_price`, `secondary_price_increase`, `secondary_price_decrease`.
+  - `staff_list`: `close`, `tab_1`…`tab_4` (also `handymen_tab`, `mechanics_tab`, `security_tab`, `entertainers_tab`), `list`, `hire`, `show_patrol_area`, `map`.
+  - `staff`: `close`, `tab_1`…`tab_3`; overview page `pickup`, `patrol`, `rename`, `locate`, `fire`; options page (1) `checkbox_1`…`checkbox_4`.
+  - `finances`: `close`, `tab_1`…`tab_6`; summary page `loan`, `loan_increase`, `loan_decrease`; marketing page (4) `campaign_1`…`campaign_6`; research page (5) `research_funding`, `research_funding_dropdown`.
+  - `research`: `close`, `tab_1`, `tab_2`; funding page (1) `research_funding`, `research_funding_dropdown`.
+  - `construct_ride`, `footpath`, `park`: `close` only.
+- **Notes for the choreographer:** a tab can be disabled (the income tab was for the self-test's trackless ride), and `openWindow` then leaves the page alone, so check the returned `page`. `activate` on a dropdown button opens the dropdown but leaves nobody to close it, so press those visually and apply the change through a game action. The cursor is only drawn while a park is being played. Frames follow the game's own frame rate, so the launcher should set `uncap_fps = true` for motion above 40 fps.
 
 ---
 
@@ -143,7 +175,7 @@ All timings below reflect default `motorSpeed = 1.0` (linearly scaled by `1 / mo
 - Add `scripts/build-openrct2.sh` to compile `vendor/openrct2-src` (`v0.5.7`) into `vendor/openrct2-build/` via CMake + Ninja.
 - Implement `src/openrct2-ui/scripting/NeuroMotor.{h,cpp}` (virtual cursor bitmap overlay in `UiContext::Draw`, 60fps Bezier/viewport interpolation, native window open/inspect/widget-click helpers, `Translate3DTo2DWithZ` projection, `SoundId::click1` audio) and wire into `UiExtensions.cpp`.
 - Export clean patch to `openrct2/patches/0001-neuro-motor.patch` (never commit compiled binaries).
-- **Gate:** `scripts/build-openrct2.sh` builds cleanly; launching `vendor/openrct2-build/openrct2` passes GUI plugin load + interactive `neuroMotor` self-test showing virtual cursor, ripple, audio click, and native window inspect/click.
+- **Gate:** `scripts/build-openrct2.sh` builds cleanly; launching `vendor/openrct2-build/openrct2` passes GUI plugin load + interactive `neuroMotor` self-test (`scripts/motor-selftest.sh`) showing virtual cursor, ripple, audio click, and native window inspect/click.
 
 ### Milestone 1.5.2 — Protocol, Plugin Adapter & Orchestrator `motor/` Core
 - Extend `packages/protocol/src/actions.ts` and the `IpcMethodMap` / `IpcEventMap` in `ipc.ts` with `motor_*` RPCs (`motor_capabilities`, `motor_cursor`, `motor_pan`, `motor_open_window`, `motor_inspect_window`, `motor_click_widget`, `motor_world_to_screen`, `motor_idle`, `motor_cancel`) and the `motor_done` event. Animated calls return immediately and complete by event (§2.1).

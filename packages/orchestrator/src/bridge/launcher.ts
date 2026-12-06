@@ -43,6 +43,8 @@ export class OpenRct2Launcher {
     const configIni = [
       "[general]",
       `game_path = "${this.config.rct2DataPath}"`,
+      // The streamer's real mouse must not drag the view around; arrow keys still scroll.
+      "edge_scrolling = false",
       "",
       "[network]",
       "advertise = false",

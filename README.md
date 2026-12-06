@@ -16,6 +16,17 @@ You can fetch and extract the pinned OpenRCT2 `v0.5.7` AppImage into `./vendor/o
 ./scripts/setup-openrct2.sh
 ```
 
+### Patched OpenRCT2 build (Phase 1.5)
+
+The Phase 1.5 virtual cursor needs a small patch to OpenRCT2's UI, so the game is built from source. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
+
+```bash
+./scripts/build-openrct2.sh     # clones v0.5.7, applies openrct2/patches/*.patch, builds into vendor/openrct2-build/
+./scripts/motor-selftest.sh     # opens the patched game and runs the neuroMotor self-test on screen
+```
+
+Point the orchestrator at the result with `OPENRCT2_BIN=./vendor/openrct2-build/openrct2` and `OPENRCT2_CLI_BIN=./vendor/openrct2-build/openrct2-cli` (in `.env`). Game data still comes from the AppImage fetched by `setup-openrct2.sh`. To change the patch, edit `vendor/openrct2-src`, rebuild, and re-export it with `git -C vendor/openrct2-src add -N src && git -C vendor/openrct2-src diff > openrct2/patches/0001-neuro-motor.patch`.
+
 ## Setup & Verification
 
 ```bash
@@ -87,6 +98,7 @@ When running `watch` or `headless`:
   - `stage/`: camera, tile highlight, and build pacing (headless and GUI implementations)
   - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine, build executor, auto-camera, `MockDirector`
   - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
-- `scripts/`: Setup, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
+- `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
+- `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it, and the `neuroMotor` self-test plugin
 - `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests
 - `docs/`: Investigations, Phase 1 plan, and IPC/Neuro protocol notes
