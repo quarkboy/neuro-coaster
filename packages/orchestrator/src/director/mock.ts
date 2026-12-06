@@ -7,6 +7,8 @@ export interface MockDirectorOptions {
   thinkMs?: number;
   stepIntervalMs?: number;
   loop?: boolean;
+  /** When true, includes a `custom_coaster` build sequence in the deterministic plan. */
+  customCoaster?: boolean;
 }
 
 export interface MockDirectorStats {
@@ -24,9 +26,11 @@ interface OutboundFrame {
   data?: Record<string, unknown>;
 }
 
+type BuildCat = "gentle_ride" | "shop_stall" | "thrill_ride" | "prebuilt_coaster" | "custom_coaster";
+
 type PlanStep =
-  | { type: "browse"; category: "gentle_ride" | "shop_stall" | "thrill_ride" | "prebuilt_coaster" }
-  | { type: "build"; category: "gentle_ride" | "shop_stall" | "thrill_ride" | "prebuilt_coaster"; itemNumber: number }
+  | { type: "browse"; category: BuildCat }
+  | { type: "build"; category: BuildCat; itemNumber: number }
   | { type: "hire"; action: "hire_handyman" | "hire_mechanic" }
   | { type: "loan"; deltaDollars: number }
   | { type: "ad"; campaign: "park_ads" }
@@ -78,21 +82,10 @@ export class MockDirector {
   private loopCycle = 0;
   private loopHires = 0;
   private loopBuildOffsets = new Map<string, number>();
+  private coasterFixAttempts = 0;
+  private coasterAddAttempts = 0;
 
-  private readonly queue: PlanStep[] = [
-    { type: "browse", category: "gentle_ride" },
-    { type: "build", category: "gentle_ride", itemNumber: 1 },
-    { type: "browse", category: "shop_stall" },
-    { type: "build", category: "shop_stall", itemNumber: 1 },
-    { type: "hire", action: "hire_handyman" },
-    { type: "hire", action: "hire_mechanic" },
-    { type: "browse", category: "thrill_ride" },
-    { type: "build", category: "thrill_ride", itemNumber: 1 },
-    { type: "loan", deltaDollars: 8000 },
-    { type: "browse", category: "prebuilt_coaster" },
-    { type: "build", category: "prebuilt_coaster", itemNumber: 1 },
-    { type: "ad", campaign: "park_ads" },
-  ];
+  private readonly queue: PlanStep[];
   private queueIdx = 0;
 
   private stats: MockDirectorStats = {
@@ -109,6 +102,26 @@ export class MockDirector {
     this.thinkMs = options.thinkMs ?? 0;
     this.stepIntervalMs = options.stepIntervalMs ?? 80;
     this.loop = options.loop ?? false;
+    this.queue = [
+      { type: "browse", category: "gentle_ride" },
+      { type: "build", category: "gentle_ride", itemNumber: 1 },
+      { type: "browse", category: "shop_stall" },
+      { type: "build", category: "shop_stall", itemNumber: 1 },
+      { type: "hire", action: "hire_handyman" },
+      { type: "hire", action: "hire_mechanic" },
+      { type: "browse", category: "thrill_ride" },
+      { type: "build", category: "thrill_ride", itemNumber: 1 },
+      { type: "loan", deltaDollars: 8000 },
+      { type: "browse", category: "prebuilt_coaster" },
+      { type: "build", category: "prebuilt_coaster", itemNumber: 1 },
+      ...(options.customCoaster
+        ? ([
+            { type: "browse", category: "custom_coaster" },
+            { type: "build", category: "custom_coaster", itemNumber: 1 },
+          ] satisfies PlanStep[])
+        : []),
+      { type: "ad", campaign: "park_ads" },
+    ];
   }
 
   getPort(): number {
@@ -199,7 +212,7 @@ export class MockDirector {
       ) {
         this.awaitingPlacementPrompt = false;
       }
-      if (/Built|Extended|Failed|Could not|Missing TD6|Cancelled/i.test(msg)) {
+      if (/Built|Extended|Failed|Could not|Missing TD6|Cancelled|Finished|Scrapped/i.test(msg)) {
         this.awaitingBuildComplete = false;
       }
       if (
@@ -255,12 +268,84 @@ export class MockDirector {
   private respondToForce(actionNames: string[], state: string): void {
     if (this.closed || !this.hasActiveForce) return;
 
+    if (actionNames.includes("add_element")) {
+      const stepMatch = state.match(/step_id=(\d+)/);
+      const stepId = stepMatch ? Number.parseInt(stepMatch[1], 10) : 1;
+      const sectionsMatch = state.match(/Sections:\s*(\d+)/);
+      const sections = sectionsMatch ? Number.parseInt(sectionsMatch[1], 10) : 0;
+
+      if (state.includes("CIRCUIT CLOSED")) {
+        const hasFatal = state.includes("[FATAL]");
+        const fixMatch = state.match(/fix_id=(\d+)/);
+        if (hasFatal && fixMatch && this.coasterFixAttempts < 3) {
+          this.coasterFixAttempts++;
+          this.hasActiveForce = false;
+          this.sendAction("apply_fix", {
+            step_id: stepId,
+            fix_id: Number.parseInt(fixMatch[1], 10),
+          });
+          return;
+        }
+        this.coasterFixAttempts = 0;
+        this.coasterAddAttempts = 0;
+        const num = this.buildSeq++;
+        this.hasActiveForce = false;
+        this.awaitingBuildComplete = true;
+        this.sendAction("finish_coaster", {
+          name: `Mock Custom ${num}`,
+          open_immediately: true,
+          save_td6: true,
+        });
+        return;
+      }
+
+      const optionLines = state
+        .split("\n")
+        .map((line) => {
+          const m = line.match(/^(\d+)\.\s+(.+)$/);
+          return m ? { choice: Number.parseInt(m[1], 10), text: m[2]! } : null;
+        })
+        .filter((x): x is { choice: number; text: string } => x !== null);
+
+      const closeOpt = optionLines.find((o) => /Close circuit/i.test(o.text));
+      if (closeOpt && (sections >= 2 || !optionLines.some((o) => o !== closeOpt))) {
+        this.hasActiveForce = false;
+        this.sendAction("add_element", { step_id: stepId, choice: closeOpt.choice });
+        return;
+      }
+
+      if (this.coasterAddAttempts >= 12 || optionLines.length === 0) {
+        this.coasterFixAttempts = 0;
+        this.coasterAddAttempts = 0;
+        this.hasActiveForce = false;
+        this.sendAction("scrap_coaster", {});
+        return;
+      }
+
+      this.coasterAddAttempts++;
+      const nonClose = optionLines.filter((o) => !/Close circuit/i.test(o.text));
+      const clean = nonClose.filter((o) => !/\[WARN:/i.test(o.text));
+      const pool = clean.length > 0 ? clean : nonClose;
+      const pick =
+        sections === 0
+          ? (pool.find((o) => /lift/i.test(o.text)) ?? pool[0])
+          : sections === 1
+            ? (pool.find((o) => /drop/i.test(o.text)) ?? pool[0])
+            : (pool.find((o) => /hill|turn|loop|banked/i.test(o.text)) ?? pool[0]);
+
+      this.hasActiveForce = false;
+      this.sendAction("add_element", { step_id: stepId, choice: pick?.choice ?? 1 });
+      return;
+    }
+
     if (actionNames.includes("choose_site")) {
       const m = state.match(/menu_id=(\d+)/);
       const menuId = m ? Number.parseInt(m[1], 10) : 1;
       const num = this.buildSeq++;
       const nameMatch = state.match(/for "([^"]+)"/);
       const baseName = nameMatch ? nameMatch[1].slice(0, 20) : "Attraction";
+      this.coasterFixAttempts = 0;
+      this.coasterAddAttempts = 0;
       this.hasActiveForce = false;
       this.awaitingBuildComplete = true;
       this.sendAction("choose_site", {
@@ -393,7 +478,13 @@ export class MockDirector {
     // cancel_build is complete once acknowledged; everything else reports back.
     this.awaitingOutcome = name !== "cancel_build";
     this.stats.actionsSent++;
-    if (name === "choose_site" || name === "resolve_event") {
+    if (
+      name === "choose_site" ||
+      name === "resolve_event" ||
+      name === "add_element" ||
+      name === "apply_fix" ||
+      name === "finish_coaster"
+    ) {
       this.stats.forcesAnswered++;
     }
     sock.send(

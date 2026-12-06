@@ -5,6 +5,13 @@ import {
   parseIpcLine,
   type CameraFocusParams,
   type CameraFocusResult,
+  type CoasterCapabilitiesResult,
+  type CoasterExportTd6Params,
+  type CoasterExportTd6Result,
+  type CoasterRideSpecParams,
+  type CoasterRideSpecResult,
+  type CoasterSimRequest,
+  type CoasterSimResult,
   type EngineActionCall,
   type ExecuteBatchResult,
   type GetMapTilesParams,
@@ -284,6 +291,22 @@ export class IpcClient {
 
   updateHud(params: HudStateParams): Promise<HudStateResult> {
     return this.request("update_hud", params);
+  }
+
+  coasterCapabilities(): Promise<CoasterCapabilitiesResult> {
+    return this.request("coaster_capabilities", {});
+  }
+
+  coasterRideSpec(params: CoasterRideSpecParams): Promise<CoasterRideSpecResult> {
+    return this.request("coaster_ride_spec", params);
+  }
+
+  coasterSimulate(params: CoasterSimRequest): Promise<CoasterSimResult> {
+    return this.request("coaster_simulate", params);
+  }
+
+  coasterExportTd6(params: CoasterExportTd6Params): Promise<CoasterExportTd6Result> {
+    return this.request("coaster_export_td6", params);
   }
 
   close(): void {

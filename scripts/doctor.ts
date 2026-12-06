@@ -14,23 +14,36 @@ import { loadConfig, type AppConfig } from "../packages/orchestrator/src/config.
  */
 function reportPatchedBuild(config: AppConfig): void {
   const rel = (p: string): string => path.relative(config.rootDir, p) || ".";
-  const built = fs.existsSync(config.openrct2PatchedGuiBin);
-  const using = { configured: "OPENRCT2_BIN", patched: "the patched build", stock: "the stock build" }[config.openrct2GuiBinSource];
-  console.log(`[doctor] watch will run ${rel(config.openrct2GuiBin)} (${using}); cursor speed ${config.motorSpeed === 0 ? "0 (instant)" : `${config.motorSpeed}x`}`);
+  const builtGui = fs.existsSync(config.openrct2PatchedGuiBin);
+  const builtCli = fs.existsSync(config.openrct2PatchedCliBin);
+  const usingGui = { configured: "OPENRCT2_BIN", patched: "the patched build", stock: "the stock build" }[config.openrct2GuiBinSource];
+  const usingCli = { configured: "OPENRCT2_CLI_BIN", patched: "the patched build", stock: "the stock build" }[config.openrct2CliBinSource];
+  console.log(`[doctor] watch will run ${rel(config.openrct2GuiBin)} (${usingGui}); cursor speed ${config.motorSpeed === 0 ? "0 (instant)" : `${config.motorSpeed}x`}`);
+  console.log(`[doctor] headless/bench will run ${rel(config.openrct2CliBin)} (${usingCli})`);
 
-  if (!built) {
-    console.log("[doctor] NOTE no patched build: no on-screen cursor, actions are applied directly. Build it with scripts/build-openrct2.sh");
+  if (!builtGui && !builtCli) {
+    console.log("[doctor] NOTE no patched build: no on-screen cursor or scratch coaster sim. Build it with scripts/build-openrct2.sh");
     return;
   }
   if (config.openrct2GuiBinSource === "configured" && config.openrct2GuiBin !== config.openrct2PatchedGuiBin) {
-    console.log(`[doctor] NOTE a patched build exists at ${rel(config.openrct2PatchedGuiBin)} but OPENRCT2_BIN points elsewhere; unset it to use the patched build`);
+    console.log(`[doctor] NOTE a patched GUI build exists at ${rel(config.openrct2PatchedGuiBin)} but OPENRCT2_BIN points elsewhere; unset it to use the patched build`);
+  }
+  if (config.openrct2CliBinSource === "configured" && config.openrct2CliBin !== config.openrct2PatchedCliBin) {
+    console.log(`[doctor] NOTE a patched CLI build exists at ${rel(config.openrct2PatchedCliBin)} but OPENRCT2_CLI_BIN points elsewhere; unset it to use the patched build`);
   }
 
   const srcDir = path.join(config.rootDir, "vendor/openrct2-src");
   const patchDir = path.join(config.rootDir, "openrct2/patches");
   const patches = fs.readdirSync(patchDir).filter((f) => f.endsWith(".patch")).sort();
-  const binTime = fs.statSync(config.openrct2PatchedGuiBin).mtimeMs;
-  let current = true;
+  const refBin = builtGui ? config.openrct2PatchedGuiBin : config.openrct2PatchedCliBin;
+  const binTime = Math.min(
+    builtGui ? fs.statSync(config.openrct2PatchedGuiBin).mtimeMs : Infinity,
+    builtCli ? fs.statSync(config.openrct2PatchedCliBin).mtimeMs : Infinity,
+  );
+  let current = builtGui && builtCli;
+  if (!builtGui || !builtCli) {
+    console.log("[doctor] NOTE only one patched binary exists; run scripts/build-openrct2.sh to build both openrct2 and openrct2-cli");
+  }
   for (const name of patches) {
     const patch = path.join(patchDir, name);
     const applied = spawnSync("git", ["-C", srcDir, "apply", "--reverse", "--check", patch], { stdio: "ignore" }).status === 0;
@@ -39,16 +52,16 @@ function reportPatchedBuild(config: AppConfig): void {
       current = false;
       continue;
     }
-    // The binary must be newer than every source file the patch touches.
+    // The binaries must be newer than every source file the patch touches.
     const touched = [...fs.readFileSync(patch, "utf8").matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => path.join(srcDir, m[1]!));
     const stale = touched.filter((file) => fs.existsSync(file) && fs.statSync(file).mtimeMs > binTime);
     if (stale.length > 0) {
-      console.log(`[doctor] NOTE the patched build is older than ${stale.length} patched source file(s), e.g. ${rel(stale[0]!)}. Run scripts/build-openrct2.sh`);
+      console.log(`[doctor] NOTE ${rel(refBin)} is older than ${stale.length} patched source file(s), e.g. ${rel(stale[0]!)}. Run scripts/build-openrct2.sh`);
       current = false;
     }
   }
   if (current) {
-    console.log(`[doctor] OK patched build: ${rel(config.openrct2PatchedGuiBin)} matches ${patches.join(", ")} (scripts/motor-selftest.sh exercises it on screen)`);
+    console.log(`[doctor] OK patched build: ${rel(config.openrct2PatchedGuiBin)} + ${rel(config.openrct2PatchedCliBin)} match ${patches.join(", ")} (scripts/motor-selftest.sh exercises motor on screen)`);
   }
 }
 
@@ -113,6 +126,14 @@ async function main(): Promise<void> {
     assert.equal(cam.applied, false);
     assert.equal(cam.reason, "headless");
     console.log("[doctor] OK focus_camera headless guard");
+
+    const coasterCaps = await client.coasterCapabilities();
+    if (config.openrct2CliBinSource === "patched") {
+      assert.equal(coasterCaps.available, true);
+      console.log(`[doctor] OK coaster_capabilities: available=true, version=${coasterCaps.version}`);
+    } else {
+      console.log(`[doctor] OK coaster_capabilities: available=${coasterCaps.available} (${coasterCaps.reason ?? "ok"})`);
+    }
   } finally {
     client.close();
     await launcher.stop();

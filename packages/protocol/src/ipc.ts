@@ -47,6 +47,15 @@ import type {
   MotorWorldToScreenResult,
 } from "./motor.ts";
 import type {
+  CoasterCapabilitiesResult,
+  CoasterExportTd6Params,
+  CoasterExportTd6Result,
+  CoasterRideSpecParams,
+  CoasterRideSpecResult,
+  CoasterSimRequest,
+  CoasterSimResult,
+} from "./coaster.ts";
+import type {
   GuestsSummary,
   ParkSnapshot,
   PingResult,
@@ -65,8 +74,9 @@ import type {
  * v5: the management windows: more window kinds, list and dropdown entries by
  * id, text or value, dropdown contents and the text prompt in
  * `motor_ui_state`, `motor_type_text`, rides and people in `motor_pick`.
+ * v6: Phase 2 custom coaster scratch simulator and `.td6` export (`coaster_*`).
  */
-export const PROTOCOL_VERSION = 5 as const;
+export const PROTOCOL_VERSION = 6 as const;
 
 type NoParams = Record<string, never>;
 
@@ -114,6 +124,10 @@ export interface IpcMethodMap {
   motor_pick: { params: MotorPickParams; result: MotorPickResult };
   motor_type_text: { params: MotorTypeTextParams; result: MotorTypeTextResult };
   motor_actions: { params: MotorActionsParams; result: MotorActionsResult };
+  coaster_capabilities: { params: NoParams; result: CoasterCapabilitiesResult };
+  coaster_ride_spec: { params: CoasterRideSpecParams; result: CoasterRideSpecResult };
+  coaster_simulate: { params: CoasterSimRequest; result: CoasterSimResult };
+  coaster_export_td6: { params: CoasterExportTd6Params; result: CoasterExportTd6Result };
 }
 
 export type IpcMethod = keyof IpcMethodMap;

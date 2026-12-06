@@ -12,7 +12,7 @@ import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
 import { StubDirectorEngine } from "./helpers/stub-engine.ts";
 
-const ENV_KEYS = ["OPENRCT2_BIN", "MOTOR_SPEED"] as const;
+const ENV_KEYS = ["OPENRCT2_BIN", "OPENRCT2_CLI_BIN", "MOTOR_SPEED"] as const;
 
 /** Runs `body` in an empty project root, with the variables under test cleared from the real environment. */
 function inTempRoot(body: (root: string) => void): void {
@@ -33,25 +33,35 @@ function inTempRoot(body: (root: string) => void): void {
 test("loadConfig prefers the patched build once it exists, and an explicit OPENRCT2_BIN over both", () => {
   inTempRoot((root) => {
     const patched = path.join(root, "vendor/openrct2-build/openrct2");
+    const patchedCli = path.join(root, "vendor/openrct2-build/openrct2-cli");
 
     const stock = loadConfig({ rootDir: root });
     assert.equal(stock.openrct2GuiBinSource, "stock");
     assert.equal(stock.openrct2GuiBin, path.join(root, "vendor/openrct2-app/usr/bin/openrct2"));
     assert.equal(stock.openrct2PatchedGuiBin, patched);
+    assert.equal(stock.openrct2CliBinSource, "stock");
+    assert.equal(stock.openrct2CliBin, path.join(root, "vendor/openrct2-app/usr/bin/openrct2-cli"));
+    assert.equal(stock.openrct2PatchedCliBin, patchedCli);
     assert.equal(stock.motorSpeed, 1);
 
     fs.mkdirSync(path.dirname(patched), { recursive: true });
     fs.writeFileSync(patched, "");
+    fs.writeFileSync(patchedCli, "");
     const built = loadConfig({ rootDir: root });
     assert.equal(built.openrct2GuiBinSource, "patched");
     assert.equal(built.openrct2GuiBin, patched);
-    // Only the GUI binary changes: headless runs gain nothing from the patch.
-    assert.equal(built.openrct2CliBin, stock.openrct2CliBin);
+    assert.equal(built.openrct2CliBinSource, "patched");
+    assert.equal(built.openrct2CliBin, patchedCli);
 
-    fs.writeFileSync(path.join(root, ".env"), 'OPENRCT2_BIN="./somewhere/openrct2"\nMOTOR_SPEED=2.5\n');
+    fs.writeFileSync(
+      path.join(root, ".env"),
+      'OPENRCT2_BIN="./somewhere/openrct2"\nOPENRCT2_CLI_BIN="./somewhere/openrct2-cli"\nMOTOR_SPEED=2.5\n',
+    );
     const configured = loadConfig({ rootDir: root });
     assert.equal(configured.openrct2GuiBinSource, "configured");
     assert.equal(configured.openrct2GuiBin, path.join(root, "somewhere/openrct2"));
+    assert.equal(configured.openrct2CliBinSource, "configured");
+    assert.equal(configured.openrct2CliBin, path.join(root, "somewhere/openrct2-cli"));
     assert.equal(configured.motorSpeed, 2.5);
 
     // A flag (an override) beats the file.

@@ -18,6 +18,7 @@ import {
   tileToWorld,
   worldToTile,
   type CameraFocusParams,
+  type CoasterRideSpec,
   type EngineActionCall,
   type ExecuteBatchResult,
   type GameSpeed,
@@ -28,10 +29,17 @@ import {
 } from "@neuro-coaster/protocol";
 import { resolveFootpathStyle } from "../bridge/footpath-style.ts";
 import type { IpcClient } from "../bridge/ipc-client.ts";
+import {
+  CoasterDraftSession,
+  describeStationSite,
+  planCustomCoasterStationSites,
+  type CoasterTuneOptions,
+  type CustomCoasterStationSite,
+} from "../coaster/index.ts";
 import { bindStep, planBounds, withRideOptions, type BuildPlan } from "../solver/build-plan.ts";
 import { FLAT_RIDE_SPECS, planFlatRideAt, planFlatRideSites } from "../solver/flat-rides.ts";
 import { planPathExpansions } from "../solver/path-expansion.ts";
-import type { FootpathStyleConfig } from "../solver/pathfinder.ts";
+import { pathTileToActionCall, type FootpathStyleConfig } from "../solver/pathfinder.ts";
 import { matchTd6ToInventedRide, planTd6At, planTd6Sites } from "../solver/td6-placement.ts";
 import { scanTd6Directory, type ParsedTd6 } from "../solver/td6.ts";
 import type { Stage } from "../stage/stage.ts";
@@ -43,6 +51,8 @@ import { executeBuildPlan, type BuildResult } from "./build-executor.ts";
 import type {
   ActionExecutionFeedback,
   CameraTargetType,
+  CoasterDraftFeedback,
+  CommitSiteFeedback,
   CommitSiteOptions,
   CrisisEvent,
   DirectorEngine,
@@ -96,13 +106,20 @@ interface StaticCatalog {
 }
 
 /** What a proposal needs to be built later, possibly on a map that has changed. */
-interface ProposalPayload {
-  plan: BuildPlan;
-  /** World-model revision the plan was made against. */
-  revision: number;
-  /** Plans the same build at the same site on a newer grid; null if it no longer fits. */
-  replan: (grid: TileGrid) => BuildPlan | null;
-}
+type ProposalPayload =
+  | {
+      kind?: "build_plan";
+      plan: BuildPlan;
+      /** World-model revision the plan was made against. */
+      revision: number;
+      /** Plans the same build at the same site on a newer grid; null if it no longer fits. */
+      replan: (grid: TileGrid) => BuildPlan | null;
+    }
+  | {
+      kind: "custom_coaster_station";
+      stationSite: CustomCoasterStationSite;
+      revision: number;
+    };
 
 export interface LiveDirectorEngineOptions {
   client: IpcClient;
@@ -110,6 +127,8 @@ export interface LiveDirectorEngineOptions {
   stage: Stage;
   /** Directory holding the RCT2 `.TD6` track designs. */
   tracksDir: string;
+  /** Directory where newly exported custom `.td6` track designs are saved. */
+  savedTracksDir?: string;
 }
 
 /** `DirectorEngine` backed by a running OpenRCT2 instance. */
@@ -118,14 +137,19 @@ export class LiveDirectorEngine implements DirectorEngine {
   private readonly world: WorldModel;
   private readonly stage: Stage;
   private readonly tracksDir: string;
+  private readonly savedTracksDir?: string;
   private catalog: Promise<StaticCatalog> | null = null;
+  private coasterSpecCache = new Map<string, CoasterRideSpec | null>();
   private releasePlacementHold: (() => void) | null = null;
+  private coasterDraft: CoasterDraftSession | null = null;
+  private releaseCoasterHold: (() => void) | null = null;
 
   constructor(options: LiveDirectorEngineOptions) {
     this.client = options.client;
     this.world = options.world;
     this.stage = options.stage;
     this.tracksDir = options.tracksDir;
+    this.savedTracksDir = options.savedTracksDir;
   }
 
   /** Per-park data that does not change during a session. */
@@ -164,9 +188,37 @@ export class LiveDirectorEngine implements DirectorEngine {
     return { snapshot, rides, guests, staff, research, analysis };
   }
 
+  private async getCoasterSpec(rideType: number, rideObject: number): Promise<CoasterRideSpec | null> {
+    const key = `${rideType}:${rideObject}`;
+    if (this.coasterSpecCache.has(key)) {
+      return this.coasterSpecCache.get(key) ?? null;
+    }
+    const { spec } = await this.client.coasterRideSpec({ rideType, rideObject });
+    this.coasterSpecCache.set(key, spec);
+    return spec;
+  }
+
   async listBuildCatalog(category: BuildCategory, world: DirectorWorldView): Promise<BuildMenuOption[]> {
     if (category === "path_expansion") {
       return [{ number: 1, label: "Extend park footpath network" }];
+    }
+
+    if (category === "custom_coaster") {
+      const caps = await this.client.coasterCapabilities();
+      if (!caps.available) return [];
+      const options: BuildMenuOption[] = [];
+      for (const ride of world.research.inventedRides) {
+        if (ride.category !== "rollercoaster") continue;
+        const spec = await this.getCoasterSpec(ride.rideType, ride.objectIndex);
+        if (!spec || !spec.hasTrack || !spec.isCoaster) continue;
+        if (!spec.flags.chainLift && !spec.flags.boosters) continue;
+        options.push({
+          number: options.length + 1,
+          label: `${ride.name} (max ${Math.round(spec.maxHeight * 5)}ft${spec.flags.verticalLoop ? ", loops" : ""})`,
+          rideItem: ride,
+        });
+      }
+      return options;
     }
 
     if (category === "prebuilt_coaster") {
@@ -209,6 +261,9 @@ export class LiveDirectorEngine implements DirectorEngine {
       proposals = await this.proposePathExpansions(grid, catalog.pathStyle, revision);
     } else if (!option?.rideItem) {
       return { itemName: "Unknown", proposals: [] };
+    } else if (category === "custom_coaster") {
+      itemName = option.rideItem.name;
+      proposals = await this.proposeCustomCoasterStationSites(grid, option.rideItem, catalog, revision);
     } else if (category === "prebuilt_coaster") {
       const td6 = catalog.td6Designs.find((d) => d.name === option.td6Name);
       if (!td6) return { itemName: option.label, proposals: [] };
@@ -235,6 +290,55 @@ export class LiveDirectorEngine implements DirectorEngine {
 
     await this.showProposals(proposals);
     return { itemName, proposals };
+  }
+
+  private async proposeCustomCoasterStationSites(
+    grid: TileGrid,
+    rideItem: InventedRideInfo,
+    catalog: StaticCatalog,
+    revision: number,
+  ): Promise<SiteProposal[]> {
+    const spec = await this.getCoasterSpec(rideItem.rideType, rideItem.objectIndex);
+    if (!spec) return [];
+
+    const candidates = planCustomCoasterStationSites(grid, rideItem, spec, catalog.segmentsByType, {
+      maxSites: MAX_PROPOSALS * 2,
+    });
+    const proposals: SiteProposal[] = [];
+
+    for (const stationSite of candidates) {
+      const pathCalls: EngineActionCall[] = [
+        ...[...stationSite.exitPath].reverse().map((p) => pathTileToActionCall(p, catalog.pathStyle)),
+        ...[...stationSite.queue].reverse().map((p) => pathTileToActionCall(p, catalog.pathStyle)),
+      ];
+      if (pathCalls.length > 0) {
+        const dry = await this.client.queryBatch(pathCalls);
+        if (!dry.results.every((r) => r.ok)) continue;
+      }
+
+      const choice = proposals.length + 1;
+      const tiles: TileXY[] = [
+        ...stationSite.stationTiles,
+        { x: stationSite.entrance.x, y: stationSite.entrance.y },
+        { x: stationSite.exit.x, y: stationSite.exit.y },
+      ];
+      const payload: ProposalPayload = {
+        kind: "custom_coaster_station",
+        stationSite,
+        revision,
+      };
+      proposals.push({
+        choice,
+        summary: describeStationSite(stationSite),
+        cost: 0,
+        focus: { x: stationSite.origin.x, y: stationSite.origin.y, z: stationSite.origin.z },
+        tiles,
+        payload,
+      });
+      if (proposals.length >= MAX_PROPOSALS) break;
+    }
+
+    return proposals;
   }
 
   private async proposeCoasterSites(
@@ -355,8 +459,12 @@ export class LiveDirectorEngine implements DirectorEngine {
     menu: PlacementMenu,
     proposal: SiteProposal,
     opts: CommitSiteOptions,
-  ): Promise<ActionExecutionFeedback> {
+  ): Promise<CommitSiteFeedback> {
     const payload = proposal.payload as ProposalPayload;
+    if (payload.kind === "custom_coaster_station") {
+      return this.startCustomCoasterDraft(menu, proposal, payload.stationSite, opts);
+    }
+
     const release = this.stage.hold("build");
     try {
       await this.stage.setHighlight([]);
@@ -416,6 +524,144 @@ export class LiveDirectorEngine implements DirectorEngine {
     } finally {
       release();
     }
+  }
+
+  private async startCustomCoasterDraft(
+    menu: PlacementMenu,
+    proposal: SiteProposal,
+    stationSite: CustomCoasterStationSite,
+    opts: CommitSiteOptions,
+  ): Promise<CommitSiteFeedback> {
+    const release = this.stage.hold("coaster station");
+    try {
+      await this.stage.setHighlight([]);
+      await this.stage.focus(proposal.focus);
+
+      const catalog = await this.staticCatalog();
+      const started = await CoasterDraftSession.start(
+        {
+          client: this.client,
+          getGrid: () => this.world.getGrid(),
+          stage: this.stage,
+          segmentsByType: catalog.segmentsByType,
+          pathStyle: catalog.pathStyle,
+        },
+        stationSite,
+        { name: opts.name, priceTenths: opts.priceTenths },
+      );
+
+      if (!started.ok) {
+        return {
+          ok: false,
+          message: `Could not place custom coaster station for ${menu.itemName}: ${started.error}`,
+        };
+      }
+
+      this.coasterDraft = started.session;
+      this.releaseCoasterHold ??= this.stage.hold("coaster builder", "waiting");
+      return {
+        ok: true,
+        message: `Placed 4-tile station for "${started.view.rideName}" (#${started.view.rideId}) and entered COASTER_BUILDER.`,
+        coasterDraft: started.view,
+      };
+    } finally {
+      release();
+    }
+  }
+
+  private clearCoasterDraft(): void {
+    this.coasterDraft = null;
+    this.releaseCoasterHold?.();
+    this.releaseCoasterHold = null;
+  }
+
+  async addCoasterElement(choice: number): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) {
+      return { ok: false, message: "No active custom coaster draft." };
+    }
+    const release = this.stage.hold("coaster track");
+    try {
+      const res = await this.coasterDraft.addElement(choice);
+      return { ok: res.ok, message: res.message, draft: res.view };
+    } finally {
+      release();
+    }
+  }
+
+  async undoCoasterElements(count: number): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) {
+      return { ok: false, message: "No active custom coaster draft." };
+    }
+    const release = this.stage.hold("coaster undo");
+    try {
+      const res = await this.coasterDraft.undoElements(count);
+      return { ok: res.ok, message: res.message, draft: res.view };
+    } finally {
+      release();
+    }
+  }
+
+  async tuneCoaster(opts: CoasterTuneOptions): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) {
+      return { ok: false, message: "No active custom coaster draft." };
+    }
+    const release = this.stage.hold("coaster tune");
+    try {
+      const res = await this.coasterDraft.tune(opts);
+      return { ok: res.ok, message: res.message, draft: res.view };
+    } finally {
+      release();
+    }
+  }
+
+  async applyCoasterFix(fixId: number): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) {
+      return { ok: false, message: "No active custom coaster draft." };
+    }
+    const release = this.stage.hold("coaster fix");
+    try {
+      const res = await this.coasterDraft.applyFix(fixId);
+      return { ok: res.ok, message: res.message, draft: res.view };
+    } finally {
+      release();
+    }
+  }
+
+  async finishCoaster(opts: {
+    name: string;
+    priceTenths?: number;
+    openImmediately: boolean;
+    saveTd6?: boolean;
+    chaosEnabled?: boolean;
+  }): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) {
+      return { ok: false, message: "No active custom coaster draft." };
+    }
+    const release = this.stage.hold("coaster finish");
+    try {
+      const res = await this.coasterDraft.finish({
+        ...opts,
+        savedTracksDir: this.savedTracksDir,
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.message, draft: res.view };
+      }
+      this.clearCoasterDraft();
+      await this.scene("patrol zones", () => this.rebalanceStaffPatrolZones());
+      return { ok: true, message: res.message };
+    } finally {
+      release();
+    }
+  }
+
+  async scrapCoaster(): Promise<ActionExecutionFeedback> {
+    const draft = this.coasterDraft;
+    this.clearCoasterDraft();
+    if (!draft) {
+      return { ok: false, message: "No active custom coaster draft." };
+    }
+    const res = await draft.scrap();
+    return res;
   }
 
   /**
@@ -813,9 +1059,9 @@ export class LiveDirectorEngine implements DirectorEngine {
 
 function makeProposal(
   choice: number,
-  p: { summary: string; cost: number } & ProposalPayload,
+  p: { summary: string; cost: number; plan: BuildPlan; revision: number; replan: (grid: TileGrid) => BuildPlan | null },
 ): SiteProposal {
-  const payload: ProposalPayload = { plan: p.plan, revision: p.revision, replan: p.replan };
+  const payload: ProposalPayload = { kind: "build_plan", plan: p.plan, revision: p.revision, replan: p.replan };
   return {
     choice,
     summary: p.summary,

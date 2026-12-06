@@ -6,6 +6,7 @@ import type {
   ResearchFocus,
   TileXY,
 } from "@neuro-coaster/protocol";
+import type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions } from "../coaster/session.ts";
 import type { BuildMenuOption, DirectorWorldView } from "./presenter.ts";
 import type { BuildCategory } from "./schemas.ts";
 
@@ -47,6 +48,16 @@ export interface CrisisEvent {
 export interface ActionExecutionFeedback {
   ok: boolean;
   message: string;
+}
+
+export interface CommitSiteFeedback extends ActionExecutionFeedback {
+  /** Present when choosing a `custom_coaster` station enters `COASTER_BUILDER` mode. */
+  coasterDraft?: CoasterBuilderView;
+}
+
+export interface CoasterDraftFeedback extends ActionExecutionFeedback {
+  /** Present whenever the custom coaster draft remains open after the action. */
+  draft?: CoasterBuilderView;
 }
 
 export const STAFF_ACTIONS = [
@@ -97,7 +108,19 @@ export interface DirectorEngine {
     menu: PlacementMenu,
     proposal: SiteProposal,
     opts: CommitSiteOptions,
-  ): Promise<ActionExecutionFeedback>;
+  ): Promise<CommitSiteFeedback>;
+  addCoasterElement(choice: number): Promise<CoasterDraftFeedback>;
+  undoCoasterElements(count: number): Promise<CoasterDraftFeedback>;
+  tuneCoaster(opts: CoasterTuneOptions): Promise<CoasterDraftFeedback>;
+  applyCoasterFix(fixId: number): Promise<CoasterDraftFeedback>;
+  finishCoaster(opts: {
+    name: string;
+    priceTenths?: number;
+    openImmediately: boolean;
+    saveTd6?: boolean;
+    chaosEnabled?: boolean;
+  }): Promise<CoasterDraftFeedback>;
+  scrapCoaster(): Promise<ActionExecutionFeedback>;
   updateRide(opts: {
     rideId: number;
     status?: RideStatusChange;

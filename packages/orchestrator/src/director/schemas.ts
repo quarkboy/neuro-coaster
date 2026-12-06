@@ -18,6 +18,7 @@ export type BuildCategory =
   | "thrill_ride"
   | "shop_stall"
   | "prebuilt_coaster"
+  | "custom_coaster"
   | "path_expansion";
 
 export interface SchemaOptions {
@@ -49,8 +50,11 @@ const BUILD_CATEGORIES: BuildCategory[] = [
   "thrill_ride",
   "shop_stall",
   "prebuilt_coaster",
+  "custom_coaster",
   "path_expansion",
 ];
+
+const COASTER_MODES = ["continuous_circuit", "powered_launch", "reverse_incline"] as const;
 
 export const ACTION_INSPECT_PARK: NeuroActionDef = {
   name: "inspect_park",
@@ -220,6 +224,90 @@ export const ACTION_RESOLVE_EVENT: NeuroActionDef = {
   },
 };
 
+export const ACTION_ADD_ELEMENT: NeuroActionDef = {
+  name: "add_element",
+  description:
+    "Append one of the numbered macro elements (or the close-circuit option) to the active custom coaster draft (only call in COASTER_BUILDER mode with the current step_id).",
+  schema: {
+    type: "object",
+    properties: {
+      step_id: { type: "integer", minimum: 1 },
+      choice: { type: "integer", minimum: 1 },
+    },
+    required: ["step_id", "choice"],
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_UNDO_ELEMENTS: NeuroActionDef = {
+  name: "undo_elements",
+  description:
+    "Remove the last 1..5 drafted track sections (never removes the station) in COASTER_BUILDER mode.",
+  schema: {
+    type: "object",
+    properties: {
+      count: { type: "integer", minimum: 1, maximum: 5 },
+    },
+    required: ["count"],
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_TUNE_COASTER: NeuroActionDef = {
+  name: "tune_coaster",
+  description:
+    "Adjust lift hill speed, launch speed, train count, cars per train, or operating mode of the active custom coaster draft and re-simulate.",
+  schema: {
+    type: "object",
+    properties: {
+      lift_speed_mph: { type: "integer", minimum: 3, maximum: 30 },
+      launch_speed_mph: { type: "integer", minimum: 5, maximum: 100 },
+      trains: { type: "integer", minimum: 1, maximum: 8 },
+      cars_per_train: { type: "integer", minimum: 1, maximum: 12 },
+      mode: { type: "string", enum: [...COASTER_MODES] },
+    },
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_APPLY_FIX: NeuroActionDef = {
+  name: "apply_fix",
+  description:
+    "Apply one of the suggested safety/thrill fixes (by fix_id) to the active custom coaster draft and re-simulate.",
+  schema: {
+    type: "object",
+    properties: {
+      step_id: { type: "integer", minimum: 1 },
+      fix_id: { type: "integer", minimum: 1 },
+    },
+    required: ["step_id", "fix_id"],
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_FINISH_COASTER: NeuroActionDef = {
+  name: "finish_coaster",
+  description:
+    "Auto-close the custom coaster circuit if still open, place entrance/exit huts and paths, set name/price/status, optionally save .td6, and return to park management.",
+  schema: {
+    type: "object",
+    properties: {
+      name: NAME_SCHEMA,
+      price_dollars: RIDE_PRICE_SCHEMA,
+      open_immediately: { type: "boolean" },
+      save_td6: { type: "boolean" },
+    },
+    required: ["name", "open_immediately"],
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_SCRAP_COASTER: NeuroActionDef = {
+  name: "scrap_coaster",
+  description:
+    "Demolish the active custom coaster draft and return to park management (only call in COASTER_BUILDER mode).",
+};
+
 /**
  * Every action is registered once and stays registered; which ones are valid
  * right now is enforced by the director and steered with `actions/force`.
@@ -232,6 +320,12 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
     ACTION_CHOOSE_SITE,
     ACTION_PREVIEW_SITE,
     ACTION_CANCEL_BUILD,
+    ACTION_ADD_ELEMENT,
+    ACTION_UNDO_ELEMENTS,
+    ACTION_TUNE_COASTER,
+    ACTION_APPLY_FIX,
+    ACTION_FINISH_COASTER,
+    ACTION_SCRAP_COASTER,
     ACTION_RESOLVE_EVENT,
     ACTION_UPDATE_RIDE,
     ACTION_DEMOLISH_RIDE,

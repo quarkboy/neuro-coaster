@@ -1,4 +1,5 @@
 import { isGameSpeed, type GameSpeed } from "@neuro-coaster/protocol";
+import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { ActionExecutionFeedback, PlacementMenu } from "../director/engine.ts";
 import type { ActivityEntry, ParkDirector } from "../director/park-director.ts";
 import { formatDate, formatDollars, type DirectorWorldView } from "../director/presenter.ts";
@@ -52,6 +53,21 @@ export interface ConsoleStateSnapshot {
     itemName: string;
     proposals: Array<{ choice: number; summary: string }>;
   } | null;
+  activeCoasterDraft: Pick<
+    CoasterBuilderView,
+    | "stepId"
+    | "rideId"
+    | "rideName"
+    | "rideTypeName"
+    | "sectionCount"
+    | "isClosed"
+    | "headSpeedMph"
+    | "headHeightFt"
+    | "sim"
+    | "diagnostics"
+    | "fixes"
+    | "options"
+  > | null;
   activeCrisis: {
     eventId: number;
     summary: string;
@@ -62,6 +78,7 @@ export interface ConsoleStateSnapshot {
 
 export type OverrideCommand =
   | { type: "cancel_build" }
+  | { type: "scrap_coaster" }
   | { type: "choose_site"; choice: number }
   | { type: "focus_ride"; rideId: number }
   | { type: "toggle_ride_status"; rideId: number; status: "open" | "close" }
@@ -150,6 +167,7 @@ export class SessionController {
   getStateSnapshot(): ConsoleStateSnapshot {
     const world: DirectorWorldView | null = this.director.getWorldView();
     const menu: PlacementMenu | null = this.director.getActiveMenu();
+    const coasterDraft = this.director.getActiveCoasterDraft();
     const crisis = this.director.getActiveCrisis();
     const settings = this.settings.get();
     // The game is the authority on its speed (it can be changed from the GUI too).
@@ -191,6 +209,22 @@ export class SessionController {
             menuId: menu.menuId,
             itemName: menu.itemName,
             proposals: menu.proposals.map((p) => ({ choice: p.choice, summary: p.summary })),
+          }
+        : null,
+      activeCoasterDraft: coasterDraft
+        ? {
+            stepId: coasterDraft.stepId,
+            rideId: coasterDraft.rideId,
+            rideName: coasterDraft.rideName,
+            rideTypeName: coasterDraft.rideTypeName,
+            sectionCount: coasterDraft.sectionCount,
+            isClosed: coasterDraft.isClosed,
+            headSpeedMph: coasterDraft.headSpeedMph,
+            headHeightFt: coasterDraft.headHeightFt,
+            sim: coasterDraft.sim,
+            diagnostics: coasterDraft.diagnostics,
+            fixes: coasterDraft.fixes,
+            options: coasterDraft.options,
           }
         : null,
       activeCrisis: crisis
@@ -235,6 +269,8 @@ export class SessionController {
     switch (cmd.type) {
       case "cancel_build":
         return director.forceCancelPlacement();
+      case "scrap_coaster":
+        return director.forceScrapCoaster();
       case "choose_site":
         return director.forceChooseSite(cmd.choice);
       case "focus_ride":

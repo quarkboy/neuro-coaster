@@ -1,0 +1,1132 @@
+diff --git a/src/openrct2/scripting/NeuroCoaster.cpp b/src/openrct2/scripting/NeuroCoaster.cpp
+new file mode 100644
+index 0000000..96091ee
+--- /dev/null
++++ b/src/openrct2/scripting/NeuroCoaster.cpp
+@@ -0,0 +1,1044 @@
++/*****************************************************************************
++ * Copyright (c) 2014-2026 OpenRCT2 developers
++ *
++ * For a complete list of all authors, please refer to contributors.md
++ * Interested in contributing? Visit https://github.com/OpenRCT2/OpenRCT2
++ *
++ * OpenRCT2 is licensed under the GNU General Public License version 3.
++ *****************************************************************************/
++
++#ifdef ENABLE_SCRIPTING
++
++    #include "NeuroCoaster.h"
++
++    #include "../Cheats.h"
++    #include "../Context.h"
++    #include "../Game.h"
++    #include "../GameState.h"
++    #include "../OpenRCT2.h"
++    #include "../actions/ResultWithMessage.h"
++    #include "../actions/ride/RideCreateAction.h"
++    #include "../actions/track/TrackPlaceAction.h"
++    #include "../audio/Audio.h"
++    #include "../core/EnumUtils.hpp"
++    #include "../core/FixedPoint.hpp"
++    #include "../core/Numerics.hpp"
++    #include "../core/UnitConversion.h"
++    #include "../entity/EntityRegistry.h"
++    #include "../localisation/Language.h"
++    #include "../object/ObjectLimits.h"
++    #include "../object/ObjectManager.h"
++    #include "../rct2/T6Exporter.h"
++    #include "../ride/Ride.h"
++    #include "../ride/RideConstruction.h"
++    #include "../ride/RideData.h"
++    #include "../ride/RideEntry.h"
++    #include "../ride/RideRatings.h"
++    #include "../ride/Station.h"
++    #include "../ride/Track.h"
++    #include "../ride/TrackData.h"
++    #include "../ride/TrackDesign.h"
++    #include "../ride/TrackIteration.h"
++    #include "../ride/Vehicle.h"
++    #include "../ride/ted/TrackElementDescriptor.h"
++    #include "../world/Map.h"
++    #include "../world/MapLimits.h"
++    #include "../world/tile_element/EntranceElement.h"
++    #include "../world/tile_element/Slope.h"
++    #include "../world/tile_element/SurfaceElement.h"
++    #include "../world/tile_element/TileElement.h"
++    #include "../world/tile_element/TrackElement.h"
++    #include "ScriptUtil.hpp"
++
++    #include <algorithm>
++    #include <cmath>
++    #include <cstdint>
++    #include <limits>
++    #include <memory>
++    #include <optional>
++    #include <string>
++    #include <unordered_map>
++    #include <vector>
++
++namespace OpenRCT2
++{
++    extern Vehicle* gCurrentVehicle;
++    extern Breakdown _vehicleBreakdown;
++    extern StationIndex _vehicleStationIndex;
++    extern uint32_t _vehicleMotionTrackFlags;
++    extern int32_t _vehicleVelocity;
++    extern int32_t _vehicleRemainingDistance;
++    extern int32_t _vehicleSubpositionsMoved;
++    extern uint8_t _vehicleBrakeSoundTimeout;
++    extern Vehicle* _vehicleFrontVehicle;
++    extern CoordsXYZ _vehicleCurPosition;
++
++    namespace Audio
++    {
++        extern bool gGameSoundsOff;
++    }
++} // namespace OpenRCT2
++
++namespace OpenRCT2::Scripting
++{
++    using namespace OpenRCT2::TrackMetadata;
++
++    constexpr int32_t kNeuroCoasterApiVersion = 1;
++    constexpr int32_t kDefaultMaxTicks = 4800;
++    constexpr int32_t kMinMaxTicks = 200;
++    constexpr int32_t kMaxMaxTicks = 20000;
++
++    ScNeuroCoaster gScNeuroCoaster;
++
++    namespace
++    {
++        std::unique_ptr<GameState_t> sScratchState;
++
++        std::optional<int32_t> OptionalInt(JSContext* ctx, JSValue obj, const char* prop)
++        {
++            if (!JS_IsObject(obj))
++                return std::nullopt;
++            JSValue val = JS_GetPropertyStr(ctx, obj, prop);
++            std::optional<int32_t> out;
++            int32_t n = 0;
++            if (JS_IsNumber(val) && JS_ToInt32(ctx, &n, val) >= 0)
++            {
++                out = n;
++            }
++            JS_FreeValue(ctx, val);
++            return out;
++        }
++
++        std::optional<bool> OptionalBool(JSContext* ctx, JSValue obj, const char* prop)
++        {
++            return JS_IsObject(obj) ? JSToOptionalBool(ctx, obj, prop) : std::nullopt;
++        }
++
++        void SetInt(JSContext* ctx, JSValue obj, const char* key, int32_t val)
++        {
++            JS_SetPropertyStr(ctx, obj, key, JS_NewInt32(ctx, val));
++        }
++
++        void SetDouble(JSContext* ctx, JSValue obj, const char* key, double val)
++        {
++            JS_SetPropertyStr(ctx, obj, key, JS_NewFloat64(ctx, val));
++        }
++
++        void SetBool(JSContext* ctx, JSValue obj, const char* key, bool val)
++        {
++            JS_SetPropertyStr(ctx, obj, key, JS_NewBool(ctx, val));
++        }
++
++        void SetStr(JSContext* ctx, JSValue obj, const char* key, const std::string& val)
++        {
++            JS_SetPropertyStr(ctx, obj, key, JSFromStdString(ctx, val));
++        }
++
++        void BeginVehicleTest(Ride& ride, Vehicle& head)
++        {
++            head.flags.set(VehicleFlag::testing);
++            ride.flags.set(RideFlag::testInProgress);
++            ride.flags.unset(RideFlag::noRawStats);
++            ride.maxSpeed = 0;
++            ride.averageSpeed = 0;
++            ride.currentTestSegment = 0;
++            ride.averageSpeedTestTimeout = 0;
++            ride.maxPositiveVerticalG = MakeFixed16_2dp(1, 0);
++            ride.maxNegativeVerticalG = MakeFixed16_2dp(1, 0);
++            ride.maxLateralG = 0;
++            ride.previousVerticalG = MakeFixed16_2dp(1, 0);
++            ride.previousLateralG = 0;
++            ride.testingFlags.clearAll();
++            ride.curTestTrackLocation.setNull();
++            ride.turnCountDefault = 0;
++            ride.turnCountBanked = 0;
++            ride.turnCountSloped = 0;
++            ride.numInversions = 0;
++            ride.numHoles = 0;
++            ride.shelteredEighths = 0;
++            ride.numDrops = 0;
++            ride.numPoweredLifts = 0;
++            ride.shelteredLength = 0;
++            ride.var11C = 0;
++            ride.numShelteredSections = 0;
++            ride.highestDropHeight = 0;
++            ride.numHelices = 0;
++            ride.specialTrackElements.clearAll();
++            for (auto& station : ride.getStations())
++            {
++                station.segmentLength = 0;
++                station.segmentTime = 0;
++            }
++            ride.totalAirTime = 0;
++            ride.currentTestStation = head.current_station;
++        }
++
++        std::string FormatResultWithMessage(const ResultWithMessage& res, const char* fallback)
++        {
++            if (res.Message != kStringIdNone)
++            {
++                const char* msg = LanguageGetString(res.Message);
++                if (msg != nullptr && msg[0] != '\0')
++                    return msg;
++            }
++            return fallback;
++        }
++
++        struct SimPieceInput
++        {
++            TrackElemType type{ TrackElemType::flat };
++            int32_t x{};
++            int32_t y{};
++            int32_t z{};
++            uint8_t direction{};
++            bool hasChain{};
++            uint8_t brakeSpeed{};
++            uint8_t seatRotation{};
++        };
++
++        struct PieceKey
++        {
++            int32_t x{};
++            int32_t y{};
++            int32_t z{};
++            uint16_t type{};
++            uint8_t direction{};
++
++            bool operator==(const PieceKey& o) const = default;
++        };
++
++        struct PieceKeyHash
++        {
++            size_t operator()(const PieceKey& k) const noexcept
++            {
++                size_t h = std::hash<int32_t>{}(k.x);
++                h ^= std::hash<int32_t>{}(k.y) + 0x9e3779b9 + (h << 6) + (h >> 2);
++                h ^= std::hash<int32_t>{}(k.z) + 0x9e3779b9 + (h << 6) + (h >> 2);
++                h ^= std::hash<uint32_t>{}((static_cast<uint32_t>(k.type) << 3) | k.direction) + 0x9e3779b9 + (h << 6)
++                    + (h >> 2);
++                return h;
++            }
++        };
++
++        struct PieceStatsAccum
++        {
++            bool visited{};
++            double entrySpeedMph{};
++            double exitSpeedMph{};
++            double minSpeedMph{ 1e9 };
++            double maxSpeedMph{};
++            double maxVerticalG{ -1e9 };
++            double minVerticalG{ 1e9 };
++            double maxLateralG{};
++        };
++
++        std::vector<TileElement> BuildScratchTiles(
++            const std::vector<TileElement>& liveTiles, bool includeParkTerrain, std::optional<RideId> excludeRideId)
++        {
++            if (!includeParkTerrain)
++            {
++                const size_t numTiles = static_cast<size_t>(kMaximumMapSizeTechnical) * kMaximumMapSizeTechnical;
++                TileElement surf{};
++                surf.clearAs(TileElementType::surface);
++                surf.setLastForTile(true);
++                surf.baseHeight = 14;
++                surf.clearanceHeight = 14;
++                surf.asSurface()->setWaterHeight(0);
++                surf.asSurface()->setSlope(kTileSlopeFlat);
++                surf.asSurface()->setGrassLength(GRASS_LENGTH_CLEAR_0);
++                surf.asSurface()->setOwnership(OwnershipFlag::landOwned);
++                surf.asSurface()->setParkFences(0);
++                surf.asSurface()->setSurfaceObjectIndex(0);
++                surf.asSurface()->setEdgeObjectIndex(0);
++                return std::vector<TileElement>(numTiles, surf);
++            }
++
++            if (!excludeRideId.has_value())
++            {
++                return liveTiles;
++            }
++
++            std::vector<TileElement> out;
++            out.reserve(liveTiles.size());
++            size_t tileStartOut = 0;
++            bool tileHasAny = false;
++            for (const auto& el : liveTiles)
++            {
++                const bool isExcluded =
++                    (el.getType() == TileElementType::track && el.asTrack()->getRideIndex() == *excludeRideId)
++                    || (el.getType() == TileElementType::entrance && el.asEntrance()->getRideIndex() == *excludeRideId);
++                if (!isExcluded)
++                {
++                    if (!tileHasAny)
++                    {
++                        tileStartOut = out.size();
++                        tileHasAny = true;
++                    }
++                    TileElement copy = el;
++                    copy.setLastForTile(false);
++                    out.push_back(copy);
++                }
++
++                if (el.isLastForTile())
++                {
++                    if (tileHasAny && out.size() > tileStartOut)
++                    {
++                        out.back().setLastForTile(true);
++                    }
++                    tileHasAny = false;
++                }
++            }
++            return out;
++        }
++
++        /**
++         * Swaps `getGameState()` into an isolated scratch `GameState_t` and stashes
++         * the live map tile index, guaranteeing unconditional restoration on scope exit.
++         */
++        class ScratchGuard
++        {
++        public:
++            ScratchGuard()
++                : _savedHeadless(gOpenRCT2Headless)
++                , _savedNoGraphics(gOpenRCT2NoGraphics)
++                , _savedSoundsOff(Audio::gGameSoundsOff)
++                , _savedCurrentVehicle(gCurrentVehicle)
++                , _savedVehicleBreakdown(_vehicleBreakdown)
++                , _savedVehicleStationIndex(_vehicleStationIndex)
++                , _savedVehicleMotionTrackFlags(_vehicleMotionTrackFlags)
++                , _savedVehicleVelocity(_vehicleVelocity)
++                , _savedVehicleRemainingDistance(_vehicleRemainingDistance)
++                , _savedVehicleSubpositionsMoved(_vehicleSubpositionsMoved)
++                , _savedVehicleBrakeSoundTimeout(_vehicleBrakeSoundTimeout)
++                , _savedVehicleFrontVehicle(_vehicleFrontVehicle)
++                , _savedVehicleCurPosition(_vehicleCurPosition)
++            {
++                if (!sScratchState)
++                {
++                    sScratchState = std::make_unique<GameState_t>();
++                }
++                gOpenRCT2Headless = true;
++                gOpenRCT2NoGraphics = true;
++                Audio::gGameSoundsOff = true;
++                StashMap();
++                swapGameState(sScratchState);
++                auto& scratch = getGameState();
++                RideInitAll();
++                scratch.entities.resetAllEntities();
++                RideRating::ResetUpdateStates();
++            }
++
++            ~ScratchGuard()
++            {
++                auto& scratch = getGameState();
++                RideInitAll();
++                scratch.entities.resetAllEntities();
++                scratch.tileElements.clear();
++                RideRating::ResetUpdateStates();
++
++                swapGameState(sScratchState);
++                UnstashMap();
++
++                gOpenRCT2Headless = _savedHeadless;
++                gOpenRCT2NoGraphics = _savedNoGraphics;
++                Audio::gGameSoundsOff = _savedSoundsOff;
++                gCurrentVehicle = _savedCurrentVehicle;
++                _vehicleBreakdown = _savedVehicleBreakdown;
++                _vehicleStationIndex = _savedVehicleStationIndex;
++                _vehicleMotionTrackFlags = _savedVehicleMotionTrackFlags;
++                _vehicleVelocity = _savedVehicleVelocity;
++                _vehicleRemainingDistance = _savedVehicleRemainingDistance;
++                _vehicleSubpositionsMoved = _savedVehicleSubpositionsMoved;
++                _vehicleBrakeSoundTimeout = _savedVehicleBrakeSoundTimeout;
++                _vehicleFrontVehicle = _savedVehicleFrontVehicle;
++                _vehicleCurPosition = _savedVehicleCurPosition;
++            }
++
++            ScratchGuard(const ScratchGuard&) = delete;
++            ScratchGuard& operator=(const ScratchGuard&) = delete;
++
++        private:
++            bool _savedHeadless;
++            bool _savedNoGraphics;
++            bool _savedSoundsOff;
++            Vehicle* _savedCurrentVehicle;
++            Breakdown _savedVehicleBreakdown;
++            StationIndex _savedVehicleStationIndex;
++            uint32_t _savedVehicleMotionTrackFlags;
++            int32_t _savedVehicleVelocity;
++            int32_t _savedVehicleRemainingDistance;
++            int32_t _savedVehicleSubpositionsMoved;
++            uint8_t _savedVehicleBrakeSoundTimeout;
++            Vehicle* _savedVehicleFrontVehicle;
++            CoordsXYZ _savedVehicleCurPosition;
++        };
++
++        JSValue MakeFailureResult(
++            JSContext* ctx, const std::string& error, const std::optional<std::string>& placementError = std::nullopt,
++            const std::optional<int32_t>& placementErrorIndex = std::nullopt)
++        {
++            JSValue out = JS_NewObject(ctx);
++            SetBool(ctx, out, "ok", false);
++            SetStr(ctx, out, "error", error);
++            if (placementError.has_value())
++                SetStr(ctx, out, "placementError", *placementError);
++            if (placementErrorIndex.has_value())
++                SetInt(ctx, out, "placementErrorIndex", *placementErrorIndex);
++            SetBool(ctx, out, "completedCircuit", false);
++            SetBool(ctx, out, "reachedEnd", false);
++            SetBool(ctx, out, "stalled", false);
++            SetBool(ctx, out, "crashed", false);
++            SetBool(ctx, out, "stationOverspeed", false);
++            SetInt(ctx, out, "ticksSimulated", 0);
++            SetDouble(ctx, out, "rideTimeSeconds", 0);
++            SetDouble(ctx, out, "rideLengthMeters", 0);
++            SetDouble(ctx, out, "maxSpeedMph", 0);
++            SetDouble(ctx, out, "averageSpeedMph", 0);
++            SetDouble(ctx, out, "headSpeedMph", 0);
++            SetDouble(ctx, out, "maxPositiveVerticalG", 0);
++            SetDouble(ctx, out, "maxNegativeVerticalG", 0);
++            SetDouble(ctx, out, "maxLateralG", 0);
++            SetInt(ctx, out, "drops", 0);
++            SetDouble(ctx, out, "highestDropMeters", 0);
++            SetInt(ctx, out, "inversions", 0);
++            SetInt(ctx, out, "totalAirTimeHundredths", 0);
++            JS_SetPropertyStr(ctx, out, "pieceStats", JS_NewArray(ctx));
++            return out;
++        }
++    } // namespace
++
++    void ScNeuroCoaster::Register(JSContext* ctx)
++    {
++        static constexpr JSCFunctionListEntry funcs[] = {
++            JS_CGETSET_DEF("version", ScNeuroCoaster::version_get, nullptr),
++            JS_CFUNC_DEF("getRideSpec", 2, ScNeuroCoaster::getRideSpec),
++            JS_CFUNC_DEF("simulate", 1, ScNeuroCoaster::simulate),
++            JS_CFUNC_DEF("exportTd6", 2, ScNeuroCoaster::exportTd6),
++        };
++        RegisterBase(ctx, "NeuroCoaster", nullptr, funcs);
++    }
++
++    JSValue ScNeuroCoaster::New(JSContext* ctx)
++    {
++        return MakeWithOpaque(ctx, nullptr);
++    }
++
++    JSValue ScNeuroCoaster::version_get(JSContext* ctx, JSValue)
++    {
++        return JS_NewInt32(ctx, kNeuroCoasterApiVersion);
++    }
++
++    JSValue ScNeuroCoaster::getRideSpec(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        int32_t rideTypeRaw = -1;
++        if (argc < 1 || !JS_IsNumber(argv[0]) || JS_ToInt32(ctx, &rideTypeRaw, argv[0]) < 0)
++        {
++            JS_ThrowTypeError(ctx, "getRideSpec expects (rideType, rideObject?)");
++            return JS_EXCEPTION;
++        }
++        if (rideTypeRaw < 0 || rideTypeRaw >= RIDE_TYPE_COUNT)
++        {
++            return JS_NULL;
++        }
++
++        const auto rideType = static_cast<ride_type_t>(rideTypeRaw);
++        const auto& rtd = GetRideTypeDescriptor(rideType);
++        const RideObjectEntry* rideEntry = nullptr;
++        std::optional<ObjectEntryIndex> resolvedObj;
++        if (argc >= 2 && JS_IsNumber(argv[1]))
++        {
++            int32_t objRaw = -1;
++            if (JS_ToInt32(ctx, &objRaw, argv[1]) >= 0 && objRaw >= 0 && objRaw < kMaxRideObjects)
++            {
++                resolvedObj = static_cast<ObjectEntryIndex>(objRaw);
++                rideEntry = GetRideEntryByIndex(*resolvedObj);
++                if (rideEntry == nullptr)
++                    return JS_NULL;
++            }
++        }
++
++        RideTrackGroups groups{};
++        rtd.TrackPaintFunctions.Regular.GetAvailableTrackGroups(groups);
++
++        const bool noInversions = rideEntry != nullptr && rideEntry->flags.has(RideEntryFlag::noInversions);
++        const bool noBanked = rideEntry != nullptr && rideEntry->flags.has(RideEntryFlag::noBankedTrack);
++
++        JSValue supportedTrackTypes = JS_NewArray(ctx);
++        uint32_t trackArrIdx = 0;
++        for (uint16_t t = 0; t < EnumValue(TrackElemType::count); t++)
++        {
++            const auto trackType = static_cast<TrackElemType>(t);
++            const auto& ted = GetTrackElementDescriptor(trackType);
++            if (ted.sequenceData.numSequences == 0)
++                continue;
++            if (!groups.get(EnumValue(ted.definition.group)))
++                continue;
++            if (noInversions
++                && (ted.flags.has(TrackElementFlag::normalToInversion)
++                    || ted.flags.has(TrackElementFlag::inversionToNormal)))
++                continue;
++            if (noBanked && (ted.flags.has(TrackElementFlag::banked) || ted.flags.has(TrackElementFlag::turnBanked)))
++                continue;
++            JS_SetPropertyUint32(ctx, supportedTrackTypes, trackArrIdx++, JS_NewInt32(ctx, t));
++        }
++
++        JSValue modes = JS_NewArray(ctx);
++        uint32_t modeArrIdx = 0;
++        for (uint8_t m = 0; m < EnumValue(RideMode::count); m++)
++        {
++            if (rtd.SupportsRideMode(static_cast<RideMode>(m)))
++            {
++                JS_SetPropertyUint32(ctx, modes, modeArrIdx++, JS_NewInt32(ctx, m));
++            }
++        }
++
++        JSValue out = JS_NewObject(ctx);
++        SetInt(ctx, out, "rideType", rideTypeRaw);
++        if (resolvedObj.has_value())
++            SetInt(ctx, out, "rideObject", static_cast<int32_t>(*resolvedObj));
++        else
++            JS_SetPropertyStr(ctx, out, "rideObject", JS_NULL);
++
++        SetBool(ctx, out, "hasTrack", rtd.flags.has(RtdFlag::hasTrack));
++        SetBool(ctx, out, "isCoaster", rtd.Category == RideCategory::rollerCoaster);
++        JS_SetPropertyStr(ctx, out, "supportedTrackTypes", supportedTrackTypes);
++        JS_SetPropertyStr(ctx, out, "modes", modes);
++        SetInt(ctx, out, "defaultMode", static_cast<int32_t>(EnumValue(rtd.DefaultMode)));
++        SetInt(ctx, out, "liftSpeedMin", rtd.LiftData.minimum_speed);
++        SetInt(ctx, out, "liftSpeedMax", rtd.LiftData.maximum_speed);
++        SetInt(ctx, out, "liftSpeedDefault", rtd.LiftData.minimum_speed);
++        SetInt(ctx, out, "minCarsPerTrain", rideEntry != nullptr ? rideEntry->min_cars_in_train : 1);
++        SetInt(ctx, out, "maxCarsPerTrain", rideEntry != nullptr ? rideEntry->max_cars_in_train : 1);
++        SetInt(ctx, out, "maxHeight", rtd.Heights.MaxHeight);
++        SetInt(ctx, out, "clearanceHeight", rtd.Heights.ClearanceHeight);
++
++        JSValue flags = JS_NewObject(ctx);
++        SetBool(ctx, flags, "chainLift", groups.get(EnumValue(TrackGroup::liftHill)));
++        SetBool(ctx, flags, "steepLift", groups.get(EnumValue(TrackGroup::liftHillSteep)));
++        SetBool(ctx, flags, "bankedCurves", !noBanked && groups.get(EnumValue(TrackGroup::flatRollBanking)));
++        SetBool(ctx, flags, "brakes", groups.get(EnumValue(TrackGroup::brakes)));
++        SetBool(ctx, flags, "blockBrakes", groups.get(EnumValue(TrackGroup::blockBrakes)));
++        SetBool(ctx, flags, "boosters", groups.get(EnumValue(TrackGroup::booster)));
++        SetBool(ctx, flags, "verticalLoop", !noInversions && groups.get(EnumValue(TrackGroup::verticalLoop)));
++        SetBool(ctx, flags, "corkscrew", !noInversions && groups.get(EnumValue(TrackGroup::corkscrew)));
++        SetBool(ctx, flags, "steepSlopes", groups.get(EnumValue(TrackGroup::slopeSteepDown)));
++        SetBool(
++            ctx, flags, "helix",
++            groups.get(EnumValue(TrackGroup::helixDownBankedHalf))
++                || groups.get(EnumValue(TrackGroup::helixUpBankedHalf))
++                || groups.get(EnumValue(TrackGroup::helixDownBankedQuarter))
++                || groups.get(EnumValue(TrackGroup::helixUpBankedQuarter)));
++        JS_SetPropertyStr(ctx, out, "flags", flags);
++
++        return out;
++    }
++
++    JSValue ScNeuroCoaster::simulate(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        if (argc < 1 || !JS_IsObject(argv[0]))
++        {
++            JS_ThrowTypeError(ctx, "simulate expects a request object");
++            return JS_EXCEPTION;
++        }
++        JSValue req = argv[0];
++
++        const auto rideTypeOpt = OptionalInt(ctx, req, "rideType");
++        const auto rideObjectOpt = OptionalInt(ctx, req, "rideObject");
++        if (!rideTypeOpt.has_value() || !rideObjectOpt.has_value())
++        {
++            JS_ThrowTypeError(ctx, "simulate requires numeric rideType and rideObject");
++            return JS_EXCEPTION;
++        }
++        if (*rideTypeOpt < 0 || *rideTypeOpt >= RIDE_TYPE_COUNT)
++        {
++            return MakeFailureResult(ctx, "Invalid rideType");
++        }
++        if (*rideObjectOpt < 0 || *rideObjectOpt >= kMaxRideObjects)
++        {
++            return MakeFailureResult(ctx, "Invalid rideObject");
++        }
++
++        JSValue piecesVal = JS_GetPropertyStr(ctx, req, "pieces");
++        if (!JS_IsArray(piecesVal))
++        {
++            JS_FreeValue(ctx, piecesVal);
++            JS_ThrowTypeError(ctx, "simulate requires pieces[]");
++            return JS_EXCEPTION;
++        }
++
++        JSValue lenVal = JS_GetPropertyStr(ctx, piecesVal, "length");
++        uint32_t numPieces = 0;
++        JS_ToUint32(ctx, &numPieces, lenVal);
++        JS_FreeValue(ctx, lenVal);
++
++        if (numPieces == 0 || numPieces > 4096)
++        {
++            JS_FreeValue(ctx, piecesVal);
++            return MakeFailureResult(ctx, numPieces == 0 ? "pieces[] must not be empty" : "Too many pieces");
++        }
++
++        std::vector<SimPieceInput> pieces;
++        pieces.reserve(numPieces);
++        for (uint32_t i = 0; i < numPieces; i++)
++        {
++            JSValue item = JS_GetPropertyUint32(ctx, piecesVal, i);
++            const auto typeOpt = OptionalInt(ctx, item, "type");
++            const auto xOpt = OptionalInt(ctx, item, "x");
++            const auto yOpt = OptionalInt(ctx, item, "y");
++            const auto zOpt = OptionalInt(ctx, item, "z");
++            const auto dirOpt = OptionalInt(ctx, item, "direction");
++            if (!typeOpt.has_value() || !xOpt.has_value() || !yOpt.has_value() || !zOpt.has_value()
++                || !dirOpt.has_value())
++            {
++                JS_FreeValue(ctx, item);
++                JS_FreeValue(ctx, piecesVal);
++                return MakeFailureResult(ctx, "Piece missing type/x/y/z/direction", "Invalid piece", static_cast<int32_t>(i));
++            }
++
++            SimPieceInput p{};
++            p.type = static_cast<TrackElemType>(*typeOpt);
++            p.x = *xOpt;
++            p.y = *yOpt;
++            p.z = *zOpt;
++            p.direction = static_cast<uint8_t>(*dirOpt & 3);
++            p.hasChain = OptionalBool(ctx, item, "hasChain").value_or(false);
++            p.brakeSpeed = static_cast<uint8_t>(std::clamp(OptionalInt(ctx, item, "brakeSpeed").value_or(0), 0, 255));
++            p.seatRotation = static_cast<uint8_t>(std::clamp(OptionalInt(ctx, item, "seatRotation").value_or(0), 0, 15));
++            pieces.push_back(p);
++            JS_FreeValue(ctx, item);
++        }
++        JS_FreeValue(ctx, piecesVal);
++
++        const auto modeOpt = OptionalInt(ctx, req, "mode");
++        const auto liftSpeedOpt = OptionalInt(ctx, req, "liftSpeed");
++        const auto launchSpeedOpt = OptionalInt(ctx, req, "launchSpeed");
++        const auto numTrainsOpt = OptionalInt(ctx, req, "numTrains");
++        const auto numCarsOpt = OptionalInt(ctx, req, "numCarsPerTrain");
++        const int32_t maxTicks = std::clamp(OptionalInt(ctx, req, "maxTicks").value_or(kDefaultMaxTicks), kMinMaxTicks, kMaxMaxTicks);
++        const bool includeParkTerrain = OptionalBool(ctx, req, "includeParkTerrain").value_or(true);
++        const auto excludeRideOpt = OptionalInt(ctx, req, "excludeRideId");
++        const bool ignoreClearance = OptionalBool(ctx, req, "ignoreClearance").value_or(false);
++
++        const auto rideType = static_cast<ride_type_t>(*rideTypeOpt);
++        const auto rideObject = static_cast<ObjectEntryIndex>(*rideObjectOpt);
++        const auto& rtd = GetRideTypeDescriptor(rideType);
++
++        std::optional<RideId> excludeRideId;
++        if (excludeRideOpt.has_value() && *excludeRideOpt >= 0)
++            excludeRideId = RideId::FromUnderlying(static_cast<uint16_t>(*excludeRideOpt));
++
++        // Snapshot live map dimensions, cheats, entrance style, and tiles BEFORE swapping state.
++        const auto& live = getGameState();
++        const TileCoordsXY liveMapSize = live.mapSize;
++        const CheatsState liveCheats = live.cheats;
++        const ObjectEntryIndex entranceStyle = live.lastEntranceStyle != kObjectEntryIndexNull ? live.lastEntranceStyle : 0;
++        std::vector<TileElement> scratchTiles = BuildScratchTiles(live.tileElements, includeParkTerrain, excludeRideId);
++
++        // Guard swaps into scratch GameState_t and restores live state unconditionally on return.
++        ScratchGuard guard;
++        auto& scratch = getGameState();
++        scratch.mapSize = liveMapSize;
++        scratch.currentTicks = 0;
++        scratch.park.flags.set(ParkFlag::noMoney);
++        scratch.cheats = liveCheats;
++        scratch.cheats.buildInPauseMode = true;
++        scratch.cheats.disableClearanceChecks = ignoreClearance;
++        scratch.cheats.disableSupportLimits = ignoreClearance;
++        scratch.cheats.ignoreRideIntensity = false;
++        SetTileElements(scratch, std::move(scratchTiles));
++
++        GameActions::RideCreateAction createAction(
++            rideType, rideObject, 0, 0, entranceStyle, RideInspection::never);
++        createAction.SetFlags({ GameActions::CommandFlag::apply, GameActions::CommandFlag::allowDuringPaused });
++        auto createRes = createAction.Execute(scratch, scratch.park);
++        if (createRes.error != GameActions::Status::ok)
++        {
++            return MakeFailureResult(ctx, "Failed to create scratch ride: " + createRes.getErrorMessage());
++        }
++        const RideId rideId = createRes.getData<RideId>();
++        Ride* ride = GetRide(rideId);
++        if (ride == nullptr)
++        {
++            return MakeFailureResult(ctx, "Scratch ride allocation failed");
++        }
++
++        std::unordered_map<PieceKey, int32_t, PieceKeyHash> pieceLookup;
++        pieceLookup.reserve(pieces.size() * 2);
++
++        for (size_t i = 0; i < pieces.size(); i++)
++        {
++            const auto& p = pieces[i];
++            SelectedLiftAndInverted liftFlags{};
++            if (p.hasChain)
++                liftFlags.set(LiftHillAndInverted::liftHill);
++
++            GameActions::TrackPlaceAction placeAction(
++                rideId, p.type, rideType, CoordsXYZD{ p.x, p.y, p.z, p.direction }, p.brakeSpeed, 0, p.seatRotation,
++                liftFlags, true);
++            placeAction.SetFlags({ GameActions::CommandFlag::allowDuringPaused });
++
++            auto queryRes = placeAction.Query(scratch, scratch.park);
++            if (queryRes.error != GameActions::Status::ok)
++            {
++                const std::string errMsg = queryRes.getErrorMessage();
++                return MakeFailureResult(
++                    ctx, "Track placement failed at piece " + std::to_string(i) + ": " + errMsg, errMsg,
++                    static_cast<int32_t>(i));
++            }
++
++            placeAction.SetFlags({ GameActions::CommandFlag::apply, GameActions::CommandFlag::allowDuringPaused });
++            auto execRes = placeAction.Execute(scratch, scratch.park);
++            if (execRes.error != GameActions::Status::ok)
++            {
++                const std::string errMsg = execRes.getErrorMessage();
++                return MakeFailureResult(
++                    ctx, "Track placement failed at piece " + std::to_string(i) + ": " + errMsg, errMsg,
++                    static_cast<int32_t>(i));
++            }
++
++            const auto& ted = GetTrackElementDescriptor(p.type);
++            if (ted.sequenceData.numSequences > 0)
++            {
++                const auto& seq0 = ted.sequenceData.sequences[0].clearance;
++                const CoordsXY rot = CoordsXY{ seq0.x, seq0.y }.rotate(p.direction);
++                const int32_t baseZ = Numerics::floor2(p.z + seq0.z, kCoordsZStep);
++                pieceLookup.emplace(
++                    PieceKey{ p.x + rot.x, p.y + rot.y, baseZ, static_cast<uint16_t>(p.type), p.direction },
++                    static_cast<int32_t>(i));
++            }
++        }
++
++        if (modeOpt.has_value() && *modeOpt >= 0 && *modeOpt < EnumValue(RideMode::count))
++        {
++            const auto requestedMode = static_cast<RideMode>(*modeOpt);
++            if (rtd.SupportsRideMode(requestedMode) || scratch.cheats.showAllOperatingModes)
++            {
++                ride->mode = requestedMode;
++            }
++        }
++        if (liftSpeedOpt.has_value())
++        {
++            ride->liftHillSpeed = static_cast<uint8_t>(
++                std::clamp(*liftSpeedOpt, static_cast<int32_t>(rtd.LiftData.minimum_speed), static_cast<int32_t>(rtd.LiftData.maximum_speed)));
++        }
++        if (launchSpeedOpt.has_value())
++        {
++            ride->operationOption = static_cast<uint8_t>(
++                std::clamp(*launchSpeedOpt, static_cast<int32_t>(rtd.OperatingSettings.MinValue), static_cast<int32_t>(rtd.OperatingSettings.MaxValue)));
++        }
++        if (numCarsOpt.has_value())
++        {
++            ride->proposedNumCarsPerTrain = static_cast<uint8_t>(std::max(1, *numCarsOpt));
++        }
++        ride->proposedNumTrains = static_cast<uint8_t>(std::max(1, numTrainsOpt.value_or(1)));
++        ride->departFlags = 0;
++        ride->minWaitingTime = 0;
++        ride->maxWaitingTime = 0;
++        ride->updateMaxVehicles();
++
++        // Populate synthetic station entrances so Vehicle::UpdateMeasurements and
++        // RideRating::UpdateRide evaluate full track physics and ratings without penalty.
++        for (auto& station : ride->getStations())
++        {
++            if (!station.start.isNull() && station.entrance.isNull())
++            {
++                station.entrance = TileCoordsXYZD{ TileCoordsXY{ station.start }, station.height, 0 };
++            }
++        }
++
++        // Check whether the track forms a closed circuit (used to distinguish reaching the
++        // open end of a partial track from a genuine mid-track collision/crash).
++        bool isClosedCircuit = false;
++        if (!ride->getStation(StationIndex::FromUnderlying(0)).start.isNull())
++        {
++            auto* originEl = RideGetStationStartTrackElement(*ride, StationIndex::FromUnderlying(0));
++            if (originEl != nullptr)
++            {
++                const CoordsXYE startElem{ ride->getStation(StationIndex::FromUnderlying(0)).start, originEl };
++                CoordsXYE gapElem{};
++                isClosedCircuit = !findTrackGap(*ride, startElem, &gapElem);
++            }
++        }
++
++        const auto simRes = ride->simulate(true);
++        if (!simRes.Successful)
++        {
++            return MakeFailureResult(ctx, FormatResultWithMessage(simRes, "Cannot simulate ride"));
++        }
++
++        ride->status = RideStatus::simulating;
++        ride->flags.unset(RideFlag::passStationNoStopping);
++        ride->raceWinner = EntityId::GetNull();
++        ride->getMeasurement();
++
++        std::vector<PieceStatsAccum> pieceStats(pieces.size());
++        bool completedCircuit = false;
++        bool reachedEnd = false;
++        bool stalled = false;
++        std::optional<int32_t> stallPieceIndex;
++        bool crashed = false;
++        std::optional<int32_t> crashPieceIndex;
++        bool stationOverspeed = false;
++
++        bool hasDeparted = false;
++        bool testStarted = false;
++        int32_t lastPieceIndex = 0;
++        int32_t samePieceTicks = 0;
++        int32_t lowSpeedTicks = 0;
++        double lastMovingSpeedMph = 0.0;
++        double headSpeedMph = 0.0;
++        int32_t ticksSimulated = 0;
++
++        for (int32_t tick = 0; tick < maxTicks; tick++)
++        {
++            scratch.currentTicks++;
++            ticksSimulated = tick + 1;
++
++            for (uint8_t s = 0; s < ride->numStations; s++)
++            {
++                RideUpdateStation(*ride, StationIndex::FromUnderlying(s));
++            }
++            VehicleUpdateAll();
++
++            Vehicle* head = scratch.entities.getEntity<Vehicle>(ride->vehicles[0]);
++            if (head == nullptr)
++            {
++                return MakeFailureResult(ctx, "Simulation vehicle missing");
++            }
++
++            if (!testStarted && head->status == Vehicle::Status::travelling)
++            {
++                testStarted = true;
++                BeginVehicleTest(*ride, *head);
++            }
++
++            const double speedMph = std::abs(head->velocity) * 9.0 / 262144.0;
++            if (speedMph > 0.05)
++                lastMovingSpeedMph = speedMph;
++
++            const PieceKey key{
++                head->TrackLocation.x,
++                head->TrackLocation.y,
++                head->TrackLocation.z,
++                static_cast<uint16_t>(head->GetTrackType()),
++                head->GetTrackDirection(),
++            };
++            auto it = pieceLookup.find(key);
++            int32_t curPiece = lastPieceIndex;
++            if (it != pieceLookup.end())
++            {
++                curPiece = it->second;
++                auto& ps = pieceStats[static_cast<size_t>(curPiece)];
++                if (!ps.visited)
++                {
++                    ps.visited = true;
++                    ps.entrySpeedMph = speedMph;
++                }
++                ps.exitSpeedMph = speedMph;
++                ps.minSpeedMph = std::min(ps.minSpeedMph, speedMph);
++                ps.maxSpeedMph = std::max(ps.maxSpeedMph, speedMph);
++
++                const auto gf = head->GetGForces();
++                const double vertG = static_cast<double>(gf.verticalG) / 100.0;
++                const double latG = std::abs(static_cast<double>(gf.lateralG)) / 100.0;
++                ps.maxVerticalG = std::max(ps.maxVerticalG, vertG);
++                ps.minVerticalG = std::min(ps.minVerticalG, vertG);
++                ps.maxLateralG = std::max(ps.maxLateralG, latG);
++            }
++
++            if (curPiece != lastPieceIndex)
++            {
++                lastPieceIndex = curPiece;
++                samePieceTicks = 0;
++            }
++            else
++            {
++                samePieceTicks++;
++            }
++
++            if (head->status == Vehicle::Status::travelling && head->velocity > 0)
++            {
++                const auto trackType = head->GetTrackType();
++                if (trackType != TrackElemType::endStation && trackType != TrackElemType::beginStation
++                    && trackType != TrackElemType::middleStation)
++                {
++                    hasDeparted = true;
++                }
++            }
++
++            if (ride->flags.has(RideFlag::tested))
++            {
++                completedCircuit = true;
++                headSpeedMph = speedMph;
++                break;
++            }
++
++            if (ride->flags.has(RideFlag::crashed))
++            {
++                const bool atOpenEnd =
++                    !isClosedCircuit && static_cast<size_t>(lastPieceIndex) + 2 >= pieces.size();
++                if (atOpenEnd)
++                {
++                    reachedEnd = true;
++                    headSpeedMph = lastMovingSpeedMph;
++                }
++                else
++                {
++                    crashed = true;
++                    crashPieceIndex = lastPieceIndex;
++                    const auto trackType = pieces[static_cast<size_t>(lastPieceIndex)].type;
++                    if (trackType == TrackElemType::endStation || trackType == TrackElemType::beginStation
++                        || trackType == TrackElemType::middleStation)
++                    {
++                        stationOverspeed = true;
++                    }
++                    headSpeedMph = lastMovingSpeedMph;
++                }
++                break;
++            }
++
++            if (hasDeparted && head->status == Vehicle::Status::travelling && !head->flags.has(VehicleFlag::onLiftHill))
++            {
++                const bool isShuttleMode = ride->mode == RideMode::reverseInclineLaunchedShuttle
++                    || ride->mode == RideMode::poweredLaunch || ride->mode == RideMode::poweredLaunchPassthrough
++                    || ride->mode == RideMode::shuttle || ride->mode == RideMode::limPoweredLaunch;
++
++                if (std::abs(head->velocity) < 4000)
++                    lowSpeedTicks++;
++                else
++                    lowSpeedTicks = 0;
++
++                if ((!isShuttleMode && head->velocity <= 0) || lowSpeedTicks >= 80 || samePieceTicks >= 600)
++                {
++                    stalled = true;
++                    stallPieceIndex = lastPieceIndex;
++                    headSpeedMph = speedMph;
++                    break;
++                }
++            }
++        }
++
++        if (!completedCircuit && !reachedEnd && !stalled && !crashed)
++        {
++            headSpeedMph = lastMovingSpeedMph;
++        }
++
++        if (completedCircuit)
++        {
++            RideRating::UpdateRide(*ride);
++        }
++
++        const double maxSpeedMph = static_cast<double>(ride->maxSpeed) * 9.0 / 262144.0;
++        const double avgSpeedMph = static_cast<double>(ride->averageSpeed) * 9.0 / 262144.0;
++        const double rideLengthMeters = static_cast<double>(ride->getTotalLength()) / 65536.0;
++        const double rideTimeSeconds = static_cast<double>(ride->getTotalTime());
++        const double maxPosVertG = static_cast<double>(ride->maxPositiveVerticalG) / 100.0;
++        const double maxNegVertG = static_cast<double>(ride->maxNegativeVerticalG) / 100.0;
++        const double maxLatG = static_cast<double>(ride->maxLateralG) / 100.0;
++        const double highestDropMeters = static_cast<double>(HeightUnitsToMetres(ride->highestDropHeight));
++
++        JSValue out = JS_NewObject(ctx);
++        SetBool(ctx, out, "ok", true);
++        SetBool(ctx, out, "completedCircuit", completedCircuit);
++        SetBool(ctx, out, "reachedEnd", reachedEnd);
++        SetBool(ctx, out, "stalled", stalled);
++        if (stallPieceIndex.has_value())
++            SetInt(ctx, out, "stallPieceIndex", *stallPieceIndex);
++        SetBool(ctx, out, "crashed", crashed);
++        if (crashPieceIndex.has_value())
++            SetInt(ctx, out, "crashPieceIndex", *crashPieceIndex);
++        SetBool(ctx, out, "stationOverspeed", stationOverspeed);
++        SetInt(ctx, out, "ticksSimulated", ticksSimulated);
++        SetDouble(ctx, out, "rideTimeSeconds", rideTimeSeconds);
++        SetDouble(ctx, out, "rideLengthMeters", rideLengthMeters);
++        SetDouble(ctx, out, "maxSpeedMph", maxSpeedMph);
++        SetDouble(ctx, out, "averageSpeedMph", avgSpeedMph);
++        SetDouble(ctx, out, "headSpeedMph", headSpeedMph);
++        SetDouble(ctx, out, "maxPositiveVerticalG", maxPosVertG);
++        SetDouble(ctx, out, "maxNegativeVerticalG", maxNegVertG);
++        SetDouble(ctx, out, "maxLateralG", maxLatG);
++        SetInt(ctx, out, "drops", ride->numDrops);
++        SetDouble(ctx, out, "highestDropMeters", highestDropMeters);
++        SetInt(ctx, out, "inversions", ride->numInversions);
++        SetInt(ctx, out, "totalAirTimeHundredths", ToHumanReadableAirTime(ride->totalAirTime));
++
++        if (completedCircuit && !ride->ratings.isNull())
++        {
++            JSValue ratings = JS_NewObject(ctx);
++            SetInt(ctx, ratings, "excitement", ride->ratings.excitement);
++            SetInt(ctx, ratings, "intensity", ride->ratings.intensity);
++            SetInt(ctx, ratings, "nausea", ride->ratings.nausea);
++            JS_SetPropertyStr(ctx, out, "ratings", ratings);
++        }
++
++        JSValue statsArr = JS_NewArray(ctx);
++        for (size_t i = 0; i < pieceStats.size(); i++)
++        {
++            const auto& ps = pieceStats[i];
++            JSValue entry = JS_NewObject(ctx);
++            SetInt(ctx, entry, "pieceIndex", static_cast<int32_t>(i));
++            SetBool(ctx, entry, "visited", ps.visited);
++            SetDouble(ctx, entry, "entrySpeedMph", ps.visited ? ps.entrySpeedMph : 0.0);
++            SetDouble(ctx, entry, "exitSpeedMph", ps.visited ? ps.exitSpeedMph : 0.0);
++            SetDouble(ctx, entry, "minSpeedMph", ps.visited ? ps.minSpeedMph : 0.0);
++            SetDouble(ctx, entry, "maxSpeedMph", ps.visited ? ps.maxSpeedMph : 0.0);
++            SetDouble(ctx, entry, "maxVerticalG", ps.visited ? ps.maxVerticalG : 0.0);
++            SetDouble(ctx, entry, "minVerticalG", ps.visited ? ps.minVerticalG : 0.0);
++            SetDouble(ctx, entry, "maxLateralG", ps.visited ? ps.maxLateralG : 0.0);
++            JS_SetPropertyUint32(ctx, statsArr, static_cast<uint32_t>(i), entry);
++        }
++        JS_SetPropertyStr(ctx, out, "pieceStats", statsArr);
++
++        return out;
++    }
++
++    JSValue ScNeuroCoaster::exportTd6(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        int32_t rideIdRaw = -1;
++        if (argc < 2 || !JS_IsNumber(argv[0]) || !JS_IsString(argv[1]) || JS_ToInt32(ctx, &rideIdRaw, argv[0]) < 0)
++        {
++            JS_ThrowTypeError(ctx, "exportTd6 expects (rideId, filePath)");
++            return JS_EXCEPTION;
++        }
++        const std::string filePath = JSToStdString(ctx, argv[1]);
++        if (filePath.empty())
++        {
++            JSValue out = JS_NewObject(ctx);
++            SetBool(ctx, out, "ok", false);
++            SetStr(ctx, out, "error", "filePath must not be empty");
++            return out;
++        }
++
++        const Ride* ride = GetRide(RideId::FromUnderlying(static_cast<uint16_t>(rideIdRaw)));
++        if (ride == nullptr)
++        {
++            JSValue out = JS_NewObject(ctx);
++            SetBool(ctx, out, "ok", false);
++            SetStr(ctx, out, "error", "Ride not found");
++            return out;
++        }
++
++        TrackDesign td{};
++        TrackDesignState tds{};
++        const auto createRes = td.CreateTrackDesign(tds, *ride);
++        if (!createRes.Successful)
++        {
++            JSValue out = JS_NewObject(ctx);
++            SetBool(ctx, out, "ok", false);
++            SetStr(ctx, out, "error", FormatResultWithMessage(createRes, "CreateTrackDesign failed"));
++            return out;
++        }
++
++        RCT2::T6Exporter exporter(td);
++        const bool saved = exporter.SaveTrack(filePath.c_str());
++        JSValue out = JS_NewObject(ctx);
++        SetBool(ctx, out, "ok", saved);
++        if (!saved)
++        {
++            SetStr(ctx, out, "error", "Failed to write .td6 file");
++        }
++        return out;
++    }
++} // namespace OpenRCT2::Scripting
++
++#endif
+diff --git a/src/openrct2/scripting/NeuroCoaster.h b/src/openrct2/scripting/NeuroCoaster.h
+new file mode 100644
+index 0000000..85a2e82
+--- /dev/null
++++ b/src/openrct2/scripting/NeuroCoaster.h
+@@ -0,0 +1,40 @@
++/*****************************************************************************
++ * Copyright (c) 2014-2026 OpenRCT2 developers
++ *
++ * For a complete list of all authors, please refer to contributors.md
++ * Interested in contributing? Visit https://github.com/OpenRCT2/OpenRCT2
++ *
++ * OpenRCT2 is licensed under the GNU General Public License version 3.
++ *****************************************************************************/
++
++#pragma once
++
++#ifdef ENABLE_SCRIPTING
++
++    #include "ScriptEngine.h"
++
++namespace OpenRCT2::Scripting
++{
++    /**
++     * neuro-coaster Phase 2 patch: exposes `globalThis.neuroCoaster` for
++     * ride capability queries, isolated scratch-state coaster physics &
++     * RideRatings simulation, and `.td6` track design export.
++     */
++    class ScNeuroCoaster;
++    extern ScNeuroCoaster gScNeuroCoaster;
++
++    class ScNeuroCoaster final : public ScBase
++    {
++    public:
++        JSValue New(JSContext* ctx);
++        void Register(JSContext* ctx);
++
++    private:
++        static JSValue version_get(JSContext* ctx, JSValue thisVal);
++        static JSValue getRideSpec(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue simulate(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue exportTd6(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++    };
++} // namespace OpenRCT2::Scripting
++
++#endif
+diff --git a/src/openrct2/scripting/ScriptEngine.cpp b/src/openrct2/scripting/ScriptEngine.cpp
+index bb88d98..a05f780 100644
+--- a/src/openrct2/scripting/ScriptEngine.cpp
++++ b/src/openrct2/scripting/ScriptEngine.cpp
+@@ -65,6 +65,7 @@
+     #include "bindings/world/ScTile.hpp"
+     #include "bindings/world/ScTileElement.hpp"
+     #include "bindings/world/ScWeather.hpp"
++    #include "NeuroCoaster.h"
+ 
+     #include <memory>
+     #include <stdexcept>
+@@ -614,6 +615,7 @@ void ScriptEngine::RegisterClasses(JSContext* ctx)
+     gScScenarioObjective.Register(ctx);
+     gScPatrolArea.Register(ctx);
+     gScPlugin.Register(ctx);
++    gScNeuroCoaster.Register(ctx);
+ }
+ 
+ void ScriptEngine::UnregisterClasses()
+@@ -676,6 +678,7 @@ void ScriptEngine::UnregisterClasses()
+     gScScenarioObjective.Unregister();
+     gScPatrolArea.Unregister();
+     gScPlugin.Unregister();
++    gScNeuroCoaster.Unregister();
+ }
+ 
+ JSContext* ScriptEngine::CreateContext() const
+@@ -709,6 +712,7 @@ void ScriptEngine::InitialiseContext(JSContext* ctx) const
+     JS_SetPropertyStr(ctx, glb, "profiler", gScProfiler.New(ctx));
+     JS_SetPropertyStr(ctx, glb, "scenario", gScScenario.New(ctx));
+     JS_SetPropertyStr(ctx, glb, "objectManager", gScObjectManager.New(ctx));
++    JS_SetPropertyStr(ctx, glb, "neuroCoaster", gScNeuroCoaster.New(ctx));
+     JS_FreeValue(ctx, glb);
+ 
+     RegisterConstants(ctx);

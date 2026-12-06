@@ -1,9 +1,11 @@
 import type { IpcEvent } from "@neuro-coaster/protocol";
+import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { NeuroClient } from "../neuro/client.ts";
 import type { NeuroActionCall, NeuroForcePriority } from "../neuro/types.ts";
 import { SettingsStore, type SessionSettings } from "../session/settings.ts";
 import {
   ACTION_HANDLERS,
+  NO_COASTER_MESSAGE,
   NO_MENU_MESSAGE,
   type ActionHandler,
   type DirectorOps,
@@ -11,6 +13,7 @@ import {
 } from "./action-handlers.ts";
 import type {
   ActionExecutionFeedback,
+  CoasterDraftFeedback,
   CommitSiteOptions,
   CrisisEvent,
   CrisisOption,
@@ -19,6 +22,7 @@ import type {
   SiteProposal,
 } from "./engine.ts";
 import {
+  formatCoasterBuilderState,
   formatCrisisPrompt,
   formatDollars,
   formatParkBrief,
@@ -45,7 +49,10 @@ export interface ParkDirectorOptions {
 }
 
 /** What the director is doing, with the data that only exists in that mode. */
-type ModeState = { mode: "PARK_DIRECTOR" } | { mode: "PLACEMENT_MODE"; menu: PlacementMenu };
+type ModeState =
+  | { mode: "PARK_DIRECTOR" }
+  | { mode: "PLACEMENT_MODE"; menu: PlacementMenu }
+  | { mode: "COASTER_BUILDER"; draft: CoasterBuilderView };
 
 type CrisisTrigger = Omit<CrisisEvent, "eventId"> & { cooldownKey: string };
 
@@ -129,10 +136,12 @@ export class ParkDirector {
       world: async () => this.world ?? (await this.refreshWorldSafe()),
       refreshWorld: () => this.refreshWorldSafe(),
       menu: () => this.getActiveMenu(),
+      coasterDraft: () => this.getActiveCoasterDraft(),
       crisis: () => this.activeCrisis,
       note: (summary) => this.emitActivity("neuro_out", summary),
       tell: (message) => this.neuro.sendContext(message, true),
       report: (feedback) => this.report(feedback.message),
+      applyCoasterResult: (feedback, kind) => this.applyCoasterResult(feedback, kind),
       toast: (message, title) => this.showToast(message, title),
       openMenu: (category, itemName, proposals) => this.openMenu(category, itemName, proposals),
       beginCancel: (menu) => this.beginCancel(menu, `Cancelled ${menu.itemName}`, "engine"),
@@ -142,6 +151,7 @@ export class ParkDirector {
           await build();
         };
       },
+      beginScrapCoaster: () => this.beginScrapCoaster("engine", false),
       beginCrisisResolution: (crisis, choice) => this.beginCrisisResolution(crisis, choice, false),
     };
   }
@@ -158,6 +168,10 @@ export class ParkDirector {
 
   getActiveMenu(): PlacementMenu | null {
     return this.state.mode === "PLACEMENT_MODE" ? this.state.menu : null;
+  }
+
+  getActiveCoasterDraft(): CoasterBuilderView | null {
+    return this.state.mode === "COASTER_BUILDER" ? this.state.draft : null;
   }
 
   getActiveCrisis(): CrisisEvent | null {
@@ -321,9 +335,13 @@ export class ParkDirector {
       const { menu } = this.state;
       return `Placement menu #${menu.menuId} for ${menu.itemName} is open. Call choose_site, preview_site, or cancel_build first.`;
     }
-    return handler.modes.includes("PLACEMENT_MODE")
-      ? NO_MENU_MESSAGE
-      : `${handler.def.name} is not available right now.`;
+    if (this.state.mode === "COASTER_BUILDER") {
+      const { draft } = this.state;
+      return `Coaster builder is active for "${draft.rideName}" (step_id=${draft.stepId}). Call add_element, undo_elements, tune_coaster, apply_fix, finish_coaster, or scrap_coaster.`;
+    }
+    if (handler.modes.includes("PLACEMENT_MODE")) return NO_MENU_MESSAGE;
+    if (handler.modes.includes("COASTER_BUILDER")) return NO_COASTER_MESSAGE;
+    return `${handler.def.name} is not available right now.`;
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -337,11 +355,14 @@ export class ParkDirector {
 
   // ---- Mode transitions ------------------------------------------------
 
-  /** The only place the mode changes. Leaving placement mode always drops its force. */
+  /** The only place the mode changes. Leaving placement or coaster-builder mode drops its force. */
   private transition(next: ModeState): void {
     const prev = this.state;
     this.state = next;
-    if (prev.mode === "PLACEMENT_MODE" && next.mode !== "PLACEMENT_MODE") {
+    if (
+      (prev.mode === "PLACEMENT_MODE" && next.mode !== "PLACEMENT_MODE") ||
+      (prev.mode === "COASTER_BUILDER" && next.mode !== "COASTER_BUILDER")
+    ) {
       this.neuro.clearForce();
     }
   }
@@ -366,6 +387,10 @@ export class ParkDirector {
   /** Tidies up what an open menu put in place: stage highlight and the modal pause. */
   private async afterMenuClosed(): Promise<void> {
     await this.engine.endPlacement();
+    await this.releaseModalPause();
+  }
+
+  private async releaseModalPause(): Promise<void> {
     if (this.pausedByModal) {
       this.pausedByModal = false;
       await this.engine.setPaused(false);
@@ -421,6 +446,10 @@ export class ParkDirector {
         );
         const res = await this.engine.commitSite(menu, proposal, { ...opts, signal: this.abort.signal });
         this.building = false;
+        if (res.ok && res.coasterDraft) {
+          await this.enterCoasterBuilder(res.coasterDraft, res.message, source);
+          return res;
+        }
         if (source === "operator") {
           await this.refreshWorldSafe();
           this.pushFeed(res.message);
@@ -434,6 +463,87 @@ export class ParkDirector {
       } finally {
         this.building = false;
       }
+    };
+  }
+
+  private async enterCoasterBuilder(
+    draft: CoasterBuilderView,
+    message: string,
+    source: ActivityEntry["source"],
+  ): Promise<void> {
+    this.transition({ mode: "COASTER_BUILDER", draft });
+    await this.enterModalPause();
+    await this.pushCoasterForce(draft, message, source, true);
+  }
+
+  private async pushCoasterForce(
+    draft: CoasterBuilderView,
+    message: string,
+    source: ActivityEntry["source"],
+    sendContext: boolean,
+  ): Promise<void> {
+    this.pushFeed(message);
+    this.emitActivity(source, message);
+    if (sendContext) {
+      this.neuro.sendContext(message, true);
+    }
+    this.neuro.forceActions({
+      actionNames: [
+        "add_element",
+        "undo_elements",
+        "tune_coaster",
+        "apply_fix",
+        "finish_coaster",
+        "scrap_coaster",
+      ],
+      state: formatCoasterBuilderState(draft),
+      query: draft.isClosed
+        ? `Circuit closed for "${draft.rideName}" (step_id=${draft.stepId}). Tune/fix or call finish_coaster.`
+        : `Add next element to "${draft.rideName}" (step_id=${draft.stepId}, sections=${draft.sectionCount}).`,
+      ephemeralContext: true,
+      priority: "medium",
+    });
+    await this.syncHud(`Coaster Builder: ${draft.rideName}`, message);
+  }
+
+  private async applyCoasterResult(
+    feedback: CoasterDraftFeedback,
+    kind: "update" | "finish",
+  ): Promise<void> {
+    if (kind === "finish" && feedback.ok && !feedback.draft) {
+      this.transition({ mode: "PARK_DIRECTOR" });
+      await this.releaseModalPause();
+      await this.report(feedback.message);
+      return;
+    }
+    if (feedback.draft) {
+      this.state = { mode: "COASTER_BUILDER", draft: feedback.draft };
+      await this.pushCoasterForce(feedback.draft, feedback.message, "engine", true);
+      return;
+    }
+    if (!feedback.ok && this.state.mode === "COASTER_BUILDER") {
+      await this.pushCoasterForce(this.state.draft, feedback.message, "engine", true);
+      return;
+    }
+    this.transition({ mode: "PARK_DIRECTOR" });
+    await this.releaseModalPause();
+    await this.report(feedback.message);
+  }
+
+  private beginScrapCoaster(source: ActivityEntry["source"], tellNeuro: boolean): () => Promise<void> {
+    const draftName = this.state.mode === "COASTER_BUILDER" ? this.state.draft.rideName : "Coaster Draft";
+    this.transition({ mode: "PARK_DIRECTOR" });
+    return async () => {
+      const res = await this.engine.scrapCoaster();
+      await this.releaseModalPause();
+      await this.refreshWorldSafe();
+      const msg = res.message || `Scrapped ${draftName}.`;
+      this.pushFeed(msg);
+      this.emitActivity(source, msg);
+      if (tellNeuro || source === "engine") {
+        this.neuro.sendContext(msg, true);
+      }
+      await this.syncHud(msg, msg);
     };
   }
 
@@ -468,6 +578,23 @@ export class ParkDirector {
         `EVENT #${this.activeCrisis.eventId}: ${this.activeCrisis.summary}`,
         ...this.activeCrisis.options.map((o) => `${o.choice}. ${o.label}`),
       ];
+    }
+    const draft = this.getActiveCoasterDraft();
+    if (draft) {
+      const rating = draft.sim.ratings
+        ? ` | E:${(draft.sim.ratings.excitement / 100).toFixed(1)} I:${(draft.sim.ratings.intensity / 100).toFixed(1)} N:${(draft.sim.ratings.nausea / 100).toFixed(1)}`
+        : "";
+      const lines = [
+        `Draft: ${draft.rideName} (step ${draft.stepId}, ${draft.isClosed ? "CLOSED" : "OPEN"})`,
+        `Spd: ${draft.headSpeedMph}mph (max ${draft.sim.maxSpeedMph}) | LatG: ${draft.sim.maxLateralG.toFixed(1)}${rating}`,
+      ];
+      if (draft.diagnostics[0]) {
+        lines.push(`! ${draft.diagnostics[0].message}`);
+      }
+      for (const o of draft.options.slice(0, 3)) {
+        lines.push(`${o.choice}. ${o.label}`);
+      }
+      return lines;
     }
     const menu = this.getActiveMenu();
     return menu
@@ -544,6 +671,15 @@ export class ParkDirector {
     const message = `Operator cancelled placing ${menu.itemName}.`;
     await this.enqueue(this.beginCancel(menu, message, "operator", true));
     return { ok: true, message };
+  }
+
+  async forceScrapCoaster(): Promise<ActionExecutionFeedback> {
+    const draft = this.getActiveCoasterDraft();
+    if (!draft) {
+      return { ok: false, message: "No active custom coaster draft to scrap." };
+    }
+    await this.enqueue(this.beginScrapCoaster("operator", true));
+    return { ok: true, message: `Operator scrapped custom coaster draft "${draft.rideName}".` };
   }
 
   forceChooseSite(choice: number): Promise<ActionExecutionFeedback> {
@@ -680,7 +816,7 @@ export class ParkDirector {
 
   private beginCrisisResolution(crisis: CrisisEvent, choice: number, timedOut: boolean): () => Promise<void> {
     this.activeCrisis = null;
-    if (this.state.mode !== "PLACEMENT_MODE") {
+    if (this.state.mode === "PARK_DIRECTOR") {
       this.neuro.clearForce();
     }
     return async () => {

@@ -1,6 +1,6 @@
 /**
- * Reserved forward-compatible protocol types for Phase 2 (Custom Coaster Engine).
- * Aligned with OpenRCT2 `TrackElemType.h` and `RideRatings.h`.
+ * Phase 2 protocol types (Custom Coaster Engine).
+ * Aligned with OpenRCT2 `TrackElemType.h`, `RideRatings.h`, and `NeuroCoaster.cpp`.
  */
 
 export type TrackElemTypeId = number;
@@ -39,24 +39,129 @@ export interface CoasterDiagnostic {
   suggestedFix?: string;
 }
 
+export interface CoasterCapabilitiesResult {
+  available: boolean;
+  version?: number;
+  reason?: "unpatched";
+}
+
+export interface CoasterRideSpecParams {
+  rideType: number;
+  rideObject?: number;
+}
+
+export interface CoasterRideSpecFlags {
+  chainLift: boolean;
+  steepLift: boolean;
+  bankedCurves: boolean;
+  brakes: boolean;
+  blockBrakes: boolean;
+  boosters: boolean;
+  verticalLoop: boolean;
+  corkscrew: boolean;
+  steepSlopes: boolean;
+  helix: boolean;
+}
+
+export interface CoasterRideSpec {
+  rideType: number;
+  rideObject: number | null;
+  hasTrack: boolean;
+  isCoaster: boolean;
+  supportedTrackTypes: number[];
+  modes: number[];
+  defaultMode: number;
+  liftSpeedMin: number;
+  liftSpeedMax: number;
+  liftSpeedDefault: number;
+  minCarsPerTrain: number;
+  maxCarsPerTrain: number;
+  maxHeight: number;
+  clearanceHeight: number;
+  flags: CoasterRideSpecFlags;
+}
+
+export interface CoasterRideSpecResult {
+  spec: CoasterRideSpec | null;
+}
+
+export interface CoasterSimPieceInput {
+  type: TrackElemTypeId;
+  /** World coordinates as expected by `TrackPlaceAction`. */
+  x: number;
+  y: number;
+  z: number;
+  /** Cardinal placement direction (0..3). */
+  direction: number;
+  hasChain?: boolean;
+  brakeSpeed?: number;
+  seatRotation?: number;
+}
+
 export interface CoasterSimRequest {
-  rideId: number;
-  trackElements: Array<{
-    type: TrackElemTypeId;
-    hasChain?: boolean;
-    brakeSpeed?: number;
-  }>;
+  rideType: number;
+  rideObject: number;
+  pieces: CoasterSimPieceInput[];
+  mode?: number;
+  liftSpeed?: number;
+  launchSpeed?: number;
+  numTrains?: number;
+  numCarsPerTrain?: number;
+  maxTicks?: number;
+  includeParkTerrain?: boolean;
+  excludeRideId?: number;
+  ignoreClearance?: boolean;
+}
+
+export interface CoasterPieceTelemetry {
+  pieceIndex: number;
+  visited: boolean;
+  entrySpeedMph: number;
+  exitSpeedMph: number;
+  minSpeedMph: number;
+  maxSpeedMph: number;
+  maxVerticalG: number;
+  minVerticalG: number;
+  maxLateralG: number;
 }
 
 export interface CoasterSimResult {
+  ok: boolean;
+  error?: string;
+  placementError?: string;
+  placementErrorIndex?: number;
   completedCircuit: boolean;
+  reachedEnd: boolean;
   stalled: boolean;
+  stallPieceIndex?: number;
   crashed: boolean;
+  crashPieceIndex?: number;
+  stationOverspeed: boolean;
+  ticksSimulated: number;
+  rideTimeSeconds: number;
+  rideLengthMeters: number;
   maxSpeedMph: number;
+  averageSpeedMph: number;
+  headSpeedMph: number;
   maxPositiveVerticalG: number;
   maxNegativeVerticalG: number;
   maxLateralG: number;
+  drops: number;
+  highestDropMeters: number;
+  inversions: number;
+  totalAirTimeHundredths: number;
   ratings?: RideRatingTuple;
   head?: TrackHeadState;
-  diagnostics: CoasterDiagnostic[];
+  diagnostics?: CoasterDiagnostic[];
+  pieceStats: CoasterPieceTelemetry[];
+}
+
+export interface CoasterExportTd6Params {
+  rideId: number;
+  filePath: string;
+}
+
+export interface CoasterExportTd6Result {
+  ok: boolean;
+  error?: string;
 }

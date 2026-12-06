@@ -1,8 +1,10 @@
 import type { AdCampaign, ResearchFocus } from "@neuro-coaster/protocol";
+import type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions } from "../coaster/session.ts";
 import type { NeuroActionDef } from "../neuro/types.ts";
 import type {
   ActionExecutionFeedback,
   CameraTargetType,
+  CoasterDraftFeedback,
   CommitSiteOptions,
   CrisisEvent,
   DirectorEngine,
@@ -14,9 +16,12 @@ import type {
 } from "./engine.ts";
 import { formatBuildCatalog, formatInspectReport, type DirectorWorldView } from "./presenter.ts";
 import {
+  ACTION_ADD_ELEMENT,
+  ACTION_APPLY_FIX,
   ACTION_CANCEL_BUILD,
   ACTION_CHOOSE_SITE,
   ACTION_DEMOLISH_RIDE,
+  ACTION_FINISH_COASTER,
   ACTION_FOCUS_CAMERA,
   ACTION_GUEST_ACTION,
   ACTION_INSPECT_PARK,
@@ -24,7 +29,10 @@ import {
   ACTION_MANAGE_STAFF,
   ACTION_PREVIEW_SITE,
   ACTION_RESOLVE_EVENT,
+  ACTION_SCRAP_COASTER,
   ACTION_START_BUILD,
+  ACTION_TUNE_COASTER,
+  ACTION_UNDO_ELEMENTS,
   ACTION_UPDATE_RIDE,
   type BuildCategory,
   type DirectorMode,
@@ -51,6 +59,7 @@ export interface DirectorOps {
   world(): Promise<DirectorWorldView>;
   refreshWorld(): Promise<DirectorWorldView>;
   menu(): PlacementMenu | null;
+  coasterDraft(): CoasterBuilderView | null;
   crisis(): CrisisEvent | null;
   /** Records a line in the operator-facing activity log. */
   note(summary: string): void;
@@ -58,11 +67,13 @@ export interface DirectorOps {
   tell(message: string): void;
   /** Reports an engine outcome everywhere: world refresh, feed, activity log, Neuro, HUD. */
   report(feedback: ActionExecutionFeedback): Promise<void>;
+  applyCoasterResult(feedback: CoasterDraftFeedback, kind: "update" | "finish"): Promise<void>;
   toast(message: string, title?: string): Promise<void>;
   openMenu(category: BuildCategory, itemName: string, proposals: SiteProposal[]): Promise<void>;
   /** Each `begin*` claims its target immediately and returns the work to run later. */
   beginCancel(menu: PlacementMenu): () => Promise<void>;
   beginBuild(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): () => Promise<void>;
+  beginScrapCoaster(): () => Promise<void>;
   beginCrisisResolution(crisis: CrisisEvent, choice: number): () => Promise<void>;
 }
 
@@ -79,7 +90,8 @@ export interface ActionHandler {
 
 const MANAGE: readonly DirectorMode[] = ["PARK_DIRECTOR"];
 const PLACE: readonly DirectorMode[] = ["PLACEMENT_MODE"];
-const ANY: readonly DirectorMode[] = ["PARK_DIRECTOR", "PLACEMENT_MODE"];
+const COASTER: readonly DirectorMode[] = ["COASTER_BUILDER"];
+const ANY: readonly DirectorMode[] = ["PARK_DIRECTOR", "PLACEMENT_MODE", "COASTER_BUILDER"];
 
 function dollarsToTenths(value: unknown): number | undefined {
   return typeof value === "number" ? Math.round(value * 10) : undefined;
@@ -118,6 +130,8 @@ function selectProposal(
 
 export const NO_MENU_MESSAGE =
   "No placement menu is currently open. Call start_build(category, item_number) first.";
+export const NO_COASTER_MESSAGE =
+  'No custom coaster draft is active. Call start_build(category="custom_coaster", item_number) first.';
 
 export const ACTION_HANDLERS: readonly ActionHandler[] = [
   {
@@ -234,6 +248,164 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         return { ok: false, message: NO_MENU_MESSAGE };
       }
       return { ok: true, message: `Cancelled building ${menu.itemName}.`, run: ops.beginCancel(menu) };
+    },
+  },
+
+  {
+    def: ACTION_ADD_ELEMENT,
+    modes: COASTER,
+    prepare(ops, args) {
+      const draft = ops.coasterDraft();
+      if (!draft) {
+        return { ok: false, message: NO_COASTER_MESSAGE };
+      }
+      if (args.step_id !== draft.stepId) {
+        return { ok: false, message: `Stale step_id (expected ${draft.stepId}).` };
+      }
+      if (draft.isClosed) {
+        return {
+          ok: false,
+          message: "Circuit is already closed. Call finish_coaster, tune_coaster, apply_fix, or undo_elements.",
+        };
+      }
+      const choice = args.choice as number;
+      const option = draft.options.find((o) => o.choice === choice);
+      if (!option) {
+        return {
+          ok: false,
+          message: `Invalid choice ${choice}; pick 1..${draft.options.length}.`,
+        };
+      }
+      return {
+        ok: true,
+        message: `Adding "${option.label}" to ${draft.rideName}.`,
+        run: async () => ops.applyCoasterResult(await ops.engine.addCoasterElement(choice), "update"),
+      };
+    },
+  },
+
+  {
+    def: ACTION_UNDO_ELEMENTS,
+    modes: COASTER,
+    prepare(ops, args) {
+      const draft = ops.coasterDraft();
+      if (!draft) {
+        return { ok: false, message: NO_COASTER_MESSAGE };
+      }
+      if (draft.sectionCount <= 0) {
+        return { ok: false, message: "Nothing to undo (only the station is placed)." };
+      }
+      const count = args.count as number;
+      return {
+        ok: true,
+        message: `Undoing ${Math.min(count, draft.sectionCount)} track section(s).`,
+        run: async () => ops.applyCoasterResult(await ops.engine.undoCoasterElements(count), "update"),
+      };
+    },
+  },
+
+  {
+    def: ACTION_TUNE_COASTER,
+    modes: COASTER,
+    prepare(ops, args) {
+      const draft = ops.coasterDraft();
+      if (!draft) {
+        return { ok: false, message: NO_COASTER_MESSAGE };
+      }
+      const tune: CoasterTuneOptions = {
+        liftSpeedMph: args.lift_speed_mph as number | undefined,
+        launchSpeedMph: args.launch_speed_mph as number | undefined,
+        trains: args.trains as number | undefined,
+        carsPerTrain: args.cars_per_train as number | undefined,
+        mode: args.mode as CoasterModeName | undefined,
+      };
+      if (Object.values(tune).every((v) => v === undefined)) {
+        return {
+          ok: false,
+          message: "Provide at least one of lift_speed_mph, launch_speed_mph, trains, cars_per_train, or mode.",
+        };
+      }
+      return {
+        ok: true,
+        message: `Tuning "${draft.rideName}" settings.`,
+        run: async () => ops.applyCoasterResult(await ops.engine.tuneCoaster(tune), "update"),
+      };
+    },
+  },
+
+  {
+    def: ACTION_APPLY_FIX,
+    modes: COASTER,
+    prepare(ops, args) {
+      const draft = ops.coasterDraft();
+      if (!draft) {
+        return { ok: false, message: NO_COASTER_MESSAGE };
+      }
+      if (args.step_id !== draft.stepId) {
+        return { ok: false, message: `Stale step_id (expected ${draft.stepId}).` };
+      }
+      const fixId = args.fix_id as number;
+      const fix = draft.fixes.find((f) => f.fixId === fixId);
+      if (!fix) {
+        return {
+          ok: false,
+          message:
+            draft.fixes.length === 0
+              ? "No fixes are currently suggested."
+              : `Invalid fix_id ${fixId}; active fix_ids: ${draft.fixes.map((f) => f.fixId).join(", ")}.`,
+        };
+      }
+      return {
+        ok: true,
+        message: `Applying fix #${fixId}: ${fix.summary}`,
+        run: async () => ops.applyCoasterResult(await ops.engine.applyCoasterFix(fixId), "update"),
+      };
+    },
+  },
+
+  {
+    def: ACTION_FINISH_COASTER,
+    modes: COASTER,
+    prepare(ops, args) {
+      const draft = ops.coasterDraft();
+      if (!draft) {
+        return { ok: false, message: NO_COASTER_MESSAGE };
+      }
+      const name = args.name as string;
+      const priceTenths = dollarsToTenths(args.price_dollars);
+      const openImmediately = args.open_immediately as boolean;
+      const saveTd6 = args.save_td6 as boolean | undefined;
+      return {
+        ok: true,
+        message: `Finishing coaster "${name}".`,
+        run: async () =>
+          ops.applyCoasterResult(
+            await ops.engine.finishCoaster({
+              name,
+              priceTenths,
+              openImmediately,
+              saveTd6,
+              chaosEnabled: ops.chaosEnabled(),
+            }),
+            "finish",
+          ),
+      };
+    },
+  },
+
+  {
+    def: ACTION_SCRAP_COASTER,
+    modes: COASTER,
+    prepare(ops) {
+      const draft = ops.coasterDraft();
+      if (!draft) {
+        return { ok: false, message: NO_COASTER_MESSAGE };
+      }
+      return {
+        ok: true,
+        message: `Scrapping custom coaster draft "${draft.rideName}".`,
+        run: ops.beginScrapCoaster(),
+      };
     },
   },
 

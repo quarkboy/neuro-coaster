@@ -1,0 +1,393 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { loadConfig } from "../packages/orchestrator/src/config.ts";
+import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
+import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
+import { createSession } from "../packages/orchestrator/src/session/session.ts";
+import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { parseTd6 } from "../packages/orchestrator/src/solver/td6.ts";
+import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
+import { StubDirectorEngine } from "./helpers/stub-engine.ts";
+
+function parseCoasterOptions(state: string): Array<{ choice: number; text: string }> {
+  return state
+    .split("\n")
+    .map((line) => {
+      const m = line.match(/^(\d+)\.\s+(.+)$/);
+      return m ? { choice: Number.parseInt(m[1], 10), text: m[2]! } : null;
+    })
+    .filter((x): x is { choice: number; text: string } => x !== null);
+}
+
+test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/fix/finish/scrap, and reconnects without action churn", async () => {
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+  const engine = new StubDirectorEngine();
+  const director = new ParkDirector(neuro, engine, { settings: new SettingsStore({ autoPauseOnModal: false }) });
+
+  try {
+    await director.start();
+    await srv.waitForFrame((f) => f.command === "actions/register");
+    const startupIdx = srv.frames.length;
+
+    // 1. Out-of-mode coaster action rejected in PARK_DIRECTOR
+    let idx = srv.frames.length;
+    srv.sendAction("act-oos-add", "add_element", { step_id: 1, choice: 1 });
+    const oosAdd = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "act-oos-add", idx);
+    assert.equal(oosAdd.data?.success, false);
+    assert.equal(String(oosAdd.data?.message).includes("No custom coaster draft"), true);
+
+    // 2. Enter PLACEMENT_MODE for custom_coaster -> choose_site -> enter COASTER_BUILDER
+    idx = srv.frames.length;
+    srv.sendAction("act-start", "start_build", { category: "custom_coaster", item_number: 1 });
+    await srv.waitForFrame((f) => f.command === "actions/force", idx);
+    assert.equal(director.getMode(), "PLACEMENT_MODE");
+    const menuId = director.getActiveMenu()!.menuId;
+
+    idx = srv.frames.length;
+    srv.sendAction("act-site", "choose_site", { menu_id: menuId, choice: 1, name: "Twisted Viper" });
+    const siteRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "act-site", idx);
+    assert.equal(siteRes.data?.success, true);
+
+    const force1 = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && ((f.data?.action_names ?? []) as string[]).includes("add_element"),
+      idx,
+    );
+    assert.equal(director.getMode(), "COASTER_BUILDER");
+    const draft1 = director.getActiveCoasterDraft()!;
+    assert.equal(draft1.rideName, "Twisted Viper");
+    assert.equal(draft1.stepId, 1);
+    assert.equal(String(force1.data?.state).includes("step_id=1"), true);
+
+    // 3. Out-of-mode park action rejected in COASTER_BUILDER
+    idx = srv.frames.length;
+    srv.sendAction("act-bad-inspect", "inspect_park", { topic: "rides" });
+    const badInspect = await srv.waitForFrame(
+      (f) => f.command === "action/result" && f.data?.id === "act-bad-inspect",
+      idx,
+    );
+    assert.equal(badInspect.data?.success, false);
+    assert.equal(String(badInspect.data?.message).includes("Coaster builder is active"), true);
+
+    // 4. Stale step_id rejected
+    idx = srv.frames.length;
+    srv.sendAction("act-stale-step", "add_element", { step_id: 999, choice: 1 });
+    const staleStep = await srv.waitForFrame(
+      (f) => f.command === "action/result" && f.data?.id === "act-stale-step",
+      idx,
+    );
+    assert.equal(staleStep.data?.success, false);
+    assert.equal(String(staleStep.data?.message).includes("Stale step_id"), true);
+
+    // 5. Add element -> apply_fix -> tune_coaster -> undo_elements -> add close_circuit
+    idx = srv.frames.length;
+    srv.sendAction("act-add-1", "add_element", { step_id: 1, choice: 1 });
+    const add1 = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "act-add-1", idx);
+    assert.equal(add1.data?.success, true);
+    await srv.waitForFrame(
+      (f) => f.command === "actions/force" && String(f.data?.state).includes("step_id=2"),
+      idx,
+    );
+    assert.equal(director.getActiveCoasterDraft()!.stepId, 2);
+
+    // Reconnect mid-COASTER_BUILDER restores actions & active force
+    const dropIdx = srv.frames.length;
+    srv.dropAllClients();
+    await srv.waitForFrame((f) => f.command === "actions/register", dropIdx);
+    const reForce = await srv.waitForFrame((f) => f.command === "actions/force", dropIdx);
+    assert.equal(((reForce.data?.action_names ?? []) as string[]).includes("add_element"), true);
+    assert.equal(String(reForce.data?.state).includes("step_id=2"), true);
+
+    idx = srv.frames.length;
+    srv.sendAction("act-fix", "apply_fix", { step_id: 2, fix_id: 1 });
+    await srv.waitForFrame((f) => f.command === "actions/force" && String(f.data?.state).includes("step_id=3"), idx);
+
+    idx = srv.frames.length;
+    srv.sendAction("act-tune", "tune_coaster", { lift_speed_mph: 7, trains: 2 });
+    await srv.waitForFrame((f) => f.command === "actions/force" && String(f.data?.state).includes("step_id=4"), idx);
+    assert.equal(director.getActiveCoasterDraft()!.liftSpeedMph, 7);
+
+    idx = srv.frames.length;
+    srv.sendAction("act-undo", "undo_elements", { count: 1 });
+    await srv.waitForFrame((f) => f.command === "actions/force" && String(f.data?.state).includes("step_id=5"), idx);
+
+    idx = srv.frames.length;
+    srv.sendAction("act-close", "add_element", { step_id: 5, choice: 2 });
+    const closeForce = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && String(f.data?.state).includes("step_id=6"),
+      idx,
+    );
+    assert.equal(String(closeForce.data?.state).includes("CIRCUIT CLOSED"), true);
+
+    // 6. Finish coaster -> returns to PARK_DIRECTOR
+    idx = srv.frames.length;
+    srv.sendAction("act-finish", "finish_coaster", {
+      name: "Twisted Viper",
+      price_dollars: 5.5,
+      open_immediately: true,
+      save_td6: true,
+    });
+    const finRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "act-finish", idx);
+    assert.equal(finRes.data?.success, true);
+    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Twisted Viper"), idx);
+    assert.equal(director.getMode(), "PARK_DIRECTOR");
+    assert.equal(director.getActiveCoasterDraft(), null);
+
+    // 7. Second draft: verify scrap_coaster demolishes draft and returns cleanly to PARK_DIRECTOR
+    idx = srv.frames.length;
+    srv.sendAction("act-start-2", "start_build", { category: "custom_coaster", item_number: 1 });
+    await srv.waitForFrame((f) => f.command === "actions/force", idx);
+    const menuId2 = director.getActiveMenu()!.menuId;
+
+    idx = srv.frames.length;
+    srv.sendAction("act-site-2", "choose_site", { menu_id: menuId2, choice: 1 });
+    await srv.waitForFrame(
+      (f) => f.command === "actions/force" && ((f.data?.action_names ?? []) as string[]).includes("scrap_coaster"),
+      idx,
+    );
+    assert.equal(director.getMode(), "COASTER_BUILDER");
+
+    idx = srv.frames.length;
+    srv.sendAction("act-scrap", "scrap_coaster", {});
+    const scrapRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "act-scrap", idx);
+    assert.equal(scrapRes.data?.success, true);
+    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Scrapped"), idx);
+    assert.equal(director.getMode(), "PARK_DIRECTOR");
+    assert.equal(engine.coasterEvents.includes("scrap"), true);
+
+    // Zero extra actions/register or actions/unregister frames after startup (aside from intentional reconnect test)
+    const churnBeforeDrop = srv.frames
+      .slice(startupIdx, dropIdx)
+      .filter((f) => f.command === "actions/register" || f.command === "actions/unregister");
+    assert.deepEqual(churnBeforeDrop, []);
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, and exports a custom coaster", async () => {
+  const config = loadConfig();
+  const testUserDir = path.join(config.rootDir, "run/test-coaster-builder-user");
+  const tracksOutDir = path.join(testUserDir, "track");
+  if (fs.existsSync(tracksOutDir)) {
+    fs.rmSync(tracksOutDir, { recursive: true, force: true });
+  }
+
+  const srv = await MockNeuroServer.start();
+  const session = createSession({
+    config,
+    headless: true,
+    neuroWsUrl: `ws://127.0.0.1:${srv.port}`,
+    ipcRequestTimeoutMs: 20_000,
+    launch: {
+      userDataPath: testUserDir,
+      ipcPort: 19859,
+      hostPort: 11897,
+    },
+    settings: {
+      autoPauseOnModal: false,
+    },
+  });
+
+  try {
+    await session.connect();
+    await session.startDirector();
+    await srv.waitForFrame((f) => f.command === "actions/register");
+
+    // Take a modest bank loan so track construction never stalls on Crazy Castle's tight starting cash
+    let idx = srv.frames.length;
+    srv.sendAction("live-loan", "manage_finances", { loan_delta_dollars: 15000 });
+    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("finances"), idx, 15_000);
+
+    // 1. Browse unlocked custom_coaster options
+    idx = srv.frames.length;
+    srv.sendAction("live-browse", "start_build", { category: "custom_coaster" });
+    const catCtx = await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message).includes("Available custom_coaster options"),
+      idx,
+      15_000,
+    );
+    assert.ok(String(catCtx.data?.message).includes("1."), "Expected at least one tracked coaster in catalog");
+
+    // 2. Propose verified 4-tile station sites for coaster #1
+    idx = srv.frames.length;
+    srv.sendAction("live-propose", "start_build", { category: "custom_coaster", item_number: 1 });
+    await srv.waitForFrame((f) => f.command === "actions/force", idx, 15_000);
+    assert.equal(session.director.getMode(), "PLACEMENT_MODE");
+    const menu = session.director.getActiveMenu()!;
+    assert.ok(menu.proposals.length >= 1, "Expected at least one custom coaster station site on Crazy Castle");
+
+    // 3. Commit site #1 -> place station and enter COASTER_BUILDER
+    idx = srv.frames.length;
+    srv.sendAction("live-site", "choose_site", { menu_id: menu.menuId, choice: 1, name: "Neuro Express" });
+    const enterForce = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && ((f.data?.action_names ?? []) as string[]).includes("add_element"),
+      idx,
+      15_000,
+    );
+    assert.equal(session.director.getMode(), "COASTER_BUILDER");
+    let currentState = String(enterForce.data?.state ?? "");
+    let draft = session.director.getActiveCoasterDraft()!;
+    const builtRideId = draft.rideId;
+
+    // 4. Add lift hill
+    const liftOpt = parseCoasterOptions(currentState).find((o) => /lift/i.test(o.text)) ?? parseCoasterOptions(currentState)[0]!;
+    idx = srv.frames.length;
+    srv.sendAction("live-add-lift", "add_element", { step_id: draft.stepId, choice: liftOpt.choice });
+    const afterLiftForce = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && String(f.data?.state).includes(`step_id=${draft.stepId + 1}`),
+      idx,
+      15_000,
+    );
+    draft = session.director.getActiveCoasterDraft()!;
+    assert.equal(draft.sectionCount, 1);
+
+    // 5. Tune lift speed live
+    idx = srv.frames.length;
+    srv.sendAction("live-tune", "tune_coaster", { lift_speed_mph: 6 });
+    const afterTuneForce = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && String(f.data?.state).includes(`step_id=${draft.stepId + 1}`),
+      idx,
+      15_000,
+    );
+    draft = session.director.getActiveCoasterDraft()!;
+    currentState = String(afterTuneForce.data?.state ?? afterLiftForce.data?.state ?? "");
+
+    // 6. Add a drop, then test undo_elements(1), then re-add drop
+    const dropOpt = parseCoasterOptions(currentState).find((o) => /drop/i.test(o.text)) ?? parseCoasterOptions(currentState)[0]!;
+    idx = srv.frames.length;
+    srv.sendAction("live-add-drop-1", "add_element", { step_id: draft.stepId, choice: dropOpt.choice });
+    await srv.waitForFrame(
+      (f) => f.command === "actions/force" && String(f.data?.state).includes(`step_id=${draft.stepId + 1}`),
+      idx,
+      15_000,
+    );
+    assert.equal(session.director.getActiveCoasterDraft()!.sectionCount, 2);
+
+    idx = srv.frames.length;
+    srv.sendAction("live-undo", "undo_elements", { count: 1 });
+    const afterUndoForce = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && String(f.data?.state).includes("step_id="),
+      idx,
+      15_000,
+    );
+    draft = session.director.getActiveCoasterDraft()!;
+    assert.equal(draft.sectionCount, 1, "undo_elements must remove the last section");
+    currentState = String(afterUndoForce.data?.state ?? "");
+
+    const dropOpt2 = parseCoasterOptions(currentState).find((o) => /drop/i.test(o.text)) ?? parseCoasterOptions(currentState)[0]!;
+    idx = srv.frames.length;
+    srv.sendAction("live-add-drop-2", "add_element", { step_id: draft.stepId, choice: dropOpt2.choice });
+    let loopForce = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && String(f.data?.state).includes(`step_id=${draft.stepId + 1}`),
+      idx,
+      15_000,
+    );
+    draft = session.director.getActiveCoasterDraft()!;
+    currentState = String(loopForce.data?.state ?? "");
+
+    // 7. Add hill/turn if close circuit isn't ready or until close circuit is offered cleanly
+    for (let step = 0; step < 4; step++) {
+      const opts = parseCoasterOptions(currentState);
+      const closeOpt = opts.find((o) => /Close circuit/i.test(o.text));
+      if (closeOpt && draft.sectionCount >= 2) {
+        idx = srv.frames.length;
+        srv.sendAction(`live-close-${step}`, "add_element", { step_id: draft.stepId, choice: closeOpt.choice });
+        loopForce = await srv.waitForFrame(
+          (f) => f.command === "actions/force" && String(f.data?.state).includes(`step_id=${draft.stepId + 1}`),
+          idx,
+          15_000,
+        );
+        draft = session.director.getActiveCoasterDraft()!;
+        currentState = String(loopForce.data?.state ?? "");
+        break;
+      }
+      const nextOpt =
+        opts.find((o) => !/Close circuit|\[WARN:/i.test(o.text) && /hill|turn|banked/i.test(o.text)) ??
+        opts.find((o) => !/Close circuit/i.test(o.text)) ??
+        opts[0]!;
+      idx = srv.frames.length;
+      srv.sendAction(`live-elem-${step}`, "add_element", { step_id: draft.stepId, choice: nextOpt.choice });
+      loopForce = await srv.waitForFrame(
+        (f) => f.command === "actions/force" && String(f.data?.state).includes(`step_id=${draft.stepId + 1}`),
+        idx,
+        15_000,
+      );
+      draft = session.director.getActiveCoasterDraft()!;
+      currentState = String(loopForce.data?.state ?? "");
+      if (draft.isClosed) break;
+    }
+
+    assert.equal(draft.isClosed, true, `Expected circuit to close cleanly:\n${currentState}`);
+    assert.ok(draft.sim.ratings, "Closed circuit should include simulated E/I/N ratings");
+
+    // 8. Finish coaster (place entrance/exit huts + queue/exit paths, open ride, export .td6)
+    idx = srv.frames.length;
+    srv.sendAction("live-finish", "finish_coaster", {
+      name: "Neuro Express",
+      price_dollars: 5,
+      open_immediately: true,
+      save_td6: true,
+    });
+    const finRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "live-finish", idx, 15_000);
+    assert.equal(finRes.data?.success, true);
+
+    const finCtx = await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message).includes("Neuro Express"),
+      idx,
+      15_000,
+    );
+    assert.equal(session.director.getMode(), "PARK_DIRECTOR");
+    const finMsg = String(finCtx.data?.message ?? "");
+    assert.ok(finMsg.includes("E="), `Expected E/I/N ratings in finish message, got: ${finMsg}`);
+
+    // Verify live park ride state
+    const rides = await session.ipc.getRides();
+    const built = rides.find((r) => r.id === builtRideId);
+    assert.ok(built, "Finished custom coaster should exist in live park rides");
+    assert.equal(built.name, "Neuro Express");
+    assert.equal(built.status, "open");
+    assert.equal(built.stations[0]?.hasEntrance, true);
+    assert.equal(built.stations[0]?.hasExit, true);
+
+    // Verify exported .td6 file parses cleanly
+    const expectedTd6 = path.join(tracksOutDir, "Neuro_Express.td6");
+    assert.equal(fs.existsSync(expectedTd6), true, `Expected exported .td6 at ${expectedTd6}`);
+    const parsedTd6 = parseTd6(fs.readFileSync(expectedTd6), "Neuro Express", expectedTd6);
+    assert.ok(parsedTd6.trackElements.length >= 10);
+
+    // 9. Quick scrap_coaster live check
+    idx = srv.frames.length;
+    srv.sendAction("live-scrap-propose", "start_build", { category: "custom_coaster", item_number: 1 });
+    await srv.waitForFrame((f) => f.command === "actions/force", idx, 15_000);
+    const scrapMenu = session.director.getActiveMenu()!;
+
+    idx = srv.frames.length;
+    srv.sendAction("live-scrap-site", "choose_site", { menu_id: scrapMenu.menuId, choice: 1, name: "Temp Scrap" });
+    await srv.waitForFrame(
+      (f) => f.command === "actions/force" && ((f.data?.action_names ?? []) as string[]).includes("scrap_coaster"),
+      idx,
+      15_000,
+    );
+    const scrapRideId = session.director.getActiveCoasterDraft()!.rideId;
+
+    idx = srv.frames.length;
+    srv.sendAction("live-scrap-now", "scrap_coaster", {});
+    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Scrapped"), idx, 15_000);
+    assert.equal(session.director.getMode(), "PARK_DIRECTOR");
+
+    const ridesAfterScrap = await session.ipc.getRides();
+    assert.equal(
+      ridesAfterScrap.some((r) => r.id === scrapRideId),
+      false,
+      "Scrapped draft ride should be completely removed from the park",
+    );
+  } finally {
+    await session.close();
+    await srv.close();
+  }
+});

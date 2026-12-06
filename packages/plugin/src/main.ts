@@ -6,6 +6,12 @@ import {
   type IpcResult,
 } from "@neuro-coaster/protocol";
 import { focusCamera, setHighlight } from "./camera.ts";
+import {
+  coasterCapabilities,
+  coasterExportTd6,
+  coasterRideSpec,
+  coasterSimulate,
+} from "./coaster.ts";
 import { markAllDirty, noteActionExecuted, takeDirty } from "./dirty.ts";
 import { runExecuteBatch, runQueryBatch } from "./executor.ts";
 import { BadParamsError } from "./errors.ts";
@@ -121,6 +127,10 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
   motor_pick: (p, respond) => respond(motorPick(p)),
   motor_type_text: (p, respond) => respond(motorTypeText(p)),
   motor_actions: (p, respond) => respond(motorActions(p)),
+  coaster_capabilities: (_p, respond) => respond(coasterCapabilities()),
+  coaster_ride_spec: (p, respond) => respond(coasterRideSpec(p)),
+  coaster_simulate: (p, respond) => respond(coasterSimulate(p)),
+  coaster_export_td6: (p, respond) => respond(coasterExportTd6(p)),
 };
 
 type AnyHandler = (params: Record<string, unknown>, respond: (result: unknown) => void) => void;

@@ -86,6 +86,7 @@ export function createSession(options: SessionOptions): Session {
     world,
     stage,
     tracksDir: path.join(config.rct2DataPath, "Tracks"),
+    savedTracksDir: path.join(options.launch?.userDataPath ?? config.userDataPath, "track"),
   });
 
   let closed = false;
@@ -97,9 +98,10 @@ export function createSession(options: SessionOptions): Session {
     onLog: (m) => log("neuro", m),
     onShutdownGraceful: (wantsShutdown) => {
       if (!wantsShutdown || closed) return;
-      // Reach a clean point first: no menu open, nothing half-built.
+      // Reach a clean point first: no menu or coaster draft open, nothing half-built.
       void (async () => {
         await director.forceCancelPlacement();
+        await director.forceScrapCoaster();
         await director.idle();
         neuro.sendShutdownReady();
         options.onShutdownRequested?.();

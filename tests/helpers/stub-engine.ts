@@ -1,6 +1,9 @@
 import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
+import type { CoasterBuilderView, CoasterTuneOptions } from "../../packages/orchestrator/src/coaster/session.ts";
 import type {
   ActionExecutionFeedback,
+  CoasterDraftFeedback,
+  CommitSiteFeedback,
   CommitSiteOptions,
   CrisisEvent,
   DirectorEngine,
@@ -106,6 +109,62 @@ export function stubProposal(choice: number, summary: string, tileX: number, til
   };
 }
 
+export function makeStubCoasterDraft(overrides: Partial<CoasterBuilderView> = {}): CoasterBuilderView {
+  return {
+    stepId: 1,
+    rideId: 42,
+    rideName: "Stub Coaster",
+    rideTypeName: "Wooden Roller Coaster",
+    sectionCount: 0,
+    pieceCount: 4,
+    isClosed: false,
+    canCloseNow: false,
+    head: { x: 640, y: 640, z: 112, direction: 2 },
+    headSpeedMph: 8,
+    headHeightFt: 0,
+    distanceToStationTiles: 4,
+    liftSpeedMph: 5,
+    launchSpeedMph: 30,
+    numTrains: 1,
+    numCarsPerTrain: 4,
+    mode: "continuous_circuit",
+    sim: {
+      completedCircuit: false,
+      reachedEnd: true,
+      stalled: false,
+      crashed: false,
+      stationOverspeed: false,
+      maxSpeedMph: 8,
+      maxPositiveG: 1.0,
+      minVerticalG: 1.0,
+      maxLateralG: 0.0,
+      rideLengthMeters: 24,
+      drops: 0,
+      inversions: 0,
+    },
+    diagnostics: [],
+    fixes: [],
+    options: [
+      {
+        choice: 1,
+        kind: "macro",
+        macroId: "lift_medium",
+        label: "Medium chain lift (+36ft)",
+        category: "lift",
+        preview: "exit 5 mph, +36ft, 6 pcs",
+      },
+      {
+        choice: 2,
+        kind: "close_circuit",
+        label: "Close circuit back to station (+12 pcs, w/ brakes)",
+        category: "close",
+        preview: "E=5.40 I=6.10 N=2.80",
+      },
+    ],
+    ...overrides,
+  };
+}
+
 /**
  * The one in-memory `DirectorEngine` used by offline tests. It records what
  * the director asked for; tests override a method or a field to shape a scenario.
@@ -118,6 +177,8 @@ export class StubDirectorEngine implements DirectorEngine {
   ];
 
   commits: Array<{ item: string; choice: number; name?: string; priceTenths?: number }> = [];
+  coasterEvents: string[] = [];
+  coasterDraft: CoasterBuilderView | null = null;
   previews: number[] = [];
   placementsEnded = 0;
   staffActions: string[] = [];
@@ -128,7 +189,10 @@ export class StubDirectorEngine implements DirectorEngine {
   async refreshWorld(): Promise<DirectorWorldView> {
     return this.world;
   }
-  async listBuildCatalog(_category: BuildCategory, _world: DirectorWorldView): Promise<BuildMenuOption[]> {
+  async listBuildCatalog(category: BuildCategory, _world: DirectorWorldView): Promise<BuildMenuOption[]> {
+    if (category === "custom_coaster") {
+      return [{ number: 1, label: "Wooden Roller Coaster (max 68ft)" }];
+    }
     return [{ number: 1, label: "Merry-Go-Round", rideItem: this.world.research.inventedRides[0] }];
   }
   async proposeSites(
@@ -147,14 +211,101 @@ export class StubDirectorEngine implements DirectorEngine {
     menu: PlacementMenu,
     proposal: SiteProposal,
     opts: CommitSiteOptions,
-  ): Promise<ActionExecutionFeedback> {
+  ): Promise<CommitSiteFeedback> {
     this.commits.push({
       item: menu.itemName,
       choice: proposal.choice,
       name: opts.name,
       priceTenths: opts.priceTenths,
     });
+    if (menu.category === "custom_coaster") {
+      this.coasterDraft = makeStubCoasterDraft({
+        rideName: opts.name ?? "Custom Coaster",
+      });
+      return {
+        ok: true,
+        message: `Placed 4-tile station for "${this.coasterDraft.rideName}" and entered COASTER_BUILDER.`,
+        coasterDraft: this.coasterDraft,
+      };
+    }
     return { ok: true, message: `Built "${opts.name ?? menu.itemName}" at site #${proposal.choice}.` };
+  }
+  async addCoasterElement(choice: number): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) return { ok: false, message: "No active coaster draft." };
+    this.coasterEvents.push(`add:${choice}`);
+    const opt = this.coasterDraft.options.find((o) => o.choice === choice);
+    const closed = opt?.kind === "close_circuit";
+    this.coasterDraft = {
+      ...this.coasterDraft,
+      stepId: this.coasterDraft.stepId + 1,
+      sectionCount: this.coasterDraft.sectionCount + 1,
+      pieceCount: this.coasterDraft.pieceCount + 6,
+      isClosed: closed,
+      sim: {
+        ...this.coasterDraft.sim,
+        completedCircuit: closed,
+        ratings: closed ? { excitement: 540, intensity: 610, nausea: 280 } : undefined,
+      },
+      fixes: closed
+        ? []
+        : [{ fixId: 1, kind: "boost_lift_speed", sectionIndex: 0, summary: "Increase lift speed", preservesGeometry: true }],
+      options: closed ? [] : this.coasterDraft.options,
+    };
+    return { ok: true, message: `Added ${opt?.label ?? choice}.`, draft: this.coasterDraft };
+  }
+  async undoCoasterElements(count: number): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) return { ok: false, message: "No active coaster draft." };
+    this.coasterEvents.push(`undo:${count}`);
+    this.coasterDraft = {
+      ...this.coasterDraft,
+      stepId: this.coasterDraft.stepId + 1,
+      sectionCount: Math.max(0, this.coasterDraft.sectionCount - count),
+      isClosed: false,
+      options: makeStubCoasterDraft().options,
+    };
+    return { ok: true, message: `Undid ${count} section(s).`, draft: this.coasterDraft };
+  }
+  async tuneCoaster(opts: CoasterTuneOptions): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) return { ok: false, message: "No active coaster draft." };
+    this.coasterEvents.push(`tune:${JSON.stringify(opts)}`);
+    this.coasterDraft = {
+      ...this.coasterDraft,
+      stepId: this.coasterDraft.stepId + 1,
+      liftSpeedMph: opts.liftSpeedMph ?? this.coasterDraft.liftSpeedMph,
+      numTrains: opts.trains ?? this.coasterDraft.numTrains,
+      numCarsPerTrain: opts.carsPerTrain ?? this.coasterDraft.numCarsPerTrain,
+    };
+    return { ok: true, message: "Tuned coaster settings.", draft: this.coasterDraft };
+  }
+  async applyCoasterFix(fixId: number): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) return { ok: false, message: "No active coaster draft." };
+    this.coasterEvents.push(`fix:${fixId}`);
+    this.coasterDraft = {
+      ...this.coasterDraft,
+      stepId: this.coasterDraft.stepId + 1,
+      fixes: [],
+      diagnostics: [],
+    };
+    return { ok: true, message: `Applied fix #${fixId}.`, draft: this.coasterDraft };
+  }
+  async finishCoaster(opts: {
+    name: string;
+    priceTenths?: number;
+    openImmediately: boolean;
+    saveTd6?: boolean;
+  }): Promise<CoasterDraftFeedback> {
+    if (!this.coasterDraft) return { ok: false, message: "No active coaster draft." };
+    this.coasterEvents.push(`finish:${opts.name}:${opts.openImmediately}:${Boolean(opts.saveTd6)}`);
+    this.coasterDraft = null;
+    return {
+      ok: true,
+      message: `Finished & ${opts.openImmediately ? "opened" : "placed in test mode"} custom coaster "${opts.name}" (#42) [E=5.40 I=6.10 N=2.80].`,
+    };
+  }
+  async scrapCoaster(): Promise<ActionExecutionFeedback> {
+    this.coasterEvents.push("scrap");
+    this.coasterDraft = null;
+    return { ok: true, message: "Scrapped custom coaster draft." };
   }
   async updateRide(): Promise<ActionExecutionFeedback> {
     return { ok: true, message: "Updated ride." };

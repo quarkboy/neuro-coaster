@@ -278,7 +278,18 @@ function render(state) {
   document.getElementById('t-speed').value = String(state.settings.gameSpeed);
 
   const menuEl = document.getElementById('active-menu');
-  if (state.activeMenu) {
+  if (state.activeCoasterDraft) {
+    const d = state.activeCoasterDraft;
+    const ein = d.sim && d.sim.ratings
+      ? ' | E=' + (d.sim.ratings.excitement / 100).toFixed(2) + ' I=' + (d.sim.ratings.intensity / 100).toFixed(2) + ' N=' + (d.sim.ratings.nausea / 100).toFixed(2)
+      : '';
+    const diags = (d.diagnostics || []).slice(0, 3).map(x => '<div>[' + esc(x.severity.toUpperCase()) + '] ' + esc(x.message) + '</div>').join('');
+    menuEl.innerHTML =
+      '<div><strong>Coaster Builder: ' + esc(d.rideName) + '</strong> (step ' + d.stepId + ', ' + (d.isClosed ? 'CLOSED' : 'OPEN') + ')</div>' +
+      '<div class="hint">' + esc(d.rideTypeName) + ' | Sections: ' + d.sectionCount + ' | Head: ' + d.headSpeedMph + ' mph (max ' + d.sim.maxSpeedMph + '), latG ' + d.sim.maxLateralG.toFixed(1) + ein + '</div>' +
+      diags +
+      '<div class="row"><button onclick="override({type:\\'scrap_coaster\\'})">Scrap Draft</button></div>';
+  } else if (state.activeMenu) {
     menuEl.innerHTML = '<div><strong>Placing: ' + esc(state.activeMenu.itemName) + '</strong> (menu ' + state.activeMenu.menuId + ')</div>' +
       state.activeMenu.proposals.map(p =>
         '<div class="row"><span>#' + p.choice + ' ' + esc(p.summary) + '</span>' +
@@ -392,9 +403,15 @@ function render(s) {
     document.getElementById('ov-kpis').textContent =
       s.park.name + ' | ' + s.park.cashFormatted + ' | Guests: ' + s.park.guests + ' | Rating: ' + s.park.rating;
   }
-  const lines = s.activeMenu
-    ? s.activeMenu.proposals.map(p => '#' + p.choice + ' ' + p.summary)
-    : (s.activity || []).slice(0, 4).map(a => '[' + a.source + '] ' + a.summary);
+  const lines = s.activeCoasterDraft
+    ? [
+        'Draft: ' + s.activeCoasterDraft.rideName + ' (step ' + s.activeCoasterDraft.stepId + ', ' + (s.activeCoasterDraft.isClosed ? 'CLOSED' : 'OPEN') + ')',
+        'Spd ' + s.activeCoasterDraft.headSpeedMph + 'mph | LatG ' + s.activeCoasterDraft.sim.maxLateralG.toFixed(1),
+        ...(s.activeCoasterDraft.diagnostics || []).slice(0, 2).map(d => '! ' + d.message),
+      ]
+    : s.activeMenu
+      ? s.activeMenu.proposals.map(p => '#' + p.choice + ' ' + p.summary)
+      : (s.activity || []).slice(0, 4).map(a => '[' + a.source + '] ' + a.summary);
   document.getElementById('ov-lines').innerHTML = lines.map(l => '<div class="line"></div>').join('');
   const nodes = document.getElementById('ov-lines').children;
   for (let i = 0; i < lines.length; i++) nodes[i].textContent = lines[i];

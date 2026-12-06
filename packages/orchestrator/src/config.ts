@@ -11,7 +11,12 @@ export interface AppConfig {
   openrct2GuiBinSource: "configured" | "patched" | "stock";
   /** Where `scripts/build-openrct2.sh` puts the patched GUI binary, whether or not it is there. */
   openrct2PatchedGuiBin: string;
+  /** The headless CLI binary sessions launch: `OPENRCT2_CLI_BIN` if set, else the patched build if it exists, else the stock one. */
   openrct2CliBin: string;
+  /** Which of those three it is. */
+  openrct2CliBinSource: "configured" | "patched" | "stock";
+  /** Where `scripts/build-openrct2.sh` puts the patched CLI binary, whether or not it is there. */
+  openrct2PatchedCliBin: string;
   openrct2DataPath: string;
   userDataPath: string;
   pluginBundlePath: string;
@@ -101,12 +106,17 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     openrct2GuiBinSource === "patched"
       ? openrct2PatchedGuiBin
       : resolveFromRoot(rootDir, configuredGuiBin ?? "./vendor/openrct2-app/usr/bin/openrct2");
-  const openrct2CliBin = resolveFromRoot(
-    rootDir,
-    overrides.openrct2CliBin ??
-      read("OPENRCT2_CLI_BIN") ??
-      "./vendor/openrct2-app/usr/bin/openrct2-cli",
-  );
+  const openrct2PatchedCliBin = resolveFromRoot(rootDir, "./vendor/openrct2-build/openrct2-cli");
+  const configuredCliBin = overrides.openrct2CliBin ?? read("OPENRCT2_CLI_BIN");
+  const openrct2CliBinSource = configuredCliBin
+    ? "configured"
+    : fs.existsSync(openrct2PatchedCliBin)
+      ? "patched"
+      : "stock";
+  const openrct2CliBin =
+    openrct2CliBinSource === "patched"
+      ? openrct2PatchedCliBin
+      : resolveFromRoot(rootDir, configuredCliBin ?? "./vendor/openrct2-app/usr/bin/openrct2-cli");
   const openrct2DataPath = resolveFromRoot(
     rootDir,
     overrides.openrct2DataPath ??
@@ -137,6 +147,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     openrct2GuiBinSource,
     openrct2PatchedGuiBin,
     openrct2CliBin,
+    openrct2CliBinSource,
+    openrct2PatchedCliBin,
     openrct2DataPath,
     userDataPath,
     pluginBundlePath,

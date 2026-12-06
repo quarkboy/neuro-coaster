@@ -11,6 +11,7 @@ import {
   type StaffSummary,
   type ZoneSummary,
 } from "@neuro-coaster/protocol";
+import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { ParkAnalysis } from "../world/analyzer.ts";
 import type { BuildCategory, InspectTopic } from "./schemas.ts";
 
@@ -220,4 +221,51 @@ export function formatCrisisPrompt(crisis: {
     ...crisis.options.map((o) => `${o.choice}. ${o.label}`),
     `Call resolve_event(event_id=${crisis.eventId}, choice=1..${crisis.options.length}).`,
   ].join("\n");
+}
+
+export function formatCoasterBuilderState(draft: CoasterBuilderView): string {
+  const lines: string[] = [
+    `COASTER_BUILDER (step_id=${draft.stepId}) for "${draft.rideName}" (${draft.rideTypeName}, ${
+      draft.isClosed ? "CIRCUIT CLOSED" : `OPEN ENDED, ${draft.distanceToStationTiles} tiles to station`
+    }):`,
+    `Sections: ${draft.sectionCount} (${draft.pieceCount} pcs, ${draft.sim.rideLengthMeters}m) | Head: ${draft.headSpeedMph} mph, ${draft.headHeightFt >= 0 ? "+" : ""}${draft.headHeightFt}ft | Max speed: ${draft.sim.maxSpeedMph} mph`,
+    `G-forces: +${draft.sim.maxPositiveG.toFixed(1)}G / ${draft.sim.minVerticalG.toFixed(1)}G vert, ${draft.sim.maxLateralG.toFixed(1)}G lat | Lift: ${draft.liftSpeedMph} mph | Trains: ${draft.numTrains}x${draft.numCarsPerTrain} | Mode: ${draft.mode}`,
+  ];
+
+  if (draft.sim.ratings) {
+    const r = draft.sim.ratings;
+    lines.push(
+      `Simulated Ratings: Excitement=${(r.excitement / 100).toFixed(2)}, Intensity=${(r.intensity / 100).toFixed(2)}, Nausea=${(r.nausea / 100).toFixed(2)} | Drops: ${draft.sim.drops}, Inversions: ${draft.sim.inversions}`,
+    );
+  }
+
+  if (draft.diagnostics.length > 0) {
+    lines.push("Diagnostics:");
+    for (const d of draft.diagnostics) {
+      lines.push(`- [${d.severity.toUpperCase()}] ${d.message}`);
+    }
+  }
+
+  if (draft.fixes.length > 0) {
+    lines.push(`Suggested Fixes (call apply_fix(step_id=${draft.stepId}, fix_id=<N>)):`);
+    for (const f of draft.fixes) {
+      lines.push(`  fix_id=${f.fixId}: ${f.summary}`);
+    }
+  }
+
+  if (!draft.isClosed && draft.options.length > 0) {
+    lines.push(`Next Elements (call add_element(step_id=${draft.stepId}, choice=1..${draft.options.length})):`);
+    for (const o of draft.options) {
+      const warn = o.warning ? ` [WARN: ${o.warning}]` : "";
+      lines.push(`${o.choice}. ${o.label} — ${o.preview}${warn}`);
+    }
+  } else if (draft.isClosed) {
+    lines.push(
+      `Circuit is closed! Call finish_coaster(name, open_immediately=true/false), tune_coaster, apply_fix, or undo_elements.`,
+    );
+  } else {
+    lines.push(`No forward elements available from here; call undo_elements or scrap_coaster.`);
+  }
+
+  return lines.join("\n");
 }

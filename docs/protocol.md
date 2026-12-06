@@ -1,8 +1,10 @@
-# Neuro-Coaster IPC Protocol (v5)
+# Neuro-Coaster IPC Protocol (v6)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
 The TypeScript source of truth is `packages/protocol/src/ipc.ts`: `IpcMethodMap` (method -> params/result) and `IpcEventMap` (event -> payload). The plugin's handler table and the orchestrator's `IpcClient.request` are both typed from those maps, so a method added there does not compile until both sides implement it. This document describes the same surface for readers.
+
+**Changes from v5:** Phase 2 custom coaster scratch simulator and `.td6` export (`coaster_capabilities`, `coaster_ride_spec`, `coaster_simulate`, `coaster_export_td6`, §3.2).
 
 **Changes from v4:** what operating the management windows needs: `motor_type_text`; `motor_pick` can name the ride or person under a point; `motor_locate` finds staff-list and ride-list rows and dropdown entries by text or value; `motor_ui_state` lists the open dropdown's entries, the open text prompt and the game speed; more window kinds (§3.1).
 
@@ -94,6 +96,17 @@ These drive the virtual cursor, camera glides and native windows of the patched 
 | `motor_actions` | `{ after }` | `{ seq, entries: MotorActionEntry[] }` | Game actions that really ran since sequence number `after` (construction, ride, staff, park, guest and game-speed actions; previews and ghosts are left out), each with its arguments, cost and error. This is how a click is confirmed. The plugin keeps the last 512. |
 
 `motor_cursor` and `motor_pan` return at once and are followed by exactly one `motor_done` event carrying their `id`, when the animation ends or is cancelled. Without a motor (stock build, `openrct2-cli`) they answer `accepted: false` and no event follows; the window methods answer `null` / `false`, `motor_capture` answers `captured: false`, and `motor_ui_state` / `motor_locate` answer `null`. Nothing here needs a special case in the caller.
+
+### 3.2 Coaster Simulator Methods (Phase 2)
+
+These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct2-cli`; `0002-neuro-coaster-sim.patch`). Types are in `packages/protocol/src/coaster.ts`.
+
+| Method | Params | Result | Notes |
+|---|---|---|---|
+| `coaster_capabilities` | `{}` | `{ available, version?, reason? }` | `reason` is `"unpatched"` when running on a stock binary. |
+| `coaster_ride_spec` | `{ rideType, rideObject? }` | `{ spec }` | Supported `TrackElemType` IDs, `RideMode`s, lift speeds, car limits, height limits, and capability flags. |
+| `coaster_simulate` | `CoasterSimRequest` | `CoasterSimResult` | Runs an isolated scratch `GameState_t` physics simulation (with optional terrain copy and `excludeRideId` stripping) plus `RideRating::UpdateRide` on closed circuits, returning aggregate + per-piece telemetry without mutating live park state. |
+| `coaster_export_td6` | `{ rideId, filePath }` | `{ ok, error? }` | Exports a live ride in the park to a `.td6` track design file via `T6Exporter`. |
 
 ---
 

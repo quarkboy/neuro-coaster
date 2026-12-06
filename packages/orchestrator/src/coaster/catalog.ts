@@ -1,0 +1,548 @@
+import {
+  LAND_STEP_Z,
+  TrackElemType,
+  tileKey,
+  type CoasterRideSpec,
+  type CoasterSimPieceInput,
+  type TrackSegmentInfo,
+} from "@neuro-coaster/protocol";
+import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
+import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
+
+/** Maximum absolute world Z allowed by OpenRCT2 `TrackPlaceAction` (`254 * kCoordsZStep`). */
+export const MAX_TRACK_WORLD_Z = 254 * 8;
+
+export interface MacroPieceSpec {
+  type: number;
+  hasChain?: boolean;
+  brakeSpeed?: number;
+  seatRotation?: number;
+}
+
+export type MacroCategory =
+  | "lift"
+  | "drop"
+  | "hill"
+  | "turn"
+  | "inversion"
+  | "helix"
+  | "straight"
+  | "brakes";
+
+export interface MacroElementDef {
+  id: string;
+  label: string;
+  category: MacroCategory;
+  pieces: MacroPieceSpec[];
+  minEntrySpeedMph?: number;
+}
+
+export interface DraftSection {
+  id: string;
+  label: string;
+  category: MacroCategory | "station" | "closure";
+  pieces: MacroPieceSpec[];
+  /** Inclusive start index in the flattened track piece array. */
+  startIndex: number;
+  /** Exclusive end index in the flattened track piece array. */
+  endIndex: number;
+}
+
+export interface ZSpan {
+  lowZ: number;
+  highZ: number;
+}
+
+/** Per-tile stacked Z intervals occupied by track pieces, keyed by `tileKey(tx, ty)`. */
+export type OccupiedTrackSpans = Map<string, ZSpan[]>;
+
+export interface WalkedMacro {
+  macro: MacroElementDef;
+  pieces: CoasterSimPieceInput[];
+  tiles: PieceTile[];
+  next: TrackHead;
+  dZ: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface TrackClearanceOptions {
+  /** Max allowed `highZ - cell.surfaceZ` in world Z units (`spec.maxHeight * LAND_STEP_Z`). */
+  maxHeightAboveGroundZ?: number;
+  /** Absolute maximum `highZ` in world Z units (defaults to `MAX_TRACK_WORLD_Z`). */
+  maxAbsZ?: number;
+  /** When true, skips terrain/scenery/path checks (useful for abstract flat-space sims). */
+  ignoreTerrain?: boolean;
+}
+
+const E = TrackElemType;
+
+function p(type: number, opts: Omit<MacroPieceSpec, "type"> = {}): MacroPieceSpec {
+  return { type, ...opts };
+}
+
+function chain(type: number): MacroPieceSpec {
+  return { type, hasChain: true };
+}
+
+function repeat<T>(count: number, make: () => T): T[] {
+  return Array.from({ length: count }, make);
+}
+
+/**
+ * Converts a target speed in mph into OpenRCT2's `TrackPlaceAction` `brakeSpeed`
+ * integer (`0..30`, even steps of ~4.5 mph).
+ */
+export function mphToBrakeSpeed(mph: number): number {
+  const step = Math.round(mph / 4.5) * 2;
+  return Math.max(4, Math.min(30, step));
+}
+
+/** Maximum height above ground surface in world Z units allowed for `spec`. */
+export function maxTrackHeightZ(spec: CoasterRideSpec): number {
+  return Math.max(0, spec.maxHeight) * LAND_STEP_Z;
+}
+
+/**
+ * Full library of flat-to-flat macro elements. Filtered at runtime against each
+ * ride's `CoasterRideSpec` and loaded `TrackSegmentInfo` map.
+ */
+export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
+  // Lifts
+  {
+    id: "lift_short",
+    label: "Short chain lift (+24ft)",
+    category: "lift",
+    pieces: [chain(E.FLAT_TO_UP_25), chain(E.UP_25), chain(E.UP_25), chain(E.UP_25_TO_FLAT)],
+  },
+  {
+    id: "lift_medium",
+    label: "Medium chain lift (+36ft)",
+    category: "lift",
+    pieces: [chain(E.FLAT_TO_UP_25), ...repeat(4, () => chain(E.UP_25)), chain(E.UP_25_TO_FLAT)],
+  },
+  {
+    id: "lift_tall",
+    label: "Tall chain lift (+54ft)",
+    category: "lift",
+    pieces: [chain(E.FLAT_TO_UP_25), ...repeat(7, () => chain(E.UP_25)), chain(E.UP_25_TO_FLAT)],
+  },
+
+  // Drops
+  {
+    id: "drop_gentle_short",
+    label: "Short gentle drop (-24ft)",
+    category: "drop",
+    pieces: [p(E.FLAT_TO_DOWN_25), p(E.DOWN_25), p(E.DOWN_25), p(E.DOWN_25_TO_FLAT)],
+  },
+  {
+    id: "drop_gentle_medium",
+    label: "Medium gentle drop (-36ft)",
+    category: "drop",
+    pieces: [p(E.FLAT_TO_DOWN_25), ...repeat(4, () => p(E.DOWN_25)), p(E.DOWN_25_TO_FLAT)],
+  },
+  {
+    id: "drop_steep_medium",
+    label: "Medium steep drop (-42ft)",
+    category: "drop",
+    pieces: [
+      p(E.FLAT_TO_DOWN_25),
+      p(E.DOWN_25_TO_DOWN_60),
+      p(E.DOWN_60),
+      p(E.DOWN_60_TO_DOWN_25),
+      p(E.DOWN_25_TO_FLAT),
+    ],
+  },
+  {
+    id: "drop_steep_tall",
+    label: "Tall steep drop (-54ft)",
+    category: "drop",
+    pieces: [
+      p(E.FLAT_TO_DOWN_25),
+      p(E.DOWN_25_TO_DOWN_60),
+      p(E.DOWN_60),
+      p(E.DOWN_60),
+      p(E.DOWN_60_TO_DOWN_25),
+      p(E.DOWN_25_TO_FLAT),
+    ],
+  },
+
+  // Hills
+  {
+    id: "camelback_small",
+    label: "Small airtime hill (up 18ft, down 18ft)",
+    category: "hill",
+    minEntrySpeedMph: 20,
+    pieces: [
+      p(E.FLAT_TO_UP_25),
+      p(E.UP_25),
+      p(E.UP_25_TO_FLAT),
+      p(E.FLAT_TO_DOWN_25),
+      p(E.DOWN_25),
+      p(E.DOWN_25_TO_FLAT),
+    ],
+  },
+  {
+    id: "camelback_medium",
+    label: "Medium airtime hill (up 24ft, down 24ft)",
+    category: "hill",
+    minEntrySpeedMph: 26,
+    pieces: [
+      p(E.FLAT_TO_UP_25),
+      p(E.UP_25),
+      p(E.UP_25),
+      p(E.UP_25_TO_FLAT),
+      p(E.FLAT_TO_DOWN_25),
+      p(E.DOWN_25),
+      p(E.DOWN_25),
+      p(E.DOWN_25_TO_FLAT),
+    ],
+  },
+  {
+    id: "climb_unpowered",
+    label: "Unpowered climb (+18ft)",
+    category: "hill",
+    minEntrySpeedMph: 20,
+    pieces: [p(E.FLAT_TO_UP_25), p(E.UP_25), p(E.UP_25_TO_FLAT)],
+  },
+
+  // Banked turns (preferred for coasters)
+  {
+    id: "banked_turn_left_90_tight",
+    label: "Banked tight left turn (90°)",
+    category: "turn",
+    pieces: [p(E.FLAT_TO_LEFT_BANK), p(E.LEFT_BANKED_QUARTER_TURN_3_TILES), p(E.LEFT_BANK_TO_FLAT)],
+  },
+  {
+    id: "banked_turn_right_90_tight",
+    label: "Banked tight right turn (90°)",
+    category: "turn",
+    pieces: [p(E.FLAT_TO_RIGHT_BANK), p(E.RIGHT_BANKED_QUARTER_TURN_3_TILES), p(E.RIGHT_BANK_TO_FLAT)],
+  },
+  {
+    id: "banked_turn_left_90_wide",
+    label: "Banked wide left turn (90°)",
+    category: "turn",
+    pieces: [p(E.FLAT_TO_LEFT_BANK), p(E.BANKED_LEFT_QUARTER_TURN_5_TILES), p(E.LEFT_BANK_TO_FLAT)],
+  },
+  {
+    id: "banked_turn_right_90_wide",
+    label: "Banked wide right turn (90°)",
+    category: "turn",
+    pieces: [p(E.FLAT_TO_RIGHT_BANK), p(E.BANKED_RIGHT_QUARTER_TURN_5_TILES), p(E.RIGHT_BANK_TO_FLAT)],
+  },
+  {
+    id: "banked_u_turn_left",
+    label: "Banked left U-turn (180°)",
+    category: "turn",
+    pieces: [
+      p(E.FLAT_TO_LEFT_BANK),
+      p(E.LEFT_BANKED_QUARTER_TURN_3_TILES),
+      p(E.LEFT_BANKED_QUARTER_TURN_3_TILES),
+      p(E.LEFT_BANK_TO_FLAT),
+    ],
+  },
+  {
+    id: "banked_u_turn_right",
+    label: "Banked right U-turn (180°)",
+    category: "turn",
+    pieces: [
+      p(E.FLAT_TO_RIGHT_BANK),
+      p(E.RIGHT_BANKED_QUARTER_TURN_3_TILES),
+      p(E.RIGHT_BANKED_QUARTER_TURN_3_TILES),
+      p(E.RIGHT_BANK_TO_FLAT),
+    ],
+  },
+
+  // Unbanked turns & S-bends
+  {
+    id: "turn_left_90_tight",
+    label: "Unbanked tight left turn (90°)",
+    category: "turn",
+    pieces: [p(E.LEFT_QUARTER_TURN_3_TILES)],
+  },
+  {
+    id: "turn_right_90_tight",
+    label: "Unbanked tight right turn (90°)",
+    category: "turn",
+    pieces: [p(E.RIGHT_QUARTER_TURN_3_TILES)],
+  },
+  {
+    id: "turn_left_90_wide",
+    label: "Unbanked wide left turn (90°)",
+    category: "turn",
+    pieces: [p(E.LEFT_QUARTER_TURN_5_TILES)],
+  },
+  {
+    id: "turn_right_90_wide",
+    label: "Unbanked wide right turn (90°)",
+    category: "turn",
+    pieces: [p(E.RIGHT_QUARTER_TURN_5_TILES)],
+  },
+  {
+    id: "s_bend_left",
+    label: "S-bend left (1 tile offset)",
+    category: "turn",
+    pieces: [p(E.S_BEND_LEFT)],
+  },
+  {
+    id: "s_bend_right",
+    label: "S-bend right (1 tile offset)",
+    category: "turn",
+    pieces: [p(E.S_BEND_RIGHT)],
+  },
+
+  // Helices
+  {
+    id: "helix_down_left",
+    label: "Banked helix down left (180°)",
+    category: "helix",
+    pieces: [p(E.FLAT_TO_LEFT_BANK), p(E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL), p(E.LEFT_BANK_TO_FLAT)],
+  },
+  {
+    id: "helix_down_right",
+    label: "Banked helix down right (180°)",
+    category: "helix",
+    pieces: [p(E.FLAT_TO_RIGHT_BANK), p(E.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL), p(E.RIGHT_BANK_TO_FLAT)],
+  },
+  {
+    id: "helix_up_left",
+    label: "Banked helix up left (180°)",
+    category: "helix",
+    minEntrySpeedMph: 26,
+    pieces: [p(E.FLAT_TO_LEFT_BANK), p(E.LEFT_HALF_BANKED_HELIX_UP_SMALL), p(E.LEFT_BANK_TO_FLAT)],
+  },
+  {
+    id: "helix_up_right",
+    label: "Banked helix up right (180°)",
+    category: "helix",
+    minEntrySpeedMph: 26,
+    pieces: [p(E.FLAT_TO_RIGHT_BANK), p(E.RIGHT_HALF_BANKED_HELIX_UP_SMALL), p(E.RIGHT_BANK_TO_FLAT)],
+  },
+
+  // Inversions
+  {
+    id: "vertical_loop_left",
+    label: "Vertical loop (left)",
+    category: "inversion",
+    minEntrySpeedMph: 32,
+    pieces: [p(E.FLAT_TO_UP_25), p(E.LEFT_VERTICAL_LOOP), p(E.DOWN_25_TO_FLAT)],
+  },
+  {
+    id: "vertical_loop_right",
+    label: "Vertical loop (right)",
+    category: "inversion",
+    minEntrySpeedMph: 32,
+    pieces: [p(E.FLAT_TO_UP_25), p(E.RIGHT_VERTICAL_LOOP), p(E.DOWN_25_TO_FLAT)],
+  },
+  {
+    id: "corkscrew_left",
+    label: "Corkscrew (left)",
+    category: "inversion",
+    minEntrySpeedMph: 30,
+    pieces: [p(E.LEFT_CORKSCREW_UP), p(E.RIGHT_CORKSCREW_DOWN)],
+  },
+  {
+    id: "corkscrew_right",
+    label: "Corkscrew (right)",
+    category: "inversion",
+    minEntrySpeedMph: 30,
+    pieces: [p(E.RIGHT_CORKSCREW_UP), p(E.LEFT_CORKSCREW_DOWN)],
+  },
+
+  // Straights, brakes & boosters
+  {
+    id: "straight_2",
+    label: "Straight (2 tiles)",
+    category: "straight",
+    pieces: [p(E.FLAT), p(E.FLAT)],
+  },
+  {
+    id: "straight_4",
+    label: "Straight (4 tiles)",
+    category: "straight",
+    pieces: [p(E.FLAT), p(E.FLAT), p(E.FLAT), p(E.FLAT)],
+  },
+  {
+    id: "brake_run_3",
+    label: "Trim brake run (3 tiles -> ~9 mph)",
+    category: "brakes",
+    pieces: [
+      p(E.BRAKES, { brakeSpeed: 8 }),
+      p(E.BRAKES, { brakeSpeed: 6 }),
+      p(E.BRAKES, { brakeSpeed: 4 }),
+    ],
+  },
+  {
+    id: "booster_3",
+    label: "Booster run (3 tiles -> ~31 mph)",
+    category: "brakes",
+    pieces: [
+      p(E.BOOSTER, { brakeSpeed: 14 }),
+      p(E.BOOSTER, { brakeSpeed: 14 }),
+      p(E.BOOSTER, { brakeSpeed: 14 }),
+    ],
+  },
+];
+
+/** Returns the macro elements supported by `spec` and present in `segmentsByType`. */
+export function getSupportedMacroElements(
+  spec: CoasterRideSpec,
+  segmentsByType: Map<number, TrackSegmentInfo>,
+): MacroElementDef[] {
+  const supported = new Set(spec.supportedTrackTypes);
+  return MACRO_ELEMENT_CATALOG.filter((macro) => {
+    if (macro.category === "lift" && !spec.flags.chainLift) return false;
+    if (macro.category === "helix" && (!spec.flags.helix || !spec.flags.bankedCurves)) return false;
+    if (macro.id.startsWith("drop_steep") && !spec.flags.steepSlopes) return false;
+    if (macro.id.startsWith("banked_") && !spec.flags.bankedCurves) return false;
+    if (macro.id.startsWith("vertical_loop") && !spec.flags.verticalLoop) return false;
+    if (macro.id.startsWith("corkscrew") && !spec.flags.corkscrew) return false;
+    if (macro.id.startsWith("brake_run") && !spec.flags.brakes) return false;
+    if (macro.id.startsWith("booster") && !spec.flags.boosters) return false;
+
+    return macro.pieces.every((piece) => supported.has(piece.type) && segmentsByType.has(piece.type));
+  });
+}
+
+/** Walks one macro element from `head`, returning sim-ready pieces and occupied tiles. */
+export function walkMacroElement(
+  head: TrackHead,
+  macro: MacroElementDef,
+  segmentsByType: Map<number, TrackSegmentInfo>,
+): WalkedMacro | null {
+  const walked = walkTrack(
+    macro.pieces.map((m) => m.type),
+    segmentsByType,
+    head,
+  );
+  if (!walked || (walked.end.direction & 4) !== 0) {
+    return null;
+  }
+
+  const pieces: CoasterSimPieceInput[] = [];
+  const tiles: PieceTile[] = [];
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  for (let i = 0; i < walked.pieces.length; i++) {
+    const wp = walked.pieces[i]!;
+    const spec = macro.pieces[i]!;
+    pieces.push({
+      type: spec.type,
+      x: wp.x,
+      y: wp.y,
+      z: wp.z,
+      direction: wp.direction,
+      ...(spec.hasChain ? { hasChain: true } : {}),
+      ...(spec.brakeSpeed !== undefined ? { brakeSpeed: spec.brakeSpeed } : {}),
+      ...(spec.seatRotation !== undefined ? { seatRotation: spec.seatRotation } : {}),
+    });
+    for (const t of wp.tiles) {
+      tiles.push(t);
+      if (t.lowZ < minZ) minZ = t.lowZ;
+      if (t.highZ > maxZ) maxZ = t.highZ;
+    }
+  }
+
+  return {
+    macro,
+    pieces,
+    tiles,
+    next: walked.end,
+    dZ: walked.end.z - head.z,
+    minZ: Number.isFinite(minZ) ? minZ : head.z,
+    maxZ: Number.isFinite(maxZ) ? maxZ : head.z,
+  };
+}
+
+/** Walks a sequence of `MacroPieceSpec`s from `start` into `CoasterSimPieceInput[]`. */
+export function walkMacroSpecs(
+  start: TrackHead,
+  specs: readonly MacroPieceSpec[],
+  segmentsByType: Map<number, TrackSegmentInfo>,
+): { pieces: CoasterSimPieceInput[]; tiles: PieceTile[]; end: TrackHead } | null {
+  const walked = walkTrack(
+    specs.map((s) => s.type),
+    segmentsByType,
+    start,
+  );
+  if (!walked) return null;
+
+  const pieces: CoasterSimPieceInput[] = walked.pieces.map((wp, i) => {
+    const s = specs[i]!;
+    return {
+      type: s.type,
+      x: wp.x,
+      y: wp.y,
+      z: wp.z,
+      direction: wp.direction,
+      ...(s.hasChain ? { hasChain: true } : {}),
+      ...(s.brakeSpeed !== undefined ? { brakeSpeed: s.brakeSpeed } : {}),
+      ...(s.seatRotation !== undefined ? { seatRotation: s.seatRotation } : {}),
+    };
+  });
+  return {
+    pieces,
+    tiles: walked.pieces.flatMap((wp) => wp.tiles),
+    end: walked.end,
+  };
+}
+
+export function buildOccupiedSpans(tiles: Iterable<PieceTile>): OccupiedTrackSpans {
+  const map: OccupiedTrackSpans = new Map();
+  addOccupiedSpans(map, tiles);
+  return map;
+}
+
+export function addOccupiedSpans(map: OccupiedTrackSpans, tiles: Iterable<PieceTile>): void {
+  for (const t of tiles) {
+    const key = tileKey(t.x, t.y);
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push({ lowZ: t.lowZ, highZ: t.highZ });
+  }
+}
+
+export function spansOverlap(a: ZSpan, b: ZSpan): boolean {
+  return a.lowZ < b.highZ && a.highZ > b.lowZ;
+}
+
+/**
+ * Checks whether placing `tiles` on `grid` is owned, in-bounds, above terrain,
+ * below height limits, and free of collisions with `grid` spans and `occupiedSpans`.
+ */
+export function isTrackFootprintClear(
+  grid: TileGrid,
+  tiles: readonly PieceTile[],
+  occupiedSpans: OccupiedTrackSpans,
+  opts: TrackClearanceOptions = {},
+): boolean {
+  const maxAbsZ = opts.maxAbsZ ?? MAX_TRACK_WORLD_Z;
+
+  for (const t of tiles) {
+    if (t.lowZ < 16 || t.highZ > maxAbsZ) return false;
+    const cell = grid.get(t.x, t.y);
+    if (!cell || !cell.owned || cell.isParkEntrance) return false;
+
+    if (!opts.ignoreTerrain) {
+      const groundZ = effectiveGroundZ(cell);
+      if (t.lowZ < groundZ) return false;
+      if (opts.maxHeightAboveGroundZ !== undefined && t.highZ - cell.surfaceZ > opts.maxHeightAboveGroundZ) {
+        return false;
+      }
+      if (!grid.isZRangeFree(t.x, t.y, t.lowZ, t.highZ)) return false;
+    }
+
+    const existing = occupiedSpans.get(tileKey(t.x, t.y));
+    if (existing) {
+      for (const span of existing) {
+        if (spansOverlap(t, span)) return false;
+      }
+    }
+  }
+  return true;
+}
