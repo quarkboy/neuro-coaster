@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { PROTOCOL_VERSION, decodeMapTiles } from "@neuro-coaster/protocol";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
@@ -25,7 +26,7 @@ test("headless OpenRCT2 loads neuro-coaster plugin and handles IPC round-trips",
     await client.connect();
 
     const ping = await client.ping();
-    assert.equal(ping.protocolVersion, 1);
+    assert.equal(ping.protocolVersion, PROTOCOL_VERSION);
     assert.equal(ping.hasUi, false);
     assert.equal(ping.gameMode, "normal");
     assert.equal(ping.parkName, "Crazy Castle");
@@ -77,7 +78,19 @@ test("headless OpenRCT2 loads neuro-coaster plugin and handles IPC round-trips",
     const afterSpeed = await client.ping();
     assert.equal(afterSpeed.gameSpeed, 4);
 
+    // Map tiles arrive as columnar arrays for exactly the requested rectangle.
+    const wire = await client.getMapTiles({ x0: 40, y0: 45, width: 6, height: 3 });
+    assert.deepEqual(
+      { mapWidth: wire.mapWidth, x0: wire.x0, y0: wire.y0, width: wire.width, height: wire.height },
+      { mapWidth: 100, x0: 40, y0: 45, width: 6, height: 3 },
+    );
+    assert.equal(wire.surfaceZ.length, 18);
+    const decoded = decodeMapTiles(wire);
+    assert.deepEqual({ x: decoded[7].x, y: decoded[7].y }, { x: 41, y: 46 });
+    assert.equal(decoded.every((t) => t.surfaceZ > 0), true);
+
     // UI calls return cleanly in headless mode.
+    assert.deepEqual(await client.setHighlight([{ x: 40, y: 45 }]), { applied: false, reason: "headless" });
     const cam = await client.focusCamera({ x: 320, y: 320 });
     assert.deepEqual(cam, { applied: false, reason: "headless" });
 

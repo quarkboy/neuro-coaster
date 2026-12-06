@@ -1,0 +1,187 @@
+import type { TileSpan, TileSpanKind, TileSummary } from "./state.ts";
+
+/**
+ * Columnar wire format for map tiles.
+ *
+ * OpenRCT2 plugin sockets carry strings only, so the payload has to be JSON;
+ * what makes it cheap is the shape. One object per tile costs ~230 bytes and a
+ * QuickJS allocation per field; parallel number arrays cost ~15 bytes per tile
+ * and stringify in a fraction of the time. All per-tile arrays are row-major
+ * over the requested rectangle (`index = (y - y0) * width + (x - x0)`).
+ */
+export interface MapTilesWire {
+  mapWidth: number;
+  mapHeight: number;
+  x0: number;
+  y0: number;
+  width: number;
+  height: number;
+  surfaceZ: number[];
+  slope: number[];
+  waterHeight: number[];
+  /** Bitfield, see `TileFlag`. */
+  flags: number[];
+  pathZ: number[];
+  /** `pathEdges | (pathSlopeDir + 1) << 4 | wallEdges << 8` (slope 0 = flat path). */
+  pathBits: number[];
+  /** Flat quads `[tileIndex, kindCode, baseZ, clearanceZ, ...]` for every stacked element. */
+  spans: number[];
+}
+
+export const TileFlag = {
+  OWNED: 1,
+  CONSTRUCTION_RIGHTS: 2,
+  HAS_PATH: 4,
+  PATH_IS_QUEUE: 8,
+  HAS_TRACK: 16,
+  HAS_SCENERY: 32,
+  HAS_ENTRANCE: 64,
+  PARK_ENTRANCE: 128,
+} as const;
+
+const SPAN_KINDS: readonly TileSpanKind[] = [
+  "path",
+  "track",
+  "small_scenery",
+  "large_scenery",
+  "entrance",
+  "wall",
+  "banner",
+];
+
+export function spanKindCode(kind: TileSpanKind): number {
+  return SPAN_KINDS.indexOf(kind);
+}
+
+export interface MapTilesHeader {
+  mapWidth: number;
+  mapHeight: number;
+  x0: number;
+  y0: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Incremental encoder: the plugin pushes tiles in row-major order straight
+ * into the column arrays without building intermediate per-tile objects.
+ */
+export class MapTilesEncoder {
+  private readonly wire: MapTilesWire;
+  private index = 0;
+
+  constructor(header: MapTilesHeader) {
+    this.wire = {
+      ...header,
+      surfaceZ: [],
+      slope: [],
+      waterHeight: [],
+      flags: [],
+      pathZ: [],
+      pathBits: [],
+      spans: [],
+    };
+  }
+
+  /** Records a stacked element on the tile about to be pushed. */
+  span(kind: TileSpanKind, baseZ: number, clearanceZ: number): void {
+    this.wire.spans.push(this.index, spanKindCode(kind), baseZ, clearanceZ);
+  }
+
+  push(
+    surfaceZ: number,
+    slope: number,
+    waterHeight: number,
+    flags: number,
+    pathZ: number,
+    pathEdges: number,
+    pathSlopeDir: number | null,
+    wallEdges: number,
+  ): void {
+    const w = this.wire;
+    w.surfaceZ.push(surfaceZ);
+    w.slope.push(slope);
+    w.waterHeight.push(waterHeight);
+    w.flags.push(flags);
+    w.pathZ.push(pathZ);
+    w.pathBits.push(
+      (pathEdges & 15) | ((pathSlopeDir === null ? 0 : (pathSlopeDir & 3) + 1) << 4) | ((wallEdges & 15) << 8),
+    );
+    this.index++;
+  }
+
+  finish(): MapTilesWire {
+    return this.wire;
+  }
+}
+
+/** Encodes fully-formed tile summaries (tests, tools); the plugin uses `MapTilesEncoder` directly. */
+export function encodeMapTiles(header: MapTilesHeader, tiles: TileSummary[]): MapTilesWire {
+  const enc = new MapTilesEncoder(header);
+  for (const t of tiles) {
+    for (const s of t.spans ?? []) {
+      enc.span(s.kind, s.baseZ, s.clearanceZ);
+    }
+    const flags =
+      (t.owned ? TileFlag.OWNED : 0) |
+      (t.hasRights ? TileFlag.CONSTRUCTION_RIGHTS : 0) |
+      (t.hasPath ? TileFlag.HAS_PATH : 0) |
+      (t.pathIsQueue ? TileFlag.PATH_IS_QUEUE : 0) |
+      (t.hasTrack ? TileFlag.HAS_TRACK : 0) |
+      (t.hasScenery ? TileFlag.HAS_SCENERY : 0) |
+      (t.hasEntrance ? TileFlag.HAS_ENTRANCE : 0) |
+      (t.isParkEntrance ? TileFlag.PARK_ENTRANCE : 0);
+    enc.push(
+      t.surfaceZ,
+      t.slope,
+      t.waterHeight,
+      flags,
+      t.pathZ,
+      t.pathEdges,
+      t.pathSlopeDir,
+      t.wallEdges ?? 0,
+    );
+  }
+  return enc.finish();
+}
+
+/** Expands the columnar payload back into one `TileSummary` per tile (row-major). */
+export function decodeMapTiles(wire: MapTilesWire): TileSummary[] {
+  const count = wire.width * wire.height;
+  const tiles: TileSummary[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const flags = wire.flags[i] ?? 0;
+    const bits = wire.pathBits[i] ?? 0;
+    const slopeCode = (bits >> 4) & 7;
+    const wallEdges = (bits >> 8) & 15;
+    const tile: TileSummary = {
+      x: wire.x0 + (i % wire.width),
+      y: wire.y0 + Math.floor(i / wire.width),
+      surfaceZ: wire.surfaceZ[i] ?? 0,
+      slope: wire.slope[i] ?? 0,
+      waterHeight: wire.waterHeight[i] ?? 0,
+      owned: (flags & TileFlag.OWNED) !== 0,
+      hasRights: (flags & TileFlag.CONSTRUCTION_RIGHTS) !== 0,
+      hasPath: (flags & TileFlag.HAS_PATH) !== 0,
+      pathZ: wire.pathZ[i] ?? 0,
+      pathIsQueue: (flags & TileFlag.PATH_IS_QUEUE) !== 0,
+      pathSlopeDir: slopeCode === 0 ? null : slopeCode - 1,
+      pathEdges: bits & 15,
+      hasTrack: (flags & TileFlag.HAS_TRACK) !== 0,
+      hasScenery: (flags & TileFlag.HAS_SCENERY) !== 0,
+      hasEntrance: (flags & TileFlag.HAS_ENTRANCE) !== 0,
+    };
+    if (wallEdges !== 0) tile.wallEdges = wallEdges;
+    if ((flags & TileFlag.PARK_ENTRANCE) !== 0) tile.isParkEntrance = true;
+    tiles[i] = tile;
+  }
+  const spans = wire.spans;
+  for (let i = 0; i + 3 < spans.length; i += 4) {
+    const tile = tiles[spans[i]];
+    const kind = SPAN_KINDS[spans[i + 1]];
+    if (!tile || !kind) continue;
+    const span: TileSpan = { kind, baseZ: spans[i + 2], clearanceZ: spans[i + 3] };
+    (tile.spans ??= []).push(span);
+  }
+  return tiles;
+}

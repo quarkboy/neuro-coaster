@@ -1,0 +1,118 @@
+import {
+  boundsOfTiles,
+  type EngineActionCall,
+  type TileRect,
+  type TileXY,
+} from "@neuro-coaster/protocol";
+
+/**
+ * A build expressed as data: the ordered `GameAction`s that realise it, each
+ * tagged with what it is and where it happens.
+ *
+ * Planners (pure, no OpenRCT2 runtime) produce plans; the director's build
+ * executor runs them; the stage decides how each step looks on stream. Keeping
+ * the three apart is what lets a choreographer walk a cursor through the same
+ * steps the engine executes.
+ */
+
+export type BuildStepKind =
+  | "track"
+  | "entrance"
+  | "exit"
+  | "path"
+  | "queue"
+  | "configure"
+  | "open";
+
+export interface BuildStep {
+  kind: BuildStepKind;
+  /** Tile the step happens on; absent for steps with no location (price, name, open). */
+  tile?: TileXY;
+  /** World Z of the step, when it has a location. */
+  z?: number;
+  /** The action to run. When `usesRide` is set the executor fills in `args.ride`. */
+  call: EngineActionCall;
+  usesRide: boolean;
+}
+
+export type BuildPlanKind = "stall" | "flat_ride" | "td6_coaster" | "path";
+
+export interface BuildPlan {
+  kind: BuildPlanKind;
+  /** Default display name (ride object or track design name). */
+  label: string;
+  site: TileXY;
+  rotation: number;
+  baseZ: number;
+  /** Every tile the build occupies, including entrance/exit huts and new paths. */
+  footprint: TileXY[];
+  /** Present when the build creates a ride; the executor creates it first. */
+  ride?: { rideType: number; rideObject: number };
+  steps: BuildStep[];
+  queueTiles: number;
+  exitTiles: number;
+}
+
+const SPATIAL_KINDS: ReadonlySet<BuildStepKind> = new Set(["track", "entrance", "exit", "path", "queue"]);
+
+export function isSpatialStep(step: BuildStep): boolean {
+  return SPATIAL_KINDS.has(step.kind);
+}
+
+/** Tile rectangle the plan depends on, padded so adjacent edits count as touching it. */
+export function planBounds(plan: BuildPlan, pad = 1): TileRect {
+  return (
+    boundsOfTiles(plan.footprint, pad) ?? {
+      x0: plan.site.x - pad,
+      y0: plan.site.y - pad,
+      x1: plan.site.x + pad,
+      y1: plan.site.y + pad,
+    }
+  );
+}
+
+/** Resolves a step to a concrete call for the created ride. */
+export function bindStep(step: BuildStep, rideId: number | undefined): EngineActionCall {
+  if (!step.usesRide) return step.call;
+  return { action: step.call.action, args: { ...step.call.args, ride: rideId } };
+}
+
+/**
+ * Applies the name and price chosen at commit time. Returns a new plan; the
+ * stored proposal plan stays reusable.
+ */
+export function withRideOptions(
+  plan: BuildPlan,
+  opts: { name?: string; priceTenths?: number },
+): BuildPlan {
+  if (!plan.ride || (opts.name === undefined && opts.priceTenths === undefined)) {
+    return plan;
+  }
+  const steps: BuildStep[] = [];
+  let named = false;
+  for (const step of plan.steps) {
+    if (step.call.action === "ridesetname") {
+      named = true;
+      steps.push(opts.name ? { ...step, call: { ...step.call, args: { ...step.call.args, name: opts.name } } } : step);
+      continue;
+    }
+    if (step.call.action === "ridesetprice") {
+      if (!named && opts.name) {
+        steps.push(configureStep("ridesetname", { name: opts.name }));
+        named = true;
+      }
+      steps.push(
+        opts.priceTenths !== undefined
+          ? { ...step, call: { ...step.call, args: { ...step.call.args, price: opts.priceTenths } } }
+          : step,
+      );
+      continue;
+    }
+    steps.push(step);
+  }
+  return { ...plan, label: opts.name ?? plan.label, steps };
+}
+
+export function configureStep(action: string, args: Record<string, unknown>): BuildStep {
+  return { kind: "configure", call: { action, args }, usesRide: true };
+}

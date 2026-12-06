@@ -1,30 +1,14 @@
-import {
-  formatDate,
-  formatDollars,
-  type DirectorWorldView,
-} from "../director/presenter.ts";
-import type { CameraDirector } from "../director/camera-director.ts";
-import type {
-  ActionExecutionFeedback,
-  ActivityEntry,
-  DirectorEngine,
-  ParkDirector,
-  PlacementMenu,
-} from "../director/state-machine.ts";
+import { isGameSpeed, type GameSpeed } from "@neuro-coaster/protocol";
+import type { ActionExecutionFeedback, PlacementMenu } from "../director/engine.ts";
+import type { ActivityEntry, ParkDirector } from "../director/park-director.ts";
+import { formatDate, formatDollars, type DirectorWorldView } from "../director/presenter.ts";
 import type { NeuroClient } from "../neuro/client.ts";
-
-export interface StreamSettings {
-  chaosEnabled: boolean;
-  autoCamera: boolean;
-  hudVisible: boolean;
-  autoPauseOnModal: boolean;
-  gameSpeed: 1 | 2 | 3 | 4;
-}
+import type { SessionSettings, SettingsStore } from "../session/settings.ts";
 
 export interface ConsoleStateSnapshot {
   neuroConnected: boolean;
   mode: string;
-  settings: StreamSettings;
+  settings: SessionSettings;
   park: {
     name: string;
     open: boolean;
@@ -71,37 +55,32 @@ export type OverrideCommand =
 
 export interface SessionControllerOptions {
   director: ParkDirector;
-  camera: CameraDirector;
-  engine: DirectorEngine;
+  settings: SettingsStore;
   neuro: NeuroClient;
-  initialSpeed?: 1 | 2 | 3 | 4;
 }
 
+/**
+ * The operator's view of a session, behind the web console: a state snapshot
+ * to render, settings to change, and overrides to run. Overrides go through
+ * the director so they take their turn with Neuro's actions.
+ */
 export class SessionController {
   private readonly director: ParkDirector;
-  private readonly camera: CameraDirector;
-  private readonly engine: DirectorEngine;
+  private readonly settings: SettingsStore;
   private readonly neuro: NeuroClient;
-  private gameSpeed: 1 | 2 | 3 | 4;
   private listeners = new Set<(state: ConsoleStateSnapshot) => void>();
-  private unsubscribeActivity: (() => void) | null = null;
+  private subscriptions: Array<() => void>;
 
   constructor(options: SessionControllerOptions) {
     this.director = options.director;
-    this.camera = options.camera;
-    this.engine = options.engine;
+    this.settings = options.settings;
     this.neuro = options.neuro;
-    this.gameSpeed = options.initialSpeed ?? 1;
-
-    this.unsubscribeActivity = this.director.onActivity(() => {
-      this.broadcastState();
-    });
+    this.subscriptions = [this.director.onActivity(() => this.broadcastState())];
   }
 
   dispose(): void {
-    if (this.unsubscribeActivity) {
-      this.unsubscribeActivity();
-      this.unsubscribeActivity = null;
+    for (const unsubscribe of this.subscriptions.splice(0)) {
+      unsubscribe();
     }
     this.listeners.clear();
   }
@@ -125,23 +104,15 @@ export class SessionController {
     const world: DirectorWorldView | null = this.director.getWorldView();
     const menu: PlacementMenu | null = this.director.getActiveMenu();
     const crisis = this.director.getActiveCrisis();
-
-    const snapSpeed = world?.snapshot.gameSpeed;
-    const effectiveSpeed =
-      snapSpeed === 1 || snapSpeed === 2 || snapSpeed === 3 || snapSpeed === 4
-        ? snapSpeed
-        : this.gameSpeed;
+    const settings = this.settings.get();
+    // The game is the authority on its speed (it can be changed from the GUI too).
+    const liveSpeed = world?.snapshot.gameSpeed;
+    const gameSpeed: GameSpeed = isGameSpeed(liveSpeed) ? liveSpeed : settings.gameSpeed;
 
     return {
       neuroConnected: this.neuro.isConnected(),
       mode: this.director.getMode(),
-      settings: {
-        chaosEnabled: this.director.getChaosEnabled(),
-        autoCamera: this.camera.isEnabled(),
-        hudVisible: this.director.getHudVisible(),
-        autoPauseOnModal: this.director.getAutoPauseOnModal(),
-        gameSpeed: effectiveSpeed,
-      },
+      settings: { ...settings, gameSpeed },
       park: world
         ? {
             name: world.snapshot.parkName,
@@ -153,7 +124,7 @@ export class SessionController {
             rating: world.snapshot.rating,
             weather: world.snapshot.weather.current,
             paused: world.snapshot.paused,
-            gameSpeed: effectiveSpeed,
+            gameSpeed,
             scenarioStatus: world.snapshot.scenario.status,
           }
         : null,
@@ -171,46 +142,26 @@ export class SessionController {
         ? {
             menuId: menu.menuId,
             itemName: menu.itemName,
-            proposals: menu.proposals.map((p) => ({
-              choice: p.choice,
-              summary: p.summary,
-            })),
+            proposals: menu.proposals.map((p) => ({ choice: p.choice, summary: p.summary })),
           }
         : null,
       activeCrisis: crisis
-        ? {
-            eventId: crisis.eventId,
-            summary: crisis.summary,
-            options: crisis.options,
-          }
+        ? { eventId: crisis.eventId, summary: crisis.summary, options: crisis.options }
         : null,
       activity: this.director.getRecentActivity(40),
     };
   }
 
-  async updateSettings(patch: Partial<StreamSettings>): Promise<ConsoleStateSnapshot> {
-    if (typeof patch.chaosEnabled === "boolean") {
-      await this.director.setChaosEnabled(patch.chaosEnabled);
+  /** Applies the well-formed fields of an untrusted patch (it arrives over HTTP). */
+  async updateSettings(patch: Partial<Record<keyof SessionSettings, unknown>>): Promise<ConsoleStateSnapshot> {
+    const clean: Partial<SessionSettings> = {};
+    for (const key of ["chaosEnabled", "autoCamera", "hudVisible", "autoPauseOnModal"] as const) {
+      const value = patch[key];
+      if (typeof value === "boolean") clean[key] = value;
     }
-    if (typeof patch.autoCamera === "boolean") {
-      this.camera.setEnabled(patch.autoCamera);
-    }
-    if (typeof patch.hudVisible === "boolean") {
-      await this.director.setHudVisible(patch.hudVisible);
-    }
-    if (typeof patch.autoPauseOnModal === "boolean") {
-      this.director.setAutoPauseOnModal(patch.autoPauseOnModal);
-    }
-    if (
-      patch.gameSpeed === 1 ||
-      patch.gameSpeed === 2 ||
-      patch.gameSpeed === 3 ||
-      patch.gameSpeed === 4
-    ) {
-      this.gameSpeed = patch.gameSpeed;
-      await this.engine.setGameSpeed(patch.gameSpeed);
-      await this.director.refreshWorldSafe();
-    }
+    if (isGameSpeed(patch.gameSpeed)) clean.gameSpeed = patch.gameSpeed;
+
+    await this.settings.update(clean);
     this.broadcastState();
     return this.getStateSnapshot();
   }
@@ -224,52 +175,35 @@ export class SessionController {
   }
 
   async runOverride(cmd: OverrideCommand): Promise<ActionExecutionFeedback> {
-    let result: ActionExecutionFeedback;
-    switch (cmd.type) {
-      case "cancel_build":
-        result = await this.director.forceCancelPlacement();
-        break;
-      case "choose_site":
-        result = await this.director.forceChooseSite(cmd.choice);
-        break;
-      case "focus_ride": {
-        const world = this.director.getWorldView() ?? (await this.director.refreshWorldSafe());
-        this.camera.noteManualFocus();
-        result = await this.engine.focusCamera({
-          targetType: "ride",
-          targetId: cmd.rideId,
-          world,
-        });
-        break;
-      }
-      case "toggle_ride_status":
-        result = await this.engine.updateRide({ rideId: cmd.rideId, status: cmd.status });
-        await this.director.refreshWorldSafe();
-        break;
-      case "hire_handyman":
-        result = await this.engine.manageStaff({ action: "hire_handyman" });
-        await this.director.refreshWorldSafe();
-        break;
-      case "hire_mechanic":
-        result = await this.engine.manageStaff({ action: "hire_mechanic" });
-        await this.director.refreshWorldSafe();
-        break;
-      case "open_park":
-        result = this.engine.setParkOpen
-          ? await this.engine.setParkOpen(true)
-          : { ok: false, message: "Park open control unsupported by engine." };
-        await this.director.refreshWorldSafe();
-        break;
-      case "toggle_pause": {
-        const world = this.director.getWorldView() ?? (await this.director.refreshWorldSafe());
-        result = await this.engine.setPaused(!world.snapshot.paused);
-        await this.director.refreshWorldSafe();
-        break;
-      }
-      default:
-        result = { ok: false, message: "Unknown override command." };
-    }
+    const result = await this.dispatchOverride(cmd);
     this.broadcastState();
     return result;
+  }
+
+  private dispatchOverride(cmd: OverrideCommand): Promise<ActionExecutionFeedback> {
+    const { director } = this;
+    switch (cmd.type) {
+      case "cancel_build":
+        return director.forceCancelPlacement();
+      case "choose_site":
+        return director.forceChooseSite(cmd.choice);
+      case "focus_ride":
+        return director.runOperatorAction("Focus ride", (engine, world) =>
+          engine.focusCamera({ targetType: "ride", targetId: cmd.rideId, world }),
+        );
+      case "toggle_ride_status":
+        return director.runOperatorAction("Ride status", (engine) =>
+          engine.updateRide({ rideId: cmd.rideId, status: cmd.status }),
+        );
+      case "hire_handyman":
+      case "hire_mechanic":
+        return director.runOperatorAction("Hire staff", (engine) => engine.manageStaff({ action: cmd.type }));
+      case "open_park":
+        return director.runOperatorAction("Open park", (engine) => engine.setParkOpen(true));
+      case "toggle_pause":
+        return director.runOperatorAction("Pause", (engine, world) => engine.setPaused(!world.snapshot.paused));
+      default:
+        return Promise.resolve({ ok: false, message: "Unknown override command." });
+    }
   }
 }

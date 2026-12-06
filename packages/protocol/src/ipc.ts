@@ -1,31 +1,88 @@
-export const PROTOCOL_VERSION = 1 as const;
+import type {
+  CameraFocusParams,
+  CameraFocusResult,
+  ExecuteBatchParams,
+  ExecuteBatchResult,
+  GetMapTilesParams,
+  GetMapTilesResult,
+  GetObjectsParams,
+  GetObjectsResult,
+  GetTrackSegmentsParams,
+  GetTrackSegmentsResult,
+  HudStateParams,
+  HudStateResult,
+  MapDirtyPayload,
+  QueryBatchParams,
+  QueryBatchResult,
+  SetHighlightParams,
+  SetHighlightResult,
+} from "./actions.ts";
+import type {
+  GuestsSummary,
+  ParkSnapshot,
+  PingResult,
+  ResearchSummary,
+  RideSummary,
+  StaffSummary,
+} from "./state.ts";
 
-export type IpcMethod =
-  | "ping"
-  | "get_snapshot"
-  | "get_rides"
-  | "get_objects"
-  | "get_map_tiles"
-  | "get_guests_summary"
-  | "get_staff"
-  | "get_research"
-  | "get_track_segments"
-  | "query_batch"
-  | "execute_batch"
-  | "focus_camera"
-  | "update_hud";
+/**
+ * v2: columnar `get_map_tiles`, `set_highlight`, `map_dirty` events; removed
+ * `execute_batch.stepDelayMs` and the `highlightTiles` side channels.
+ */
+export const PROTOCOL_VERSION = 2 as const;
 
-export type IpcEventName =
-  | "day_changed"
-  | "ride_breakdown"
-  | "vehicle_crash";
+type NoParams = Record<string, never>;
 
-export interface IpcRequest<P = unknown> {
+/**
+ * Single source of truth for the plugin <-> orchestrator RPC surface. The
+ * plugin's handler table and the orchestrator's `IpcClient.request` are both
+ * typed from this map, so adding a method here is a compile error until both
+ * sides implement it.
+ *
+ * Convention: every request completes promptly (within a game tick or two).
+ * Anything long-running is paced by the orchestrator as a series of short
+ * requests, or started by a request that returns at once and reports
+ * completion through an event, so cancelling is just "send nothing more" or
+ * one more short request.
+ */
+export interface IpcMethodMap {
+  ping: { params: NoParams; result: PingResult };
+  get_snapshot: { params: NoParams; result: ParkSnapshot };
+  get_rides: { params: NoParams; result: { rides: RideSummary[] } };
+  get_objects: { params: GetObjectsParams; result: GetObjectsResult };
+  get_map_tiles: { params: GetMapTilesParams; result: GetMapTilesResult };
+  get_guests_summary: { params: NoParams; result: GuestsSummary };
+  get_staff: { params: NoParams; result: { staff: StaffSummary[] } };
+  get_research: { params: NoParams; result: ResearchSummary };
+  get_track_segments: { params: GetTrackSegmentsParams; result: GetTrackSegmentsResult };
+  query_batch: { params: QueryBatchParams; result: QueryBatchResult };
+  execute_batch: { params: ExecuteBatchParams; result: ExecuteBatchResult };
+  focus_camera: { params: CameraFocusParams; result: CameraFocusResult };
+  set_highlight: { params: SetHighlightParams; result: SetHighlightResult };
+  update_hud: { params: HudStateParams; result: HudStateResult };
+}
+
+export type IpcMethod = keyof IpcMethodMap;
+export type IpcParams<M extends IpcMethod> = IpcMethodMap[M]["params"];
+export type IpcResult<M extends IpcMethod> = IpcMethodMap[M]["result"];
+
+/** Unsolicited plugin -> orchestrator broadcasts and their payloads. */
+export interface IpcEventMap {
+  day_changed: { year: number; month: number; day: number };
+  ride_breakdown: { rideId: number; breakdownReason: string };
+  vehicle_crash: { entityId: number; crashIntoType: string };
+  map_dirty: MapDirtyPayload;
+}
+
+export type IpcEventName = keyof IpcEventMap;
+
+export interface IpcRequest<M extends IpcMethod = IpcMethod> {
   v: typeof PROTOCOL_VERSION;
   type: "req";
   id: number;
-  method: IpcMethod;
-  params?: P;
+  method: M;
+  params?: IpcParams<M>;
 }
 
 export interface IpcError {
@@ -42,12 +99,15 @@ export interface IpcResponse<R = unknown> {
   error?: IpcError;
 }
 
-export interface IpcEvent<P = unknown> {
-  v: typeof PROTOCOL_VERSION;
-  type: "evt";
-  event: IpcEventName;
-  payload: P;
-}
+/** Discriminated on `event`, so `evt.payload` narrows with `evt.event`. */
+export type IpcEvent = {
+  [E in IpcEventName]: {
+    v: typeof PROTOCOL_VERSION;
+    type: "evt";
+    event: E;
+    payload: IpcEventMap[E];
+  };
+}[IpcEventName];
 
 export type IpcMessage = IpcRequest | IpcResponse | IpcEvent;
 

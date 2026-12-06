@@ -1,19 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { CameraFocusParams } from "@neuro-coaster/protocol";
 import { formatScorecard, runBenchmark } from "../packages/orchestrator/src/bench/runner.ts";
 import { MockDirector } from "../packages/orchestrator/src/director/mock.ts";
+import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import type { BuildMenuOption, DirectorWorldView } from "../packages/orchestrator/src/director/presenter.ts";
-import {
-  ParkDirector,
-  type ActionExecutionFeedback,
-  type DirectorEngine,
-  type PlacementMenu,
-  type SiteProposal,
-} from "../packages/orchestrator/src/director/state-machine.ts";
+import type { BuildCategory } from "../packages/orchestrator/src/director/schemas.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
+import { StubDirectorEngine, stubProposal } from "./helpers/stub-engine.ts";
 
-function makeStubWorld(): DirectorWorldView {
+function makeBenchWorld(): DirectorWorldView {
   return {
     snapshot: {
       hasUi: false,
@@ -77,70 +72,22 @@ function makeStubWorld(): DirectorWorldView {
   };
 }
 
-class OfflineMockEngine implements DirectorEngine {
-  world = makeStubWorld();
-  builtNames: string[] = [];
-  staffHired = 0;
+/** One buildable item per category, one site per item. */
+class OfflineBenchEngine extends StubDirectorEngine {
+  override world = makeBenchWorld();
+  override proposals = [stubProposal(1, "Site (20,20)", 20, 20)];
 
-  async refreshWorld(): Promise<DirectorWorldView> {
-    return this.world;
-  }
-  async listBuildCatalog(category: string): Promise<BuildMenuOption[]> {
-    if (category === "gentle_ride") {
-      return [{ number: 1, label: "Merry-Go-Round", rideItem: this.world.research.inventedRides[0] }];
-    }
-    if (category === "shop_stall") {
-      return [{ number: 1, label: "Burger Bar", rideItem: this.world.research.inventedRides[1] }];
-    }
-    if (category === "thrill_ride") {
-      return [{ number: 1, label: "Twist", rideItem: this.world.research.inventedRides[2] }];
-    }
-    if (category === "prebuilt_coaster") {
-      return [{ number: 1, label: "Wooden Design", rideItem: this.world.research.inventedRides[3], td6Name: "Wooden Design" }];
-    }
-    return [];
-  }
-  async proposeSites(_c: string, opt: BuildMenuOption | null): Promise<{ itemName: string; proposals: SiteProposal[] }> {
-    return {
-      itemName: opt?.label ?? "Site",
-      proposals: [{ choice: 1, summary: "Site (20,20)", cost: 5000, cameraTarget: { x: 640, y: 640 }, payload: {} }],
+  override async listBuildCatalog(category: BuildCategory): Promise<BuildMenuOption[]> {
+    const rides = this.world.research.inventedRides;
+    const byCategory: Partial<Record<BuildCategory, BuildMenuOption>> = {
+      gentle_ride: { number: 1, label: "Merry-Go-Round", rideItem: rides[0] },
+      shop_stall: { number: 1, label: "Burger Bar", rideItem: rides[1] },
+      thrill_ride: { number: 1, label: "Twist", rideItem: rides[2] },
+      prebuilt_coaster: { number: 1, label: "Wooden Design", rideItem: rides[3], td6Name: "Wooden Design" },
     };
+    const option = byCategory[category];
+    return option ? [option] : [];
   }
-  async commitSite(menu: PlacementMenu, _p: SiteProposal, opts: { name?: string }): Promise<ActionExecutionFeedback> {
-    const name = opts.name ?? menu.itemName;
-    this.builtNames.push(name);
-    return { ok: true, message: `Built "${name}".` };
-  }
-  async updateRide(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Updated ride" };
-  }
-  async demolishRide(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Demolished" };
-  }
-  async manageStaff(): Promise<ActionExecutionFeedback> {
-    this.staffHired++;
-    return { ok: true, message: "Hired staff" };
-  }
-  async manageFinances(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Updated finances" };
-  }
-  async focusCamera(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Focused" };
-  }
-  async previewCoordinates(_t: CameraFocusParams): Promise<void> {}
-  async guestAction(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Guest updated" };
-  }
-  async resolveCrisis(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Resolved" };
-  }
-  async setGameSpeed(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Speed updated" };
-  }
-  async setPaused(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Pause updated" };
-  }
-  async updateHud(): Promise<void> {}
 }
 
 test("MockDirector autonomously executes balanced park build playbook over Neuro SDK WS", async () => {
@@ -148,21 +95,21 @@ test("MockDirector autonomously executes balanced park build playbook over Neuro
   await mock.start();
 
   const neuro = new NeuroClient({ wsUrl: mock.getWsUrl(), reconnectDelayMs: 50 });
-  const engine = new OfflineMockEngine();
+  const engine = new OfflineBenchEngine();
   const director = new ParkDirector(neuro, engine);
 
   try {
     await director.start();
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
-      if (engine.builtNames.length >= 4 && engine.staffHired >= 2 && !director.getActiveMenu()) {
+      if (engine.commits.length >= 4 && engine.staffActions.length >= 2 && !director.getActiveMenu()) {
         break;
       }
       await new Promise((r) => setTimeout(r, 25));
     }
 
-    assert.equal(engine.builtNames.length, 4);
-    assert.equal(engine.staffHired, 2);
+    assert.equal(engine.commits.length, 4);
+    assert.equal(engine.staffActions.length, 2);
     const stats = mock.getStats();
     assert.equal(stats.actionsRejected, 0);
     assert.equal(stats.forcesAnswered >= 4, true);
@@ -178,20 +125,20 @@ test("MockDirector with loop=true continues emitting valid actions beyond initia
   await mock.start();
 
   const neuro = new NeuroClient({ wsUrl: mock.getWsUrl(), reconnectDelayMs: 50 });
-  const engine = new OfflineMockEngine();
+  const engine = new OfflineBenchEngine();
   const director = new ParkDirector(neuro, engine);
 
   try {
     await director.start();
     const deadline = Date.now() + 4000;
     while (Date.now() < deadline) {
-      if (engine.builtNames.length >= 6 && mock.getStats().actionsAccepted >= 20) {
+      if (engine.commits.length >= 6 && mock.getStats().actionsAccepted >= 20) {
         break;
       }
       await new Promise((r) => setTimeout(r, 20));
     }
 
-    assert.equal(engine.builtNames.length >= 6, true);
+    assert.equal(engine.commits.length >= 6, true);
     const stats = mock.getStats();
     assert.equal(stats.actionsAccepted >= 20, true);
     assert.equal(stats.actionsRejected, 0);

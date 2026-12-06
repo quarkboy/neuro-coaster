@@ -1,4 +1,12 @@
-import type { GuestHeatCell, RideSummary, StaffSummary, ZoneSummary } from "@neuro-coaster/protocol";
+import {
+  HEAT_CELL_TILES,
+  tileToWorld,
+  worldToTile,
+  type GuestHeatCell,
+  type RideSummary,
+  type StaffSummary,
+  type ZoneSummary,
+} from "@neuro-coaster/protocol";
 import type { TileGrid } from "./tile-grid.ts";
 
 const SECTOR_SIZE = 16;
@@ -30,8 +38,8 @@ export function clusterZones(
 
   const heatBySector = new Map<string, number>();
   for (const hc of heatCells) {
-    const sx = Math.floor((hc.cellX * 8) / SECTOR_SIZE);
-    const sy = Math.floor((hc.cellY * 8) / SECTOR_SIZE);
+    const sx = Math.floor((hc.cellX * HEAT_CELL_TILES) / SECTOR_SIZE);
+    const sy = Math.floor((hc.cellY * HEAT_CELL_TILES) / SECTOR_SIZE);
     const key = `${sx},${sy}`;
     heatBySector.set(key, (heatBySector.get(key) ?? 0) + hc.count);
   }
@@ -40,8 +48,8 @@ export function clusterZones(
   for (const r of rides) {
     const st = r.stations[0];
     if (!st) continue;
-    const tx = Math.floor(st.x / 32);
-    const ty = Math.floor(st.y / 32);
+    const tx = worldToTile(st.x);
+    const ty = worldToTile(st.y);
     const sx = Math.floor(tx / SECTOR_SIZE);
     const sy = Math.floor(ty / SECTOR_SIZE);
     const key = `${sx},${sy}`;
@@ -139,7 +147,7 @@ function boundingBoxForTiles(
   const ty1 = clampTileCoord(minY - pad, gridHeight);
   const tx2 = Math.max(tx1, clampTileCoord(maxX + pad, gridWidth));
   const ty2 = Math.max(ty1, clampTileCoord(maxY + pad, gridHeight));
-  return { x1: tx1 * 32, y1: ty1 * 32, x2: tx2 * 32, y2: ty2 * 32 };
+  return { x1: tileToWorld(tx1), y1: tileToWorld(ty1), x2: tileToWorld(tx2), y2: tileToWorld(ty2) };
 }
 
 function partitionPoints<T extends { x: number; y: number }>(points: T[], k: number): T[][] {
@@ -185,7 +193,7 @@ export function computeStaffPatrolAssignments(
   const anchors: Array<{ x: number; y: number }> = [];
   for (const r of rides) {
     for (const st of r.stations) {
-      anchors.push({ x: Math.floor(st.x / 32), y: Math.floor(st.y / 32) });
+      anchors.push({ x: worldToTile(st.x), y: worldToTile(st.y) });
     }
   }
   if (parkEntrance) {
@@ -227,8 +235,8 @@ export function computeStaffPatrolAssignments(
   const rideStations = rides
     .filter((r) => r.classification === "ride" && r.stations[0])
     .map((r) => ({
-      x: Math.floor(r.stations[0].x / 32),
-      y: Math.floor(r.stations[0].y / 32),
+      x: worldToTile(r.stations[0].x),
+      y: worldToTile(r.stations[0].y),
     }));
 
   if (mechanics.length > 0) {

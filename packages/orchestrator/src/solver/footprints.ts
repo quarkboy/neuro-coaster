@@ -1,5 +1,11 @@
-import type { GuestHeatCell, RideSummary } from "@neuro-coaster/protocol";
-import type { TileGrid } from "../world/tile-grid.ts";
+import {
+  HEAT_CELL_TILES,
+  worldToTile,
+  type GuestHeatCell,
+  type RideSummary,
+  type TileXY,
+} from "@neuro-coaster/protocol";
+import { groundTopZ, type TileGrid } from "../world/tile-grid.ts";
 
 export interface RelativeTileOffset {
   dx: number;
@@ -7,11 +13,10 @@ export interface RelativeTileOffset {
 }
 
 export interface FootprintSearchOptions {
-  /** Rectangle width (used when `tileMask` is omitted). */
-  width: number;
-  /** Rectangle height (used when `tileMask` is omitted). */
-  height: number;
-  /** Optional exact relative tiles (e.g., for arbitrary TD6 designs). */
+  /** Rectangle size, used when `tileMask` is omitted (default 1x1). */
+  width?: number;
+  height?: number;
+  /** Exact relative tiles (e.g. a flat ride mask or a TD6 footprint); overrides width/height. */
   tileMask?: RelativeTileOffset[];
   /** Existing rides for duplicate-spacing penalties. */
   existingRides?: RideSummary[];
@@ -32,13 +37,14 @@ export interface FootprintSearchOptions {
 }
 
 export interface CandidateSite {
+  /** Anchor tile. */
   x: number;
   y: number;
   baseZ: number;
   score: number;
   nearestPathDist: number;
   nearestPathZ: number;
-  tiles: Array<{ x: number; y: number }>;
+  tiles: TileXY[];
 }
 
 function buildRectMask(width: number, height: number): RelativeTileOffset[] {
@@ -55,7 +61,7 @@ export function findCandidateSites(
   grid: TileGrid,
   options: FootprintSearchOptions,
 ): CandidateSite[] {
-  const mask = options.tileMask ?? buildRectMask(options.width, options.height);
+  const mask = options.tileMask ?? buildRectMask(options.width ?? 1, options.height ?? 1);
   const maxPathDist = options.maxPathDistance ?? 14;
   const limit = options.limit ?? 15;
   const minSpacing = options.minSpacing ?? 4;
@@ -76,8 +82,8 @@ export function findCandidateSites(
     for (const r of options.existingRides) {
       if (r.type === options.rideType && r.stations[0]) {
         sameTypeCoords.push({
-          x: Math.floor(r.stations[0].x / 32),
-          y: Math.floor(r.stations[0].y / 32),
+          x: worldToTile(r.stations[0].x),
+          y: worldToTile(r.stations[0].y),
         });
       }
     }
@@ -106,8 +112,7 @@ export function findCandidateSites(
           valid = false;
           break;
         }
-        const effZ =
-          (t.slope & 0x10) !== 0 ? t.surfaceZ + 32 : t.slope !== 0 ? t.surfaceZ + 16 : t.surfaceZ;
+        const effZ = groundTopZ(t);
         if (t.hasScenery) sceneryCount++;
         if (t.surfaceZ > maxGroundZ) maxGroundZ = t.surfaceZ;
         if (effZ > maxEffGroundZ) maxEffGroundZ = effZ;
@@ -135,8 +140,8 @@ export function findCandidateSites(
 
       if (nearestPathDist > maxPathDist) continue;
 
-      const cellX = Math.floor(tx / 8);
-      const cellY = Math.floor(ty / 8);
+      const cellX = Math.floor(tx / HEAT_CELL_TILES);
+      const cellY = Math.floor(ty / HEAT_CELL_TILES);
       const localHeat = heatLookup.get(`${cellX},${cellY}`) ?? 0;
 
       let duplicatePenalty = 0;

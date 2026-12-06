@@ -60,8 +60,7 @@ export function runQueryBatch(
       done(results);
       return;
     }
-    const call = calls[idx++];
-    invokeAction("query", call, (res) => {
+    invokeAction("query", calls[idx++], (res) => {
       results.push(res);
       step();
     });
@@ -70,71 +69,33 @@ export function runQueryBatch(
   step();
 }
 
-const SPATIAL_BUILD_ACTIONS = new Set([
-  "trackplace",
-  "rideentranceexitplace",
-  "footpathplace",
-  "footpathremove",
-]);
-
-function setHighlightTileIfSpatial(call: EngineActionCall): boolean {
-  if (typeof ui === "undefined" || !SPATIAL_BUILD_ACTIONS.has(call.action)) {
-    return false;
-  }
-  const x = call.args.x;
-  const y = call.args.y;
-  if (typeof x === "number" && typeof y === "number") {
-    ui.tileSelection.tiles = [{ x, y }];
-    return true;
-  }
-  return false;
-}
-
-function clearTileSelection(): void {
-  if (typeof ui !== "undefined") {
-    ui.tileSelection.tiles = [];
-  }
-}
-
+/**
+ * Runs the calls in order. Pacing, highlighting and cancellation belong to the
+ * orchestrator's stage, which sends one short batch per visible step.
+ */
 export function runExecuteBatch(
   calls: EngineActionCall[],
   stopOnError: boolean,
   done: (results: EngineActionResult[], completedCount: number) => void,
-  stepDelayMs = 0,
 ): void {
   const results: EngineActionResult[] = [];
   let idx = 0;
   let completedCount = 0;
-  const animate = stepDelayMs > 0 && typeof ui !== "undefined";
-
-  const finish = (): void => {
-    if (animate) {
-      clearTileSelection();
-    }
-    done(results, completedCount);
-  };
 
   const step = (): void => {
     if (idx >= calls.length) {
-      finish();
+      done(results, completedCount);
       return;
     }
-    const call = calls[idx++];
-    const highlighted = animate ? setHighlightTileIfSpatial(call) : false;
-    invokeAction("execute", call, (res) => {
+    invokeAction("execute", calls[idx++], (res) => {
       results.push(res);
       if (res.ok) {
         completedCount++;
-      }
-      if (!res.ok && stopOnError) {
-        finish();
+      } else if (stopOnError) {
+        done(results, completedCount);
         return;
       }
-      if (animate && highlighted && idx < calls.length) {
-        context.setTimeout(step, stepDelayMs);
-      } else {
-        step();
-      }
+      step();
     });
   };
 

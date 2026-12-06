@@ -1,7 +1,7 @@
 import http from "node:http";
 import type net from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { OverrideCommand, SessionController, StreamSettings } from "./controller.ts";
+import type { OverrideCommand, SessionController } from "./controller.ts";
 import { renderConsoleHtml, renderOverlayHtml } from "./ui.html.ts";
 
 export interface ConsoleServerOptions {
@@ -130,7 +130,7 @@ export class ConsoleServer {
 
       if (req.method === "POST" && url.pathname === "/api/settings") {
         const body = await readJsonBody(req);
-        const updated = await this.controller.updateSettings(body as Partial<StreamSettings>);
+        const updated = await this.controller.updateSettings(body);
         sendJson(res, 200, updated);
         return;
       }

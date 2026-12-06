@@ -1,3 +1,7 @@
+import type { TileRect, TileXY, WorldXY } from "./coords.ts";
+import type { MapTilesWire } from "./map-codec.ts";
+import type { LoadedObjectSummary, TrackSegmentInfo } from "./state.ts";
+
 export interface EngineActionCall {
   action: string;
   args: Record<string, unknown>;
@@ -14,6 +18,18 @@ export interface EngineActionResult {
   data?: Record<string, unknown>;
 }
 
+/** Human-readable reason for the first failed result, or "ok" when none failed. */
+export function describeEngineError(results: EngineActionResult[]): string {
+  const err = results.find((r) => !r.ok);
+  if (!err) return "ok";
+  for (const cand of [err.exception, err.errorMessage, err.errorTitle]) {
+    if (typeof cand === "string" && cand.trim().length > 0) {
+      return cand.trim();
+    }
+  }
+  return `error ${err.error}`;
+}
+
 export interface QueryBatchParams {
   calls: EngineActionCall[];
 }
@@ -25,7 +41,6 @@ export interface QueryBatchResult {
 export interface ExecuteBatchParams {
   calls: EngineActionCall[];
   stopOnError?: boolean;
-  stepDelayMs?: number;
 }
 
 export interface ExecuteBatchResult {
@@ -33,19 +48,25 @@ export interface ExecuteBatchResult {
   completedCount: number;
 }
 
-export interface CameraFocusParams {
-  x: number;
-  y: number;
+/** Camera target in world coordinates. */
+export interface CameraFocusParams extends WorldXY {
   z?: number;
   zoom?: number;
   rotation?: number;
   smooth?: boolean;
-  highlightTiles?: Array<{ x: number; y: number }>;
 }
 
-export interface CameraFocusResult {
+export interface UiCallResult {
   applied: boolean;
   reason?: string;
+}
+export type CameraFocusResult = UiCallResult;
+export type HudStateResult = UiCallResult;
+export type SetHighlightResult = UiCallResult;
+
+/** Replaces the in-game tile selection overlay. An empty list clears it. */
+export interface SetHighlightParams {
+  tiles: TileXY[];
 }
 
 export interface HudToastParams {
@@ -54,20 +75,16 @@ export interface HudToastParams {
   durationMs?: number;
 }
 
+export type HudMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER" | "IDLE";
+
 export interface HudStateParams {
-  mode: "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER" | "IDLE";
+  mode: HudMode;
   status: string;
   lines: string[];
   visible?: boolean;
   kpiLine?: string;
   menuLines?: string[];
   toast?: HudToastParams;
-  highlightTiles?: Array<{ x: number; y: number }>;
-}
-
-export interface HudStateResult {
-  applied: boolean;
-  reason?: string;
 }
 
 export type QueryObjectType =
@@ -85,18 +102,10 @@ export interface GetObjectsParams {
 }
 
 export interface GetObjectsResult {
-  objects: Array<{
-    type: string;
-    index: number;
-    identifier: string;
-    legacyIdentifier?: string;
-    name: string;
-    rideTypes?: number[];
-    shopItem?: number;
-    shopItemSecondary?: number;
-  }>;
+  objects: LoadedObjectSummary[];
 }
 
+/** Tile rectangle to read; omitted fields default to the full map. */
 export interface GetMapTilesParams {
   x0?: number;
   y0?: number;
@@ -104,45 +113,22 @@ export interface GetMapTilesParams {
   height?: number;
 }
 
-export interface GetMapTilesResult {
-  mapWidth: number;
-  mapHeight: number;
-  x0: number;
-  y0: number;
-  width: number;
-  height: number;
-  tiles: Array<{
-    x: number;
-    y: number;
-    surfaceZ: number;
-    slope: number;
-    waterHeight: number;
-    owned: boolean;
-    hasRights: boolean;
-    hasPath: boolean;
-    pathZ: number;
-    pathIsQueue: boolean;
-    pathSlopeDir: number | null;
-    pathEdges: number;
-    hasTrack: boolean;
-    hasScenery: boolean;
-    hasEntrance: boolean;
-  }>;
-}
+export type GetMapTilesResult = MapTilesWire;
 
 export interface GetTrackSegmentsParams {
   types?: number[];
 }
 
 export interface GetTrackSegmentsResult {
-  segments: Array<{
-    type: number;
-    beginZ: number;
-    endZ: number;
-    endX: number;
-    endY: number;
-    beginDirection: number;
-    endDirection: number;
-    elements: Array<{ x: number; y: number; z: number }>;
-  }>;
+  segments: TrackSegmentInfo[];
+}
+
+/**
+ * Tiles whose contents may have changed since the last `map_dirty` event,
+ * whoever changed them (this orchestrator, another player, or a human in the
+ * GUI). `full` means the plugin could not bound the change.
+ */
+export interface MapDirtyPayload {
+  full: boolean;
+  rects: TileRect[];
 }

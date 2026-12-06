@@ -1,4 +1,10 @@
-import type { CameraFocusParams, CameraFocusResult } from "@neuro-coaster/protocol";
+import {
+  tileToWorld,
+  type CameraFocusParams,
+  type CameraFocusResult,
+  type SetHighlightParams,
+  type SetHighlightResult,
+} from "@neuro-coaster/protocol";
 
 export function focusCamera(params: CameraFocusParams): CameraFocusResult {
   if (typeof ui === "undefined") {
@@ -23,9 +29,18 @@ export function focusCamera(params: CameraFocusParams): CameraFocusResult {
   if (params.rotation !== undefined) {
     vp.rotation = params.rotation;
   }
-  if (Array.isArray(params.highlightTiles)) {
-    ui.tileSelection.tiles = params.highlightTiles.map((t) => ({ x: t.x, y: t.y }));
-  }
 
+  return { applied: true };
+}
+
+/** The only writer of `ui.tileSelection`: one IPC method owns the overlay. */
+export function setHighlight(params: SetHighlightParams): SetHighlightResult {
+  if (typeof ui === "undefined") {
+    return { applied: false, reason: "headless" };
+  }
+  ui.tileSelection.tiles = params.tiles.map((t) => ({
+    x: tileToWorld(t.x),
+    y: tileToWorld(t.y),
+  }));
   return { applied: true };
 }

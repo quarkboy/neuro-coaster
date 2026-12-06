@@ -54,15 +54,26 @@ neuro-coaster/
 │   ├── plugin/src/motor.ts                 # QuickJS -> neuroMotor bridge (safe no-op if absent)
 │   └── orchestrator/src/
 │       ├── motor/
-│       │   ├── index.ts
 │       │   ├── trajectories.ts             # Fitts's-Law durations, Bezier arcs, speed scaling
 │       │   ├── engine.ts                   # MotorQueue, cancellation, IPC batching
+│       │   ├── motor-stage.ts              # Stage implementation backed by the motor (see §2.1)
 │       │   ├── choreographer.ts            # Native window/build playbooks & tile framing
 │       │   └── presence.ts                 # Idle human drift / casual peeking
 │       └── console/                        # Live Motor Speed slider + current cursor/window status
 └── docs/
     └── phase-1.5-plan.md                   # This document
 ```
+
+### 2.1 How It Plugs into the Phase 1 Code
+
+Phase 1 was refactored so the motor is an implementation of existing seams rather than a second mechanism beside them:
+
+- **`Stage` is the integration point.** `stage/stage.ts` already owns the camera, the tile highlight, build-step pacing, and "is something scripted on screen" (`hold()` / `canAutoPan()`). `MotorStage` implements that interface: `focus()` becomes a smooth drag, `presentBuildStep()` walks the cursor to the step's tile and clicks, `setHighlight()` hovers footprints. `createSession()` picks `HeadlessStage`, `ViewportStage`, or `MotorStage`; nothing else changes.
+- **Builds are already data.** Planners return a `BuildPlan` whose steps are tagged (`track`, `entrance`, `exit`, `path`, `queue`, `configure`, `open`) and carry their tile and Z. The build executor calls `stage.presentBuildStep(step)` before executing each one, so piece-by-piece choreography needs no changes in `solver/` or the executor.
+- **Management actions** (`updateRide`, `manageStaff`, `manageFinances`, ...) go through `LiveDirectorEngine`, which holds the stage. The stage interface grows a `presentAction(intent)` hook for window playbooks; the `HeadlessStage` implementation stays a no-op.
+- **`motor_*` IPC methods follow the protocol convention** ([protocol.md](protocol.md) §2): each request returns at once and the plugin reports completion with an event (`motor_done { id }`), so no request is held open for the length of an animation and cancelling is one more short request (`motor_cancel`). Adding them to `IpcMethodMap` / `IpcEventMap` forces the plugin handler and client method to exist.
+- **`motorSpeed` is a `SettingsStore` field.** The CLI flag sets its initial value, the console slider updates it, and `MotorStage` reads it per step; `0` makes the stage `instant`, which the executor already uses to batch a whole build into one request.
+- **`action/result` latency is already decoupled.** `ParkDirector` answers each action immediately and runs its effect afterwards on one queue, so choreography length never delays a result. `stop()` aborts a build in progress through an `AbortSignal` the stage honours, and the executor rolls back what was placed.
 
 ---
 
@@ -135,17 +146,17 @@ All timings below reflect default `motorSpeed = 1.0` (linearly scaled by `1 / mo
 - **Gate:** `scripts/build-openrct2.sh` builds cleanly; launching `vendor/openrct2-build/openrct2` passes GUI plugin load + interactive `neuroMotor` self-test showing virtual cursor, ripple, audio click, and native window inspect/click.
 
 ### Milestone 1.5.2 — Protocol, Plugin Adapter & Orchestrator `motor/` Core
-- Extend `packages/protocol/src/actions.ts` & `ipc.ts` with `motor_*` RPCs (`motor_capabilities`, `motor_cursor`, `motor_pan`, `motor_open_window`, `motor_inspect_window`, `motor_click_widget`, `motor_world_to_screen`, `motor_idle`).
+- Extend `packages/protocol/src/actions.ts` and the `IpcMethodMap` / `IpcEventMap` in `ipc.ts` with `motor_*` RPCs (`motor_capabilities`, `motor_cursor`, `motor_pan`, `motor_open_window`, `motor_inspect_window`, `motor_click_widget`, `motor_world_to_screen`, `motor_idle`, `motor_cancel`) and the `motor_done` event. Animated calls return immediately and complete by event (§2.1).
 - Implement `packages/plugin/src/motor.ts` with full headless / unpatched-binary graceful fallback.
-- Implement `packages/orchestrator/src/motor/` (`trajectories.ts`, `engine.ts`, `choreographer.ts`) with configurable `motorSpeed` (default `1.0`), serialized `MotorQueue`, and cancellation tokens.
+- Implement `packages/orchestrator/src/motor/` (`trajectories.ts`, `engine.ts`, `motor-stage.ts`, `choreographer.ts`) with `motorSpeed` as a `SettingsStore` field (default `1.0`), serialized `MotorQueue`, and `AbortSignal` cancellation.
 - **Gate:** `npm run build:plugin && npm run check && npm test` with offline unit tests covering Bezier/Fitts kinematics, `motorSpeed` scaling (`0` vs `0.5` vs `1.0` vs `2.0`), cancellation, and headless fallback.
 
 ### Milestone 1.5.3 — Full Choreography Wiring & Idle Presence
-- Wire `MotorChoreographer` across `LiveDirectorEngine` (`proposeSites` / `commitSite`, `updateRide`, `demolishRide`, `manageStaff`, `manageFinances`, patrol assignment visual feedback), `solver/prebuilts.ts` (piece-by-piece world-to-screen tracking), `CameraDirector` (smooth drag/glide & zoom/rotate), `ParkDirector`, and `PresenceDirector` (idle cursor behavior during LLM think time).
+- Select `MotorStage` in `createSession()` and wire the choreographer behind it: site proposals and build steps arrive through the existing `Stage` calls (`setHighlight`, `focus`, `presentBuildStep`), management actions through a new `presentAction` hook called by `LiveDirectorEngine` (`updateRide`, `demolishRide`, `manageStaff`, `manageFinances`, patrol assignment feedback). `CameraDirector` already pans through the stage (smooth drag/glide & zoom/rotate come for free); add `PresenceDirector` for idle cursor behavior during LLM think time, gated by `stage.canAutoPan()`.
 - Enforce SDK invariants: zero schema churn, `<500ms` `action/result` turnaround, clean cancellation on `cancel_build` / `shutdown/graceful` / speed=`0`.
 - **Gate:** Integration tests verifying complete choreography sequences for placement, coaster construction, ride repricing, staff hire/patrol, finances, and instant bypass in `bench` (`motorSpeed = 0`).
 
 ### Milestone 1.5.4 — Config, Launcher, Streamer Console Speed Slider & Live Playtest
-- Update `config.ts`, `cli.ts` (`--motor-speed`), `.env.example` (`MOTOR_SPEED`), `launcher.ts` (auto-prefer `vendor/openrct2-build/openrct2` when built, falling back to `OPENRCT2_BIN`), and `doctor.ts`.
+- Update `config.ts`, `cli.ts` (`--motor-speed`, as the initial `SettingsStore` value), `.env.example` (`MOTOR_SPEED`), `launcher.ts` (auto-prefer `vendor/openrct2-build/openrct2` when built, falling back to `OPENRCT2_BIN`), and `doctor.ts`.
 - Add live **Motor Speed** slider (`0` Instant, `0.25x`–`3.0x`, default `1.0`) + live motor status indicator to the Streamer Web Console (`console/`).
 - **Gate:** `npm run check && npm test && npm run doctor && npm run bench` all pass cleanly (`bench` unthrottled), plus end-to-end GUI playtest with `--mock` and Gary (`z-ai/glm-5.3`) verifying human-like cursor motion, native window clicks, coaster build pacing, and zero Gary protocol diagnostics.

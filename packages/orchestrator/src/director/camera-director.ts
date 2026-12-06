@@ -1,4 +1,5 @@
-import type { CameraFocusParams } from "@neuro-coaster/protocol";
+import { HEAT_CELL_TILES, tileToWorld, type CameraFocusParams } from "@neuro-coaster/protocol";
+import type { Stage } from "../stage/stage.ts";
 import type { DirectorWorldView } from "./presenter.ts";
 
 export interface CameraTarget {
@@ -7,61 +8,42 @@ export interface CameraTarget {
 }
 
 export interface CameraDirectorOptions {
-  enabled?: boolean;
-  intervalMs?: number;
-  manualCooldownMs?: number;
+  stage: Stage;
   getWorld: () => DirectorWorldView | null;
-  focus: (target: CameraFocusParams) => Promise<void>;
-  canPan?: () => boolean;
+  /** Read on every tick, so the setting can change while running. */
+  enabled?: () => boolean;
+  intervalMs?: number;
   onPan?: (target: CameraTarget) => void;
-  now?: () => number;
 }
 
 /**
- * Periodically pans the viewport across notable park targets (downtime/broken rides,
- * open rides, busy guest heat cells, and park center) while yielding to manual focus.
+ * Pans across notable park targets (rides with downtime, open rides, the
+ * busiest guest area) when nothing scripted is on stage. Whether it may move
+ * the camera is the stage's call: it knows about open menus, builds in
+ * progress and recent deliberate focuses.
  */
 export class CameraDirector {
-  private enabled: boolean;
-  private readonly intervalMs: number;
-  private readonly manualCooldownMs: number;
+  private readonly stage: Stage;
   private readonly getWorld: () => DirectorWorldView | null;
-  private readonly focus: (target: CameraFocusParams) => Promise<void>;
-  private readonly canPan?: () => boolean;
+  private readonly enabled: () => boolean;
+  private readonly intervalMs: number;
   private readonly onPan?: (target: CameraTarget) => void;
-  private readonly now: () => number;
 
   private timer: NodeJS.Timeout | null = null;
-  private lastManualFocusAt = -Infinity;
   private cursor = 0;
 
   constructor(options: CameraDirectorOptions) {
-    this.enabled = options.enabled ?? true;
-    this.intervalMs = options.intervalMs ?? 12_000;
-    this.manualCooldownMs = options.manualCooldownMs ?? 15_000;
+    this.stage = options.stage;
     this.getWorld = options.getWorld;
-    this.focus = options.focus;
-    this.canPan = options.canPan;
+    this.enabled = options.enabled ?? (() => true);
+    this.intervalMs = options.intervalMs ?? 12_000;
     this.onPan = options.onPan;
-    this.now = options.now ?? (() => Date.now());
-  }
-
-  isEnabled(): boolean {
-    return this.enabled;
-  }
-
-  setEnabled(enabled: boolean): void {
-    this.enabled = enabled;
-  }
-
-  noteManualFocus(): void {
-    this.lastManualFocusAt = this.now();
   }
 
   start(): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.tick();
+      void this.tick().catch(() => {});
     }, this.intervalMs);
     this.timer.unref();
   }
@@ -75,73 +57,47 @@ export class CameraDirector {
 
   buildTargets(world: DirectorWorldView): CameraTarget[] {
     const targets: CameraTarget[] = [];
+    const withStation = world.rides.flatMap((ride) => {
+      const st = ride.stations[0];
+      return st ? [{ ride, params: { x: st.x, y: st.y, z: st.z } }] : [];
+    });
 
-    // Priority 1: rides experiencing downtime or not yet open
-    for (const r of world.rides) {
-      const st = r.stations[0];
-      if (!st) continue;
-      if (r.downtime > 0) {
-        targets.push({
-          label: `Ride issue: ${r.name}`,
-          params: { x: st.x, y: st.y, z: st.z },
-        });
-      }
+    for (const { ride, params } of withStation) {
+      if (ride.downtime > 0) targets.push({ label: `Ride issue: ${ride.name}`, params });
+    }
+    for (const { ride, params } of withStation) {
+      if (ride.status === "open") targets.push({ label: ride.name, params });
     }
 
-    // Priority 2: open rides
-    for (const r of world.rides) {
-      const st = r.stations[0];
-      if (!st) continue;
-      if (r.status === "open") {
-        targets.push({
-          label: r.name,
-          params: { x: st.x, y: st.y, z: st.z },
-        });
-      }
-    }
-
-    // Priority 3: busiest guest cluster
-    const topCell = world.guests.heatCells[0];
-    if (topCell && topCell.count > 0) {
+    const busiest = world.guests.heatCells[0];
+    if (busiest && busiest.count > 0) {
+      const centre = (cell: number): number => tileToWorld(cell * HEAT_CELL_TILES + HEAT_CELL_TILES / 2);
       targets.push({
-        label: `Busy area (${topCell.count} guests)`,
-        params: {
-          x: (topCell.cellX * 8 + 4) * 32,
-          y: (topCell.cellY * 8 + 4) * 32,
-        },
+        label: `Busy area (${busiest.count} guests)`,
+        params: { x: centre(busiest.cellX), y: centre(busiest.cellY) },
       });
     }
 
-    // Fallback: main park zone or map center
     if (targets.length === 0) {
       const zone = world.analysis.zones[0];
       targets.push(
         zone
-          ? {
-              label: zone.name,
-              params: { x: zone.centerX * 32, y: zone.centerY * 32 },
-            }
+          ? { label: zone.name, params: { x: tileToWorld(zone.centerX), y: tileToWorld(zone.centerY) } }
           : {
               label: "Park center",
               params: {
-                x: Math.floor((world.snapshot.mapSize.x * 32) / 2),
-                y: Math.floor((world.snapshot.mapSize.y * 32) / 2),
+                x: Math.floor(tileToWorld(world.snapshot.mapSize.x) / 2),
+                y: Math.floor(tileToWorld(world.snapshot.mapSize.y) / 2),
               },
             },
       );
     }
-
     return targets;
   }
 
+  /** Pans to the next target if allowed; returns it, or null when nothing moved. */
   async tick(): Promise<CameraTarget | null> {
-    if (!this.enabled) return null;
-    if (this.canPan && !this.canPan()) {
-      return null;
-    }
-    if (this.now() - this.lastManualFocusAt < this.manualCooldownMs) {
-      return null;
-    }
+    if (!this.enabled() || !this.stage.canAutoPan()) return null;
     const world = this.getWorld();
     if (!world) return null;
 
@@ -150,7 +106,7 @@ export class CameraDirector {
     this.cursor = (this.cursor + 1) % targets.length;
     if (!chosen) return null;
 
-    await this.focus(chosen.params);
+    await this.stage.focus(chosen.params, "auto");
     this.onPan?.(chosen);
     return chosen;
   }

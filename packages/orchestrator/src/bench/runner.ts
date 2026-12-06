@@ -1,20 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
-import { IpcClient } from "../bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../bridge/launcher.ts";
+import type { GameSpeed } from "@neuro-coaster/protocol";
 import { loadConfig } from "../config.ts";
-import { LiveDirectorEngine } from "../director/live-engine.ts";
 import { MockDirector, type MockDirectorStats } from "../director/mock.ts";
 import { formatDate, formatDollars } from "../director/presenter.ts";
-import { ParkDirector } from "../director/state-machine.ts";
-import { NeuroClient } from "../neuro/client.ts";
+import { createSession } from "../session/session.ts";
 
 export interface BenchmarkOptions {
   scenarioPath?: string;
   targetDays?: number;
   targetTicks?: number;
   maxWallMs?: number;
-  speed?: 1 | 2 | 3 | 4;
+  speed?: GameSpeed;
   thinkMs?: number;
   ipcPort?: number;
   hostPort?: number;
@@ -60,42 +57,33 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
   const maxWallMs = options.maxWallMs ?? 45_000;
   const userDataPath = path.join(config.rootDir, `run/bench-user-${process.pid}-${Date.now()}`);
 
-  const launcher = new OpenRct2Launcher(config);
-  const ipc = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
   const mock = new MockDirector({
     port: 0,
     thinkMs: options.thinkMs ?? 0,
     stepIntervalMs: 60,
   });
+  await mock.start();
+  const session = createSession({
+    config,
+    headless: true,
+    neuroWsUrl: mock.getWsUrl(),
+    launch: { userDataPath, ipcPort, hostPort },
+    ipcRequestTimeoutMs: 15_000,
+    director: { crisisTimeoutMs: 1500 },
+  });
+  const { ipc, engine, director } = session;
 
   const startedAt = Date.now();
-  let director: ParkDirector | null = null;
-  let neuro: NeuroClient | null = null;
 
   try {
-    await mock.start();
-    launcher.start({
-      headless: true,
-      userDataPath,
-      ipcPort,
-      hostPort,
-    });
-    await ipc.connect();
-
-    const engine = new LiveDirectorEngine(ipc, config.rct2DataPath);
-    await engine.setParkOpen?.(true);
+    await session.connect();
+    await engine.setParkOpen(true);
     await engine.setGameSpeed(speed);
 
     const initialSnap = await ipc.getSnapshot();
     const initialTicks = initialSnap.date.ticksElapsed;
 
-    neuro = new NeuroClient({ wsUrl: mock.getWsUrl(), reconnectDelayMs: 50 });
-    director = new ParkDirector(neuro, engine, { crisisTimeoutMs: 1500 });
-    ipc.onEvent((evt) => {
-      void director!.handlePluginEvent(evt);
-    });
-
-    await director.start();
+    await session.startDirector();
 
     while (Date.now() - startedAt < maxWallMs) {
       await new Promise((r) => setTimeout(r, 250));
@@ -186,10 +174,7 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
 
     return scorecard;
   } finally {
-    director?.stop();
-    neuro?.close();
-    ipc.close();
-    await launcher.stop();
+    await session.close();
     await mock.close();
     fs.rmSync(userDataPath, { recursive: true, force: true });
   }

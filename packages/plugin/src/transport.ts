@@ -2,6 +2,8 @@ import {
   PROTOCOL_VERSION,
   encodeIpcLine,
   parseIpcLine,
+  type IpcEvent,
+  type IpcEventMap,
   type IpcEventName,
   type IpcRequest,
   type IpcResponse,
@@ -81,7 +83,11 @@ export class PluginTransport {
     server.listen(port, "127.0.0.1");
   }
 
-  broadcastEvent(event: IpcEventName, payload: unknown): void {
+  hasClients(): boolean {
+    return this.clients.length > 0;
+  }
+
+  broadcastEvent<E extends IpcEventName>(event: E, payload: IpcEventMap[E]): void {
     if (this.clients.length === 0) {
       return;
     }
@@ -90,7 +96,7 @@ export class PluginTransport {
       type: "evt",
       event,
       payload,
-    });
+    } as IpcEvent);
     for (const client of this.clients) {
       try {
         client.write(line);

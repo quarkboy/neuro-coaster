@@ -23,9 +23,12 @@ Following the engineering patterns established across `evil-boom`, `mario-3`, `n
                  ▲
                  │ WebSocket / HTTP (setup, chaos toggles, overrides, telemetry)
                  ▼
-  External Orchestrator (TypeScript or Rust)
-    ├── Neuro SDK Client (modes, action schemas, state compression, forces)
-    ├── Spatial & Pathing Solver (site scanner, A* paths, furnishings, scenery)
+  External Orchestrator (TypeScript, Node 22+)
+    ├── Session (composition root: wires everything below; settings store)
+    ├── Neuro SDK Client + Park Director (modes, action handlers, forces, state compression)
+    ├── World Model (map cache kept current from plugin dirty events)
+    ├── Spatial & Pathing Solver (pure planners: sites, A* paths -> BuildPlans)
+    ├── Build Executor + Stage (runs BuildPlans; camera, highlight, pacing)
     ├── Coaster Strategist (macro elements, anchors, diagnostic fixes)
     └── Mock Director (headless scenario benchmark runner)
                  ▲
@@ -46,9 +49,26 @@ Following the engineering patterns established across `evil-boom`, `mario-3`, `n
 2. **Surgical C++ Patch (kept minimal for easy upstream rebasing)**
    - Exposes a fast headless scratch simulator for `Vehicle::UpdateTrackMotion` + `RideObjectEntry` train specs (length, mass, friction) + `RideRatings` accumulators so partial and complete coasters can be simulated in milliseconds without visual ghost-train flicker.
    - Adds clean `.td6` track design load/save hooks and `openrct2-cli` headless test hooks if not exposed to plugins.
-3. **External Orchestrator (TypeScript or Rust)**
+3. **External Orchestrator (TypeScript, Node 22+)**
    - Compresses 1,000+ guests and hundreds of tiles into concise, actionable text state for the LLM.
    - Runs spatial search, A\* pathing/track-closing, mock-director benchmarks, Neuro SDK transport, and the streamer web console (plus an optional transparent overlay endpoint).
+
+### Orchestrator Structure (as built)
+
+The seams below are what later phases extend; each has one owner.
+
+| Seam | Where | What it owns |
+|---|---|---|
+| **Session** | `session/session.ts`, `session/settings.ts` | `createSession()` is the only place components are constructed and wired; the CLI, benchmark and live tests all start from it. `SettingsStore` holds operator settings (chaos, auto-camera, HUD, auto-pause, speed); components subscribe rather than keep copies. |
+| **IPC surface** | `protocol/src/ipc.ts` | `IpcMethodMap` / `IpcEventMap` type both the plugin's handler table and the client. Every request completes promptly; long-running work is paced by the orchestrator or reported by event ([protocol.md](docs/protocol.md)). |
+| **World model** | `world/world-model.ts`, `world/tile-grid.ts` | The map cache. The plugin reports dirty tiles for every executed `GameAction` regardless of who issued it; the model re-reads only those, and can say whether an area changed since a given revision. Tiles carry per-element Z spans for 3D searches. |
+| **Planners** | `solver/` | Pure functions from a `TileGrid` to a `BuildPlan`: an ordered list of tagged steps (`track`, `entrance`, `exit`, `path`, `queue`, `configure`, `open`), each with its tile and its `GameAction`. No OpenRCT2 runtime needed. `track-walker.ts` is the one implementation of walking track pieces. |
+| **Build executor** | `director/build-executor.ts` | Runs a `BuildPlan`: creates the ride, dry-runs placements with `queryAction`, executes, and rolls back on failure. Never picks a different site. |
+| **Stage** | `stage/` | Camera, tile highlight, and build-step pacing: everything the viewer sees that is not game state. `HeadlessStage` (instant), `ViewportStage` (Phase 1 GUI); the Phase 1.5 motor is another implementation. |
+| **Engine** | `director/engine.ts`, `director/live-engine.ts` | `DirectorEngine` is everything the director can ask of the game; the live implementation composes the world model, planners, executor and stage. |
+| **Director** | `director/park-director.ts`, `director/action-handlers.ts` | Mode state, the action queue, park events, and reporting. Each Neuro action is one entry in a handler table (schema, valid modes, `prepare`), validated against its registered JSON schema. |
+
+**Concurrent edits (second AI player, human co-op).** A placement menu stores the plan for each proposed site together with the world-model revision it was planned against. On `choose_site` the engine checks whether anything changed inside the plan's footprint since then and, if so, replans **at the same site**; the executor's dry-run catches whatever the cache missed, and that triggers one more same-site replan against a fresh read. If the site can no longer take the build, the action fails with a reason. It is never silently built somewhere else, and a failed build removes everything it placed.
 
 ---
 
@@ -101,36 +121,41 @@ All three classic expert RCT2 tactics integrate cleanly without complicating the
 ## 4. Neuro SDK Modes & Action Schemas
 
 Following Neuro SDK best practices:
-- Only **3 registered modes** (`PARK_DIRECTOR`, `PLACEMENT_MODE`, `COASTER_BUILDER`) — `actions/register` / `actions/unregister` run **only** on mode transitions.
+- **Stable action registration:** every action is registered once at startup and stays registered (the only change is the operator toggling the optional chaos action). The 3 modes (`PARK_DIRECTOR`, `PLACEMENT_MODE`, `COASTER_BUILDER`) are enforced by the director, which rejects out-of-mode calls with a message saying what to do instead, and steered with `actions/force`. Re-registering per mode was tried and dropped: it churns Neuro's action list on every menu.
+- **Answer first, then act:** an action is validated against its schema and answered with `action/result` immediately; its effect runs afterwards on a single queue and is reported as context. While a build is in progress further actions are refused rather than queued.
 - Dynamic lists (unlocked rides, candidate sites, coaster elements, fixes) live in numbered prompt state rather than churning schema `enum`s.
 - Stale choices are rejected via `menu_id` / `step_id` guards.
 - Destructive actions (`demolish_ride`, `scrap_coaster`) are separated from routine edits (`update_ride`), and schemas remain flat and unambiguous.
+
+The tables below are the full design. Parameter names match the implemented schemas (`director/schemas.ts`); money is always in dollars with a `_dollars` suffix. Items marked *(planned)* are not implemented yet.
 
 ### Mode 1: `PARK_DIRECTOR` (Main Management Mode)
 
 | Action | Schema Parameters | Purpose |
 |---|---|---|
-| `inspect_park` | `topic: enum["finances", "guests", "rides", "staff", "research", "scenario"]` | Pulls a detailed numbered breakdown on demand (keeps idle context lean). |
-| `start_build` | `category: enum["gentle_ride", "thrill_ride", "shop_stall", "transport_ride", "prebuilt_coaster", "custom_coaster", "path_expansion", "facilities"]`, `item?: string`, `sync_with_ride_id?: int` | Lists unlocked items (if `item` omitted) or scans valid sites and transitions to `PLACEMENT_MODE` (or `COASTER_BUILDER`). |
-| `update_ride` | `ride_id: int`, `status?: enum["open", "close", "test"]`, `price?: number`, `name?: string` | Open/close/test, reprice, or rename an existing ride or stall. |
+| `inspect_park` | `topic: enum["finances", "guests", "rides", "staff", "research", "scenario", "zones"]` | Pulls a detailed numbered breakdown on demand (keeps idle context lean). |
+| `start_build` | `category: enum["gentle_ride", "thrill_ride", "shop_stall", "prebuilt_coaster", "path_expansion"]` (+ `"transport_ride"`, `"custom_coaster"`, `"facilities"` *(planned)*), `item_number?: int`, `sync_with_ride_id?: int` *(planned)* | Lists unlocked items as a numbered catalog (if `item_number` omitted) or scans valid sites for that item and transitions to `PLACEMENT_MODE` (or `COASTER_BUILDER`). |
+| `update_ride` | `ride_id: int`, `status?: enum["open", "close", "test"]`, `price_dollars?: number`, `name?: string` | Open/close/test, reprice, or rename an existing ride or stall. |
 | `demolish_ride` | `ride_id: int` | Tears down a ride/stall (isolated from `update_ride` for safety). |
-| `manage_staff` | `action: enum["hire_handyman", "hire_mechanic", "hire_security", "hire_entertainer", "fire"]`, `zone_id?: int`, `staff_id?: int` | Hires staff into an auto-assigned patrol zone or fires by ID. |
-| `manage_finances` | `loan_delta?: int`, `park_entry_fee?: number`, `research_focus?: enum["coasters", "thrill", "gentle", "shops", "scenery"]`, `ad_campaign?: enum["free_entry", "half_price", "ride_voucher", "food_voucher"]` | Macro economy, R&D funding, and marketing campaigns. |
-| `furnish_area` | `target_type: enum["ride", "zone", "whole_park"]`, `target_id?: int`, `item: enum["benches", "bins", "benches_and_bins", "lamps", "queue_tvs", "repair_vandalism"]`, `budget_cap?: int` | Places/repairs path furnishings around a ride, zone, or entire park. |
-| `decorate_area` | `target_type: enum["ride", "zone", "entrance"]`, `target_id?: int`, `style: enum[...unlocked_themes...]`, `density: enum["light", "medium", "lush"]`, `budget_cap?: int` | Scatters scenario-unlocked themed scenery to boost Excitement and aesthetics. |
-| `terraform_zone` | `zone_id: int`, `operation: enum["flatten_for_building", "clear_trees", "dig_lake", "fill_water", "raise_hill", "paint_ground"]`, `ground_style?: enum["grass", "sand", "rock", "dirt", "ice", "checkerboard"]`, `budget_cap?: int` | Macro terrain, water, and ground-texture operations. |
+| `manage_staff` | `action: enum["hire_handyman", "hire_mechanic", "hire_security", "hire_entertainer", "fire"]`, `staff_id?: int`, `zone_id?: int` *(planned)* | Hires staff (patrol zones are assigned automatically) or fires by ID. |
+| `manage_finances` | `loan_delta_dollars?: number`, `park_entry_fee_dollars?: number`, `research_focus?: enum["coasters", "thrill", "gentle", "shops", "transport", "water", "scenery"]`, `ad_campaign?: enum["free_entry", "half_price", "food_voucher", "park_ads"]` (+ `"ride_voucher"` *(planned)*) | Macro economy, R&D funding, and marketing campaigns. |
+| `furnish_area` *(planned)* | `target_type: enum["ride", "zone", "whole_park"]`, `target_id?: int`, `item: enum["benches", "bins", "benches_and_bins", "lamps", "queue_tvs", "repair_vandalism"]`, `budget_cap?: int` | Places/repairs path furnishings around a ride, zone, or entire park. |
+| `decorate_area` *(planned)* | `target_type: enum["ride", "zone", "entrance"]`, `target_id?: int`, `style: enum[...unlocked_themes...]`, `density: enum["light", "medium", "lush"]`, `budget_cap?: int` | Scatters scenario-unlocked themed scenery to boost Excitement and aesthetics. |
+| `terraform_zone` *(planned)* | `zone_id: int`, `operation: enum["flatten_for_building", "clear_trees", "dig_lake", "fill_water", "raise_hill", "paint_ground"]`, `ground_style?: enum["grass", "sand", "rock", "dirt", "ice", "checkerboard"]`, `budget_cap?: int` | Macro terrain, water, and ground-texture operations. |
 | `focus_camera` | `target_type: enum["ride", "zone", "guest", "entrance"]`, `target_id?: int` | Pans `ui.mainViewport` for the stream and returns a local snapshot. |
-| `guest_action` *(optional)* | `guest_id: int`, `action: enum["rename", "move_to_zone", "drop_in_water"]`, `name?: string` | Streamer-toggleable chaos hook (naming VIPs after chat/Vedal, moving/dropping complainers). |
+| `guest_action` *(optional)* | `guest_id: int`, `action: enum["rename", "drop_in_water"]` (+ `"move_to_zone"` *(planned)*), `name?: string` | Streamer-toggleable chaos hook (naming VIPs after chat/Vedal, moving/dropping complainers). |
 
 ### Mode 2: `PLACEMENT_MODE` (Sites, Prebuilts, Stalls, Transport & Paths)
 
 | Action | Schema Parameters | Purpose |
 |---|---|---|
-| `choose_site` | `menu_id: int`, `choice: int`, `name?: string`, `price?: number`, `color_theme?: enum["classic", "neon", "pastel", "goth", "wood", "random"]` | Commits the chosen site, builds ride/station + auto-connected queue/exit paths, and returns to `PARK_DIRECTOR`. |
+| `choose_site` | `menu_id: int`, `choice: int`, `name?: string`, `price_dollars?: number`, `color_theme?: enum["classic", "neon", "pastel", "goth", "wood", "random"]` *(planned)* | Commits the chosen site, builds ride/station + auto-connected queue/exit paths, and returns to `PARK_DIRECTOR`. |
 | `preview_site` | `menu_id: int`, `choice: int` | Pans the camera directly over candidate `#choice` so Neuro and chat can inspect it first. |
 | `cancel_build` | `{}` | Aborts placement and returns to `PARK_DIRECTOR`. |
 
-### Mode 3: `COASTER_BUILDER` (Live Custom Coaster Drafting & Tuning)
+A `resolve_event(event_id, choice)` action, valid in any mode, answers the event prompts described below.
+
+### Mode 3: `COASTER_BUILDER` (Live Custom Coaster Drafting & Tuning) *(Phase 2)*
 
 | Action | Schema Parameters | Purpose |
 |---|---|---|
@@ -154,7 +179,7 @@ High-drama events trigger timed `actions/force` prompts with sensible defaults w
 - **Native SDL2 Window & In-Window Viewer HUD (`evil-boom` style):** OpenRCT2 renders directly in its native cross-platform SDL2 window (software or OpenGL), so OBS captures one window cleanly with zero browser video streaming. Neuro's live status, active menus, action feed, guest-thought ticker, and coaster telemetry (`COASTER_BUILDER` speed, G-forces, E/I/N) render inside the native window (via OpenRCT2's built-in `ui.openWindow` retro panel and/or a docked SDL2/OpenGL stream column), working identically on Linux, Windows, and macOS for both local viewing and single-window OBS capture.
 - **Auto-Director Camera:** Automatically pans `ui.mainViewport` to active builds, coaster test runs, VIP guests, or breaking incidents when Neuro isn't explicitly overriding with `focus_camera`.
 - **Streamer Web Console (+ Optional Overlay):** Browser-based operator console (mirroring `evil-boom console`) for setup, chaos toggles, sim pacing (auto-pause or slow during modal builds), inspecting what Neuro is told and does, and manual overrides — plus an optional transparent OBS browser-source overlay URL if richer CSS/canvas graphics are ever desired on top.
-- **Multiplayer (Co-op & Neuro vs. Evil):** Because all edits execute via OpenRCT2 `GameAction`, a human player or a second Neuro instance (e.g., Evil Neuro) can build in the same park simultaneously — competing on ride profits/guest counts or building dueling coasters side-by-side.
+- **Multiplayer (Co-op & Neuro vs. Evil):** Because all edits execute via OpenRCT2 `GameAction`, a human player or a second Neuro instance (e.g., Evil Neuro) can build in the same park simultaneously — competing on ride profits/guest counts or building dueling coasters side-by-side. The orchestrator already assumes it is not the only editor: the map cache is invalidated by every executed action whoever issued it, and a chosen site is re-validated (and replanned in place if needed) at commit time. Still open for a two-orchestrator setup: each instance currently sees every `GameAction` as an anonymous change, so attributing edits to players and reserving a site while its menu is open are Phase 3 work.
 - **Headless Test Bench (`openrct2-cli`):** Automated mock-director runs against classic scenarios (e.g., *Forest Frontiers*, *Dynamite Dunes*) to measure win rate, coaster E/I/N quality, pathfinding health, and regression parity on every change.
 
 ---
@@ -190,5 +215,5 @@ High-drama events trigger timed `actions/force` prompts with sensible defaults w
 
 1. **C++ Isolation Boundary:** How cleanly can OpenRCT2's `Vehicle::UpdateTrackMotion` and `RideRatings::Calculate` run against a scratch `Ride` / track-list struct without touching global park/entity state or triggering UI/sound side effects?
 2. **Plugin vs. C++ Patch Split:** Which operations work reliably inside OpenRCT2's JS/TS plugin API (`GameAction`, `map`, `network`, `ui.mainViewport`) versus what strictly belongs in the C++ patch (`.td6` placement/export, scratch coaster physics, CLI headless runner hooks)?
-3. **IPC Protocol:** Define a crisp, versioned local TCP/JSON-RPC (or length-prefixed) protocol between OpenRCT2 and the external orchestrator that survives headless `openrct2-cli` runs as well as GUI builds.
-4. **Orchestrator Language:** Decide between **TypeScript (Node 22+)** (fast iteration, shares SDK/OBS web patterns with `neuro-es` and `neuro-strudel`) vs. **Rust** (high-speed 3D track A\* search, single-binary release packaging like `evil-boom`).
+3. ~~**IPC Protocol**~~ — *Resolved:* versioned NDJSON over local TCP, typed end to end from one method/event map; see [docs/protocol.md](docs/protocol.md). Plugin sockets are string-only, so map data uses columnar JSON arrays plus dirty-rectangle updates rather than a binary format.
+4. ~~**Orchestrator Language**~~ — *Resolved:* TypeScript (Node 22+). Revisit only if the Phase 2 3D track search proves too slow; the planners are pure functions over `TileGrid`, so one could be moved behind the same interface.

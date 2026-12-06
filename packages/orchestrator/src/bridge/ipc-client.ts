@@ -15,14 +15,19 @@ import {
   type HudStateResult,
   type IpcEvent,
   type IpcMethod,
+  type IpcParams,
+  type IpcRequest,
   type IpcResponse,
+  type IpcResult,
   type ParkSnapshot,
   type PingResult,
   type QueryBatchResult,
   type QueryObjectType,
   type ResearchSummary,
   type RideSummary,
+  type SetHighlightResult,
   type StaffSummary,
+  type TileXY,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 
@@ -128,6 +133,15 @@ export class IpcClient {
     try {
       msg = parseIpcLine(rawLine);
     } catch {
+      // A stale plugin bundle answers in its own protocol version; say so instead of timing out.
+      const theirs = peekProtocolVersion(rawLine);
+      if (theirs !== undefined && theirs !== PROTOCOL_VERSION) {
+        this.rejectAllPending(
+          new Error(
+            `OpenRCT2 plugin speaks IPC protocol v${theirs} but the orchestrator expects v${PROTOCOL_VERSION}; rebuild it with "npm run build:plugin".`,
+          ),
+        );
+      }
       return;
     }
     if (msg.type === "evt") {
@@ -171,22 +185,22 @@ export class IpcClient {
     };
   }
 
-  request<R = unknown>(method: IpcMethod, params?: unknown, timeoutMs?: number): Promise<R> {
+  /** Typed from `IpcMethodMap`: params and result follow from the method name. */
+  request<M extends IpcMethod>(
+    method: M,
+    params: IpcParams<M>,
+    timeoutMs?: number,
+  ): Promise<IpcResult<M>> {
     const sock = this.socket;
     if (!sock || sock.destroyed) {
       return Promise.reject(new Error("IPC client is not connected"));
     }
     const id = this.nextId++;
-    const payload = encodeIpcLine({
-      v: PROTOCOL_VERSION,
-      type: "req",
-      id,
-      method,
-      params,
-    });
+    const req: IpcRequest<M> = { v: PROTOCOL_VERSION, type: "req", id, method, params };
+    const payload = encodeIpcLine(req as IpcRequest);
     const effectiveTimeout = timeoutMs ?? this.requestTimeoutMs;
 
-    return new Promise<R>((resolve, reject) => {
+    return new Promise<IpcResult<M>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`IPC request ${method} (#${id}) timed out after ${effectiveTimeout}ms`));
@@ -211,71 +225,65 @@ export class IpcClient {
     });
   }
 
+  isConnected(): boolean {
+    return this.socket !== null && !this.socket.destroyed;
+  }
+
   ping(): Promise<PingResult> {
-    return this.request<PingResult>("ping", {});
+    return this.request("ping", {});
   }
 
   getSnapshot(): Promise<ParkSnapshot> {
-    return this.request<ParkSnapshot>("get_snapshot", {});
+    return this.request("get_snapshot", {});
   }
 
   async getRides(): Promise<RideSummary[]> {
-    const res = await this.request<{ rides: RideSummary[] }>("get_rides", {});
-    return res.rides;
+    return (await this.request("get_rides", {})).rides;
   }
 
   getObjects(objectType: QueryObjectType): Promise<GetObjectsResult> {
-    return this.request<GetObjectsResult>("get_objects", { objectType });
+    return this.request("get_objects", { objectType });
   }
 
+  /** Raw columnar tiles for a rectangle; `WorldModel` is the usual consumer. */
   getMapTiles(params: GetMapTilesParams = {}): Promise<GetMapTilesResult> {
-    return this.request<GetMapTilesResult>("get_map_tiles", params);
+    return this.request("get_map_tiles", params);
   }
 
   getGuestsSummary(): Promise<GuestsSummary> {
-    return this.request<GuestsSummary>("get_guests_summary", {});
+    return this.request("get_guests_summary", {});
   }
 
   async getStaff(): Promise<StaffSummary[]> {
-    const res = await this.request<{ staff: StaffSummary[] }>("get_staff", {});
-    return res.staff;
+    return (await this.request("get_staff", {})).staff;
   }
 
   getResearch(): Promise<ResearchSummary> {
-    return this.request<ResearchSummary>("get_research", {});
+    return this.request("get_research", {});
   }
 
   async getTrackSegments(types?: number[]): Promise<TrackSegmentInfo[]> {
-    const res = await this.request<{ segments: TrackSegmentInfo[] }>(
-      "get_track_segments",
-      types ? { types } : {},
-    );
-    return res.segments;
+    return (await this.request("get_track_segments", types ? { types } : {})).segments;
   }
 
   queryBatch(calls: EngineActionCall[]): Promise<QueryBatchResult> {
-    return this.request<QueryBatchResult>("query_batch", { calls });
+    return this.request("query_batch", { calls });
   }
 
-  executeBatch(
-    calls: EngineActionCall[],
-    stopOnError = true,
-    stepDelayMs = 0,
-  ): Promise<ExecuteBatchResult> {
-    const params = stepDelayMs > 0 ? { calls, stopOnError, stepDelayMs } : { calls, stopOnError };
-    const timeoutMs =
-      stepDelayMs > 0
-        ? Math.max(this.requestTimeoutMs, calls.length * stepDelayMs + 10_000)
-        : undefined;
-    return this.request<ExecuteBatchResult>("execute_batch", params, timeoutMs);
+  executeBatch(calls: EngineActionCall[], stopOnError = true): Promise<ExecuteBatchResult> {
+    return this.request("execute_batch", { calls, stopOnError });
   }
 
   focusCamera(params: CameraFocusParams): Promise<CameraFocusResult> {
-    return this.request<CameraFocusResult>("focus_camera", params);
+    return this.request("focus_camera", params);
+  }
+
+  setHighlight(tiles: TileXY[]): Promise<SetHighlightResult> {
+    return this.request("set_highlight", { tiles });
   }
 
   updateHud(params: HudStateParams): Promise<HudStateResult> {
-    return this.request<HudStateResult>("update_hud", params);
+    return this.request("update_hud", params);
   }
 
   close(): void {
@@ -284,5 +292,14 @@ export class IpcClient {
       this.socket.destroy();
       this.socket = null;
     }
+  }
+}
+
+function peekProtocolVersion(rawLine: string): number | undefined {
+  try {
+    const v = (JSON.parse(rawLine) as { v?: unknown } | null)?.v;
+    return typeof v === "number" ? v : undefined;
+  } catch {
+    return undefined;
   }
 }

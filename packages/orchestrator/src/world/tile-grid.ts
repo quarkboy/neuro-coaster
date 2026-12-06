@@ -1,4 +1,12 @@
-import type { GetMapTilesResult, TileSummary } from "@neuro-coaster/protocol";
+import {
+  DIR_DELTAS,
+  LAND_STEP_Z,
+  decodeMapTiles,
+  type GetMapTilesResult,
+  type TileRect,
+  type TileSpan,
+  type TileSummary,
+} from "@neuro-coaster/protocol";
 
 export interface SimulatedPathStep {
   x: number;
@@ -15,12 +23,19 @@ export interface TileBounds {
   maxY: number;
 }
 
-export const DIR_DELTAS: ReadonlyArray<{ dx: number; dy: number; dir: number }> = [
-  { dx: -1, dy: 0, dir: 0 }, // West
-  { dx: 0, dy: 1, dir: 1 },  // South
-  { dx: 1, dy: 0, dir: 2 },  // East
-  { dx: 0, dy: -1, dir: 3 }, // North
-];
+const SLOPE_DIAGONAL_FLAG = 0x10;
+
+/** Highest point of the land surface on a tile (accounts for single and double slopes). */
+export function groundTopZ(t: TileSummary): number {
+  if ((t.slope & SLOPE_DIAGONAL_FLAG) !== 0) return t.surfaceZ + 2 * LAND_STEP_Z;
+  return t.slope !== 0 ? t.surfaceZ + LAND_STEP_Z : t.surfaceZ;
+}
+
+/** Lowest Z something can be built at on a tile: above the land and one step above any water. */
+export function effectiveGroundZ(t: TileSummary): number {
+  const top = groundTopZ(t);
+  return t.waterHeight > 0 && t.waterHeight + LAND_STEP_Z > top ? t.waterHeight + LAND_STEP_Z : top;
+}
 
 /**
  * Pure, offline-testable grid representation of the RCT2 map.
@@ -46,12 +61,60 @@ export class TileGrid {
     this.extraReachableKeys = extraReachableKeys ? new Set(extraReachableKeys) : undefined;
   }
 
-  static fromMapResult(res: GetMapTilesResult): TileGrid {
-    const gridTiles: TileSummary[] = new Array(res.mapWidth * res.mapHeight);
-    for (const t of res.tiles) {
-      gridTiles[t.y * res.mapWidth + t.x] = t;
+  /** Builds a grid from one or more wire rectangles (e.g. the row bands of a full load). */
+  static fromMapResult(...parts: GetMapTilesResult[]): TileGrid {
+    const first = parts[0];
+    if (!first) {
+      throw new Error("TileGrid.fromMapResult needs at least one map rectangle");
     }
-    return new TileGrid(res.mapWidth, res.mapHeight, gridTiles);
+    const grid = new TileGrid(first.mapWidth, first.mapHeight, new Array(first.mapWidth * first.mapHeight));
+    for (const part of parts) {
+      grid.applyTiles(decodeMapTiles(part));
+    }
+    return grid;
+  }
+
+  /**
+   * Overwrites the given tiles in place (an incremental refresh of a dirty
+   * rectangle) and drops derived caches. Returns the bounding rect touched.
+   */
+  applyTiles(tiles: TileSummary[]): TileRect | null {
+    let rect: TileRect | null = null;
+    for (const t of tiles) {
+      if (!this.inBounds(t.x, t.y)) continue;
+      this.tiles[t.y * this.width + t.x] = t;
+      rect = rect
+        ? {
+            x0: Math.min(rect.x0, t.x),
+            y0: Math.min(rect.y0, t.y),
+            x1: Math.max(rect.x1, t.x),
+            y1: Math.max(rect.y1, t.y),
+          }
+        : { x0: t.x, y0: t.y, x1: t.x, y1: t.y };
+    }
+    this.cachedReachablePaths = null;
+    this.cachedOwnedBounds = undefined;
+    return rect;
+  }
+
+  /** Stacked non-surface elements on a tile with their Z extents (empty when none or unknown). */
+  spansAt(tx: number, ty: number): readonly TileSpan[] {
+    return this.get(tx, ty)?.spans ?? [];
+  }
+
+  /**
+   * True when nothing stacked on the tile overlaps `[lowZ, highZ)` and the span
+   * sits above ground/water. This is the 3D counterpart of `isClearForBuilding`.
+   */
+  isZRangeFree(tx: number, ty: number, lowZ: number, highZ: number): boolean {
+    const t = this.get(tx, ty);
+    if (!t) return false;
+    if (lowZ < t.surfaceZ || lowZ < t.waterHeight) return false;
+    for (const s of t.spans ?? []) {
+      if (s.kind === "wall") continue;
+      if (lowZ < s.clearanceZ && highZ > s.baseZ) return false;
+    }
+    return true;
   }
 
   inBounds(tx: number, ty: number): boolean {
@@ -288,7 +351,7 @@ export class TileGrid {
           if (cx === tx && cy === ty) continue;
           const t = this.get(cx, cy);
           if (t && t.hasPath && !t.pathIsQueue) {
-            if (z === undefined || Math.abs(t.pathZ - z) <= 16) {
+            if (z === undefined || Math.abs(t.pathZ - z) <= LAND_STEP_Z) {
               regularNeighbors++;
             }
           }

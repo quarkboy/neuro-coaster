@@ -92,6 +92,22 @@ export interface LoadedObjectSummary {
   shopItemSecondary?: number;
 }
 
+export type TileSpanKind =
+  | "path"
+  | "track"
+  | "small_scenery"
+  | "large_scenery"
+  | "entrance"
+  | "wall"
+  | "banner";
+
+/** Vertical extent occupied by one non-surface element on a tile (world Z units). */
+export interface TileSpan {
+  kind: TileSpanKind;
+  baseZ: number;
+  clearanceZ: number;
+}
+
 export interface TileSummary {
   x: number;
   y: number;
@@ -110,6 +126,12 @@ export interface TileSummary {
   hasEntrance: boolean;
   wallEdges?: number;
   isParkEntrance?: boolean;
+  /**
+   * Every non-surface element stacked on this tile with its Z extent. The
+   * `has*` / `path*` fields above are the 2D summary the Phase 1 solver uses;
+   * 3D searches (track routing, bridges, tunnels) read `spans`.
+   */
+  spans?: TileSpan[];
 }
 
 export interface GuestThoughtSummary {
@@ -174,6 +196,7 @@ export interface ResearchSummary {
   inventedRides: InventedRideInfo[];
 }
 
+/** Geometry of one track piece type, as returned by `context.getTrackSegment`. */
 export interface TrackSegmentInfo {
   type: number;
   beginZ: number;

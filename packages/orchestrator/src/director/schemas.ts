@@ -1,4 +1,6 @@
+import { AdCampaignType, ResearchCategoryBit } from "@neuro-coaster/protocol";
 import type { NeuroActionDef } from "../neuro/types.ts";
+import { CAMERA_TARGETS, GUEST_ACTIONS, RIDE_STATUSES, STAFF_ACTIONS } from "./engine.ts";
 
 export type DirectorMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER";
 
@@ -20,8 +22,17 @@ export type BuildCategory =
 
 export interface SchemaOptions {
   chaosEnabled?: boolean;
-  hasActiveCrisis?: boolean;
 }
+
+/** Longest ride or guest name the game accepts comfortably in its UI. */
+const MAX_NAME_LENGTH = 32;
+/** Upper bound on a ride or stall price, in dollars. */
+const MAX_RIDE_PRICE_DOLLARS = 50;
+/** Upper bound on the park entry fee, in dollars. */
+const MAX_ENTRY_FEE_DOLLARS = 100;
+
+const NAME_SCHEMA = { type: "string", minLength: 1, maxLength: MAX_NAME_LENGTH } as const;
+const RIDE_PRICE_SCHEMA = { type: "number", minimum: 0, maximum: MAX_RIDE_PRICE_DOLLARS } as const;
 
 const INSPECT_TOPICS: InspectTopic[] = [
   "finances",
@@ -76,9 +87,9 @@ export const ACTION_UPDATE_RIDE: NeuroActionDef = {
     type: "object",
     properties: {
       ride_id: { type: "integer", minimum: 0 },
-      status: { type: "string", enum: ["open", "close", "test"] },
-      price_dollars: { type: "number", minimum: 0, maximum: 50 },
-      name: { type: "string", minLength: 1, maxLength: 32 },
+      status: { type: "string", enum: RIDE_STATUSES },
+      price_dollars: RIDE_PRICE_SCHEMA,
+      name: NAME_SCHEMA,
     },
     required: ["ride_id"],
     additionalProperties: false,
@@ -104,16 +115,7 @@ export const ACTION_MANAGE_STAFF: NeuroActionDef = {
   schema: {
     type: "object",
     properties: {
-      action: {
-        type: "string",
-        enum: [
-          "hire_handyman",
-          "hire_mechanic",
-          "hire_security",
-          "hire_entertainer",
-          "fire",
-        ],
-      },
+      action: { type: "string", enum: STAFF_ACTIONS },
       staff_id: { type: "integer", minimum: 0 },
     },
     required: ["action"],
@@ -128,15 +130,9 @@ export const ACTION_MANAGE_FINANCES: NeuroActionDef = {
     type: "object",
     properties: {
       loan_delta_dollars: { type: "number" },
-      park_entry_fee_dollars: { type: "number", minimum: 0, maximum: 100 },
-      research_focus: {
-        type: "string",
-        enum: ["coasters", "thrill", "gentle", "shops", "transport", "water", "scenery"],
-      },
-      ad_campaign: {
-        type: "string",
-        enum: ["free_entry", "half_price", "food_voucher", "park_ads"],
-      },
+      park_entry_fee_dollars: { type: "number", minimum: 0, maximum: MAX_ENTRY_FEE_DOLLARS },
+      research_focus: { type: "string", enum: Object.keys(ResearchCategoryBit) },
+      ad_campaign: { type: "string", enum: Object.keys(AdCampaignType) },
     },
     additionalProperties: false,
   },
@@ -148,7 +144,7 @@ export const ACTION_FOCUS_CAMERA: NeuroActionDef = {
   schema: {
     type: "object",
     properties: {
-      target_type: { type: "string", enum: ["ride", "zone", "guest", "entrance"] },
+      target_type: { type: "string", enum: CAMERA_TARGETS },
       target_id: { type: "integer", minimum: 0 },
     },
     required: ["target_type"],
@@ -163,8 +159,8 @@ export const ACTION_GUEST_ACTION: NeuroActionDef = {
     type: "object",
     properties: {
       guest_id: { type: "integer", minimum: 0 },
-      action: { type: "string", enum: ["rename", "drop_in_water"] },
-      name: { type: "string", minLength: 1, maxLength: 32 },
+      action: { type: "string", enum: GUEST_ACTIONS },
+      name: NAME_SCHEMA,
     },
     required: ["guest_id", "action"],
     additionalProperties: false,
@@ -180,8 +176,8 @@ export const ACTION_CHOOSE_SITE: NeuroActionDef = {
     properties: {
       menu_id: { type: "integer", minimum: 1 },
       choice: { type: "integer", minimum: 1 },
-      name: { type: "string", minLength: 1, maxLength: 32 },
-      price_dollars: { type: "number", minimum: 0, maximum: 50 },
+      name: NAME_SCHEMA,
+      price_dollars: RIDE_PRICE_SCHEMA,
     },
     required: ["menu_id", "choice"],
     additionalProperties: false,
@@ -224,6 +220,11 @@ export const ACTION_RESOLVE_EVENT: NeuroActionDef = {
   },
 };
 
+/**
+ * Every action is registered once and stays registered; which ones are valid
+ * right now is enforced by the director and steered with `actions/force`.
+ * Re-registering per mode would churn Neuro's action list for no benefit.
+ */
 export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
   const actions: NeuroActionDef[] = [
     ACTION_INSPECT_PARK,
@@ -242,20 +243,4 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
     actions.push(ACTION_GUEST_ACTION);
   }
   return actions;
-}
-
-export function getModeActions(_mode: DirectorMode, opts: SchemaOptions = {}): NeuroActionDef[] {
-  return getStableActions(opts);
-}
-
-export function isRecord(val: unknown): val is Record<string, unknown> {
-  return typeof val === "object" && val !== null && !Array.isArray(val);
-}
-
-export function isInspectTopic(v: unknown): v is InspectTopic {
-  return typeof v === "string" && (INSPECT_TOPICS as string[]).includes(v);
-}
-
-export function isBuildCategory(v: unknown): v is BuildCategory {
-  return typeof v === "string" && (BUILD_CATEGORIES as string[]).includes(v);
 }

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
+import { PROTOCOL_VERSION } from "../packages/protocol/src/index.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 
 async function main(): Promise<void> {
@@ -42,7 +43,7 @@ async function main(): Promise<void> {
     await client.connect();
 
     const ping = await client.ping();
-    assert.equal(ping.protocolVersion, 1);
+    assert.equal(ping.protocolVersion, PROTOCOL_VERSION);
     assert.equal(ping.hasUi, false);
     console.log(`[doctor] OK ping: api=${ping.apiVersion}, park="${ping.parkName}"`);
 

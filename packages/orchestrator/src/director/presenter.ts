@@ -1,12 +1,15 @@
-import type {
-  GuestsSummary,
-  InventedRideInfo,
-  ParkDate,
-  ParkSnapshot,
-  ResearchSummary,
-  RideSummary,
-  StaffSummary,
-  ZoneSummary,
+import {
+  RideType,
+  THOUGHT_ITEM_NONE,
+  worldToTile,
+  type GuestsSummary,
+  type InventedRideInfo,
+  type ParkDate,
+  type ParkSnapshot,
+  type ResearchSummary,
+  type RideSummary,
+  type StaffSummary,
+  type ZoneSummary,
 } from "@neuro-coaster/protocol";
 import type { ParkAnalysis } from "../world/analyzer.ts";
 import type { BuildCategory, InspectTopic } from "./schemas.ts";
@@ -89,7 +92,7 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
               .slice(0, 5)
               .map((t) => {
                 const rideName =
-                  t.item !== 65535 ? rides.find((r) => r.id === t.item)?.name : undefined;
+                  t.item !== THOUGHT_ITEM_NONE ? rides.find((r) => r.id === t.item)?.name : undefined;
                 return rideName
                   ? `${t.type} on "${rideName}" (${t.count})`
                   : `${t.type} (${t.count})`;
@@ -114,7 +117,7 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
         `Rides & Stalls (${rides.length}):`,
         ...rides.map((r) => {
           const price =
-            r.type === 35 && r.price[0] !== undefined && r.price[1] !== undefined
+            r.type === RideType.INFORMATION_KIOSK && r.price[0] !== undefined && r.price[1] !== undefined
               ? `${formatDollars(r.price[0])}/${formatDollars(r.price[1])}`
               : r.price[0] !== undefined
                 ? formatDollars(r.price[0])
@@ -138,7 +141,7 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
       if (staff.length === 0) return "No staff hired yet.";
       return [
         `Staff (${staff.length}):`,
-        ...staff.map((s) => `#${s.id} "${s.name}" (${s.staffType}) at tile (${Math.floor(s.x / 32)},${Math.floor(s.y / 32)})`),
+        ...staff.map((s) => `#${s.id} "${s.name}" (${s.staffType}) at tile (${worldToTile(s.x)},${worldToTile(s.y)})`),
       ].join("\n");
     }
 

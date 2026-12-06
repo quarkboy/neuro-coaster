@@ -41,7 +41,7 @@ test("parseIpcLine rejects malformed JSON, empty input, and bad protocol version
   assert.throws(() => parseIpcLine("   "));
   assert.throws(() => parseIpcLine("{not json"));
   assert.throws(() => parseIpcLine(JSON.stringify({ v: 99, type: "req", id: 1, method: "ping" })));
-  assert.throws(() => parseIpcLine(JSON.stringify({ v: 1, type: "wat" })));
+  assert.throws(() => parseIpcLine(JSON.stringify({ v: PROTOCOL_VERSION, type: "wat" })));
 });
 
 function trackServer(server: net.Server): () => Promise<void> {
@@ -84,7 +84,7 @@ test("IpcClient correlates concurrent requests, emits events, and propagates err
               type: "res",
               id: req.id,
               ok: true,
-              result: { protocolVersion: 1, pluginVersion: "test", apiVersion: 124, hasUi: false, gameMode: "normal", gameSpeed: 1, paused: false, parkName: "Mock" },
+              result: { protocolVersion: PROTOCOL_VERSION, pluginVersion: "test", apiVersion: 124, hasUi: false, gameMode: "normal", gameSpeed: 1, paused: false, parkName: "Mock" },
             }),
           );
         } else {
@@ -135,6 +135,28 @@ test("IpcClient rejects timed-out requests cleanly", async () => {
   try {
     await client.connect(5, 50);
     await assert.rejects(() => client.ping(), /timed out/);
+  } finally {
+    client.close();
+    await closeServer();
+  }
+});
+
+test("IpcClient reports a plugin on another protocol version instead of timing out", async () => {
+  const server = net.createServer((sock) => {
+    sock.on("data", () => {
+      // What a plugin built for an older protocol sends back for a request it cannot parse.
+      sock.write(JSON.stringify({ v: PROTOCOL_VERSION - 1, type: "res", id: -1, ok: false, error: { code: "BAD_REQUEST", message: "Unsupported IPC protocol version" } }) + "\n");
+    });
+  });
+  const closeServer = trackServer(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const client = new IpcClient({ host: "127.0.0.1", port, requestTimeoutMs: 5000 });
+  try {
+    await client.connect();
+    const started = Date.now();
+    await assert.rejects(client.ping(), /protocol v\d+ but the orchestrator expects v\d+.*build:plugin/);
+    assert.equal(Date.now() - started < 1000, true, "fails fast, not by timeout");
   } finally {
     client.close();
     await closeServer();

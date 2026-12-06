@@ -140,6 +140,11 @@ export class OpenRct2Launcher {
     return child;
   }
 
+  /** Calls `listener` once when the running game process exits. */
+  onExit(listener: (code: number | null) => void): void {
+    this.proc?.once("exit", (code) => listener(code));
+  }
+
   getRecentLogs(): string[] {
     return [...this.logs];
   }

@@ -59,6 +59,12 @@ export class MockDirector {
   private inFlightActionId: string | null = null;
   private awaitingPlacementPrompt = false;
   private awaitingBuildComplete = false;
+  /**
+   * An accepted action's `action/result` only says it was started; what it did
+   * arrives afterwards as context (or a force). Like a real player, wait for
+   * that before deciding the next move.
+   */
+  private awaitingOutcome = false;
   private hasActiveForce = false;
   private actionSeq = 1;
   private buildSeq = 1;
@@ -160,6 +166,7 @@ export class MockDirector {
       this.inFlightActionId = null;
       this.awaitingPlacementPrompt = false;
       this.awaitingBuildComplete = false;
+      this.awaitingOutcome = false;
       this.hasActiveForce = false;
       return;
     }
@@ -182,6 +189,7 @@ export class MockDirector {
 
     if (frame.command === "context") {
       this.stats.contextsReceived++;
+      this.awaitingOutcome = false;
       const msg = String(frame.data?.message ?? "");
       this.parseCatalogContext(msg);
       if (
@@ -214,6 +222,7 @@ export class MockDirector {
       } else {
         this.awaitingPlacementPrompt = false;
         this.awaitingBuildComplete = false;
+        this.awaitingOutcome = false;
         this.stats.actionsRejected++;
         this.stats.lastError = String(frame.data?.message ?? "rejected");
       }
@@ -222,6 +231,7 @@ export class MockDirector {
 
     if (frame.command === "actions/force") {
       this.awaitingPlacementPrompt = false;
+      this.awaitingOutcome = false;
       this.hasActiveForce = true;
       const actionNames = (frame.data?.action_names ?? []) as string[];
       const state = String(frame.data?.state ?? "");
@@ -311,6 +321,7 @@ export class MockDirector {
       this.hasActiveForce ||
       this.awaitingPlacementPrompt ||
       this.awaitingBuildComplete ||
+      this.awaitingOutcome ||
       this.inFlightActionId !== null
     ) {
       return;
@@ -379,6 +390,8 @@ export class MockDirector {
 
     const id = `mock-${this.actionSeq++}`;
     this.inFlightActionId = id;
+    // cancel_build is complete once acknowledged; everything else reports back.
+    this.awaitingOutcome = name !== "cancel_build";
     this.stats.actionsSent++;
     if (name === "choose_site" || name === "resolve_event") {
       this.stats.forcesAnswered++;

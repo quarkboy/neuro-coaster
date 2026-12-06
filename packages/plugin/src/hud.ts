@@ -293,9 +293,6 @@ export function updateHud(params: HudStateParams): HudStateResult {
     menuLines: params.menuLines?.slice(0, 8),
   };
   ensureHudWindow();
-  if (Array.isArray(params.highlightTiles)) {
-    ui.tileSelection.tiles = params.highlightTiles.map((t) => ({ x: t.x, y: t.y }));
-  }
   if (params.toast) {
     showToast(params.toast);
   }

@@ -1,5 +1,11 @@
 import {
+  CLEARANCE_Z,
+  ENTRANCE_OBJECT_PARK,
+  HEAT_CELL_TILES,
+  MapTilesEncoder,
   PROTOCOL_VERSION,
+  TileFlag,
+  worldToTile,
   type GetMapTilesParams,
   type GetMapTilesResult,
   type GuestHeatCell,
@@ -14,11 +20,11 @@ import {
   type RideSummary,
   type SampleGuestInfo,
   type StaffSummary,
-  type TileSummary,
+  type TileSpanKind,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.2.0";
 
 export function hasGuiUi(): boolean {
   return typeof ui !== "undefined";
@@ -129,6 +135,20 @@ export function readLoadedObjects(objectType: QueryObjectType): LoadedObjectSumm
   });
 }
 
+const SPAN_KIND_BY_ELEMENT: Record<string, TileSpanKind | undefined> = {
+  footpath: "path",
+  track: "track",
+  small_scenery: "small_scenery",
+  large_scenery: "large_scenery",
+  entrance: "entrance",
+  wall: "wall",
+  banner: "banner",
+};
+
+/**
+ * Reads a tile rectangle into the columnar wire format. Callers needing the
+ * whole map should request it in row bands so no single tick does all the work.
+ */
 export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
   const mapWidth = map.size.x;
   const mapHeight = map.size.y;
@@ -137,25 +157,20 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
   const width = Math.max(0, Math.min(mapWidth - x0, params.width ?? mapWidth - x0));
   const height = Math.max(0, Math.min(mapHeight - y0, params.height ?? mapHeight - y0));
 
-  const tiles: TileSummary[] = [];
+  const enc = new MapTilesEncoder({ mapWidth, mapHeight, x0, y0, width, height });
   for (let ty = y0; ty < y0 + height; ty++) {
     for (let tx = x0; tx < x0 + width; tx++) {
       const tile = map.getTile(tx, ty);
       let surfaceZ = 0;
       let slope = 0;
       let waterHeight = 0;
-      let owned = false;
-      let hasRights = false;
+      let flags = 0;
       let hasPath = false;
       let pathZ = 0;
-      let pathIsQueue = false;
       let pathSlopeDir: number | null = null;
       let pathEdges = 0;
-      let hasTrack = false;
-      let hasScenery = false;
-      let hasEntrance = false;
-      let isParkEntrance = false;
-      const walls: Array<{ direction: number; baseZ: number; clearanceZ: number }> = [];
+      let pathIsQueue = false;
+      let wallCount = 0;
 
       for (let i = 0; i < tile.numElements; i++) {
         const el = tile.getElement(i);
@@ -166,10 +181,16 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
           surfaceZ = el.baseZ;
           slope = el.slope;
           waterHeight = el.waterHeight;
-          owned = el.hasOwnership;
-          hasRights = el.hasConstructionRights;
-        } else if (el.type === "footpath") {
-          // Prefer surface/lowest path if stacked; keep first non-ghost path.
+          if (el.hasOwnership) flags |= TileFlag.OWNED;
+          if (el.hasConstructionRights) flags |= TileFlag.CONSTRUCTION_RIGHTS;
+          continue;
+        }
+        const kind = SPAN_KIND_BY_ELEMENT[el.type];
+        if (kind) {
+          enc.span(kind, el.baseZ, el.clearanceZ);
+        }
+        if (el.type === "footpath") {
+          // Summarise the lowest path when several are stacked.
           if (!hasPath || el.baseZ < pathZ) {
             hasPath = true;
             pathZ = el.baseZ;
@@ -178,54 +199,39 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
             pathEdges = el.edges;
           }
         } else if (el.type === "track") {
-          hasTrack = true;
+          flags |= TileFlag.HAS_TRACK;
         } else if (el.type === "small_scenery" || el.type === "large_scenery") {
-          hasScenery = true;
+          flags |= TileFlag.HAS_SCENERY;
         } else if (el.type === "entrance") {
-          hasEntrance = true;
-          if (el.object === 2) {
-            isParkEntrance = true;
+          flags |= TileFlag.HAS_ENTRANCE;
+          if (el.object === ENTRANCE_OBJECT_PARK) {
+            flags |= TileFlag.PARK_ENTRANCE;
           }
         } else if (el.type === "wall") {
-          walls.push({
-            direction: el.direction,
-            baseZ: el.baseZ,
-            clearanceZ: el.clearanceZ,
-          });
+          wallCount++;
         }
       }
 
-      const refZ = hasPath ? pathZ : surfaceZ;
+      if (hasPath) flags |= TileFlag.HAS_PATH;
+      if (pathIsQueue) flags |= TileFlag.PATH_IS_QUEUE;
+
+      // Only walls overlapping the walking level block movement across an edge.
       let wallEdges = 0;
-      for (const w of walls) {
-        if (w.baseZ < refZ + 32 && w.clearanceZ > refZ) {
-          wallEdges |= 1 << (w.direction & 3);
+      if (wallCount > 0) {
+        const refZ = hasPath ? pathZ : surfaceZ;
+        for (let i = 0; i < tile.numElements; i++) {
+          const el = tile.getElement(i);
+          if (el.type === "wall" && !el.isGhost && el.baseZ < refZ + CLEARANCE_Z && el.clearanceZ > refZ) {
+            wallEdges |= 1 << (el.direction & 3);
+          }
         }
       }
 
-      tiles.push({
-        x: tx,
-        y: ty,
-        surfaceZ,
-        slope,
-        waterHeight,
-        owned,
-        hasRights,
-        hasPath,
-        pathZ,
-        pathIsQueue,
-        pathSlopeDir,
-        pathEdges,
-        hasTrack,
-        hasScenery,
-        hasEntrance,
-        ...(wallEdges !== 0 ? { wallEdges } : {}),
-        ...(isParkEntrance ? { isParkEntrance: true } : {}),
-      });
+      enc.push(surfaceZ, slope, waterHeight, flags, pathZ, pathEdges, pathSlopeDir, wallEdges);
     }
   }
 
-  return { mapWidth, mapHeight, x0, y0, width, height, tiles };
+  return enc.finish();
 }
 
 export function readGuestsSummary(): GuestsSummary {
@@ -256,8 +262,8 @@ export function readGuestsSummary(): GuestsSummary {
     if (g.energy < 80) tiredCount++;
     if (g.nausea > 150) nauseousCount++;
 
-    const tileX = Math.floor(g.x / 32);
-    const tileY = Math.floor(g.y / 32);
+    const tileX = worldToTile(g.x);
+    const tileY = worldToTile(g.y);
     let onOwnedLand = false;
     if (
       g.x >= 0 &&
@@ -278,8 +284,8 @@ export function readGuestsSummary(): GuestsSummary {
     }
 
     if (onOwnedLand) {
-      const cellX = Math.floor(tileX / 8);
-      const cellY = Math.floor(tileY / 8);
+      const cellX = Math.floor(tileX / HEAT_CELL_TILES);
+      const cellY = Math.floor(tileY / HEAT_CELL_TILES);
       const cellKey = `${cellX},${cellY}`;
       if (!cellMap[cellKey]) {
         cellMap[cellKey] = { cellX, cellY, count: 0 };

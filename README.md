@@ -77,9 +77,16 @@ When running `watch` or `headless`:
 
 ## Repository Layout
 
-- `packages/protocol`: Shared TypeScript types for world state, IPC messages, actions, and Phase 2 coaster groundwork
-- `packages/plugin`: OpenRCT2 plugin (world reader, game-action executor, retro HUD, camera controller, socket transport)
-- `packages/orchestrator`: Node.js orchestrator (OpenRCT2 launcher, world analyzer, A\* pathfinder, prebuilt solver, Neuro SDK state machine, `MockDirector`, auto-camera, streamer console, benchmark runner)
+- `packages/protocol`: Shared TypeScript types for world state, the typed IPC method/event maps, coordinate helpers, named engine constants, the map-tile wire codec, and Phase 2 coaster groundwork
+- `packages/plugin`: OpenRCT2 plugin (world reader, game-action executor, dirty-tile tracker, retro HUD, camera/highlight, socket transport)
+- `packages/orchestrator`: Node.js orchestrator
+  - `session/`: `createSession()` wires everything; `SettingsStore` holds operator settings
+  - `bridge/`: IPC client and OpenRCT2 launcher
+  - `world/`: incremental map cache (`WorldModel`), `TileGrid`, zones, park analysis
+  - `solver/`: pure planners that turn a grid into `BuildPlan`s (sites, A\* paths, flat rides, `.td6` coasters, path extensions)
+  - `stage/`: camera, tile highlight, and build pacing (headless and GUI implementations)
+  - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine, build executor, auto-camera, `MockDirector`
+  - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
 - `scripts/`: Setup, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
 - `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests
 - `docs/`: Investigations, Phase 1 plan, and IPC/Neuro protocol notes

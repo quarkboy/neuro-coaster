@@ -5,7 +5,10 @@ import type { TileSummary, TrackSegmentInfo } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { findCandidateSites } from "../packages/orchestrator/src/solver/footprints.ts";
 import { findPath, pathToSimulatedSteps, type PlannedPathTile, type ZInterval } from "../packages/orchestrator/src/solver/pathfinder.ts";
-import { buildTd6TrackZIntervals, buildWalkedTd6, planFlatRideOrStallAtSite } from "../packages/orchestrator/src/solver/prebuilts.ts";
+import { withRideOptions } from "../packages/orchestrator/src/solver/build-plan.ts";
+import { planFlatRideAt, planFlatRideOrStallAtSite, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
+import { planPathExpansions } from "../packages/orchestrator/src/solver/path-expansion.ts";
+import { layoutTd6, td6TrackZIntervals } from "../packages/orchestrator/src/solver/td6-placement.ts";
 import { scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
@@ -434,7 +437,7 @@ test("scanTd6Directory parses real RCT2 .td6 coaster designs cleanly", () => {
   assert.equal(sample.spaceRequiredY > 0, true);
 });
 
-test("buildTd6TrackZIntervals rotates multi-tile curve offsets by each segment tc.direction", () => {
+test("layoutTd6 / td6TrackZIntervals rotate multi-tile curve offsets by each segment tc.direction", () => {
   // Segment 1: right 90deg turn at dir=0 advancing by (0,0) and turning endDirection=1 (southbound).
   // Segment 2: 2-tile multi-element piece with local elements at (0,0) and (0,32).
   // When ride originRotation = 0, segment 2 starts at direction = 1 (facing +Y),
@@ -516,12 +519,13 @@ test("buildTd6TrackZIntervals rotates multi-tile curve offsets by each segment t
     entranceElements: [],
   };
 
-  const walked = buildWalkedTd6(td6, 20, 20, 128, 0, segmentsByType);
-  assert.ok(walked);
-  // Segment 0 starts at (20,20) dir=0, turns to dir=1 and steps COORDS_DELTA[1]=(0, +32) -> segment 1 at (20,21) dir=1.
-  assert.equal(walked.trackCalls[1]?.direction, 1);
+  const layout = layoutTd6(td6, 0, segmentsByType);
+  assert.ok(layout);
+  // Segment 0 starts at the origin dir=0, turns to dir=1 and steps COORDS_DELTA[1]=(0, +32) -> segment 1 one tile +Y, dir=1.
+  assert.equal(layout.pieces[1]?.direction, 1);
+  assert.deepEqual({ x: layout.pieces[1]?.x, y: layout.pieces[1]?.y }, { x: 0, y: 32 });
 
-  const zIntervals = buildTd6TrackZIntervals(td6, walked, segmentsByType);
+  const zIntervals = td6TrackZIntervals(layout, { x: 20, y: 20 }, 128);
   // Correct tc.direction = 1: rotateCoordsXY(0, 32, 1) = (+32, 0) -> tile (21, 21)
   assert.deepEqual(zIntervals.get("21,21"), [{ lowZ: 128, highZ: 160 }]);
   // Buggy originRotation = 0 would have blocked (20, 22) instead:
@@ -700,4 +704,79 @@ test("computeStaffPatrolAssignments partitions active paths for handymen and rid
   assert.equal(m1.boxes[0].x1 <= 14 * 32 && m1.boxes[0].x2 >= 14 * 32, true);
   assert.equal(m2.boxes[0].x1 <= 34 * 32 && m2.boxes[0].x2 >= 34 * 32, true);
   assert.equal(m1.boxes[0].x2 < m2.boxes[0].x1, true, "Mechanics should cover separated ride zones");
+});
+
+const PATH_STYLE = { surfaceObject: 0, queueSurfaceObject: 1, railingsObject: 0, isLegacyPathObject: false };
+const MERRY_GO_ROUND = {
+  category: "gentle" as const,
+  rideType: 33,
+  objectIndex: 7,
+  identifier: "rct2.ride.mgr1",
+  name: "Merry-Go-Round",
+};
+
+test("planFlatRideSites yields build plans as ordered, tagged steps and replans at the same site", () => {
+  const grid = makeGrid(24, 24, 112);
+  for (let x = 2; x <= 21; x++) {
+    setTile(grid, x, 12, { hasPath: true, pathZ: 112, pathIsQueue: false });
+  }
+  const [first] = planFlatRideSites(grid, MERRY_GO_ROUND, PATH_STYLE);
+  assert.ok(first, "expected at least one site");
+  const { plan, site } = first;
+
+  assert.equal(plan.kind, "flat_ride");
+  assert.deepEqual(plan.ride, { rideType: 33, rideObject: 7 });
+  const kinds = plan.steps.map((s) => s.kind);
+  assert.equal(kinds[0], "track");
+  assert.equal(kinds.at(-1), "open");
+  assert.equal(kinds.includes("entrance") && kinds.includes("exit"), true);
+  assert.equal(kinds.filter((k) => k === "queue").length, plan.queueTiles);
+  assert.equal(kinds.filter((k) => k === "path").length, plan.exitTiles);
+  // Every placed thing is inside the declared footprint (what concurrency checks and highlights use).
+  const footprint = new Set(plan.footprint.map((t) => `${t.x},${t.y}`));
+  for (const step of plan.steps) {
+    if (step.tile) assert.equal(footprint.has(`${step.tile.x},${step.tile.y}`), true, `${step.kind} outside footprint`);
+  }
+
+  // Name and price chosen at commit time are applied without mutating the stored plan.
+  const named = withRideOptions(plan, { name: "Neuro Spin", priceTenths: 25 });
+  const arg = (p: typeof plan, action: string, key: string) =>
+    p.steps.find((s) => s.call.action === action)?.call.args[key];
+  assert.equal(arg(named, "ridesetname", "name"), "Neuro Spin");
+  assert.equal(arg(named, "ridesetprice", "price"), 25);
+  assert.equal(arg(plan, "ridesetname", "name"), undefined);
+  assert.notEqual(arg(plan, "ridesetprice", "price"), 25);
+
+  // Same site, unchanged map: the replan is the same build.
+  const again = planFlatRideAt(grid, MERRY_GO_ROUND, PATH_STYLE, site, plan.baseZ);
+  assert.deepEqual(again?.steps, plan.steps);
+
+  // Someone else builds on the footprint: the site is gone, and nothing else is substituted.
+  setTile(grid, site.tiles[0].x, site.tiles[0].y, { hasTrack: true });
+  assert.equal(planFlatRideAt(grid, MERRY_GO_ROUND, PATH_STYLE, site, plan.baseZ), null);
+});
+
+test("planPathExpansions extends straight off the network without widening paths", () => {
+  const grid = makeGrid(12, 12, 112);
+  for (let x = 2; x <= 6; x++) {
+    setTile(grid, x, 5, { hasPath: true, pathZ: 112, pathIsQueue: false });
+  }
+  const expansions = [...planPathExpansions(grid, PATH_STYLE)];
+  assert.equal(expansions.length > 0, true);
+  for (const { plan } of expansions) {
+    assert.equal(plan.kind, "path");
+    assert.equal(plan.ride, undefined);
+    assert.equal(plan.steps.length >= 1 && plan.steps.length <= 3, true);
+    assert.equal(plan.steps.every((s) => s.kind === "path" && s.call.action === "footpathplace" && !s.usesRide), true);
+    for (const t of plan.footprint) {
+      assert.equal(grid.get(t.x, t.y)?.hasPath, false, "never re-places an existing path tile");
+    }
+  }
+  // The row end continues straight for the full three tiles.
+  const straight = expansions.find((e) => e.from.x === 6 && e.plan.site.x === 7);
+  assert.deepEqual(straight?.plan.footprint, [
+    { x: 7, y: 5 },
+    { x: 8, y: 5 },
+    { x: 9, y: 5 },
+  ]);
 });

@@ -1,5 +1,14 @@
-import type { EngineActionCall } from "@neuro-coaster/protocol";
-import { DIR_DELTAS, type SimulatedPathStep, type TileGrid } from "../world/tile-grid.ts";
+import {
+  CLEARANCE_Z,
+  DIR_DELTAS,
+  FOOTPATH_DIRECTION_AUTO,
+  FootpathConstructFlag,
+  LAND_STEP_Z,
+  reverseDir,
+  tileToWorld,
+  type EngineActionCall,
+} from "@neuro-coaster/protocol";
+import type { SimulatedPathStep, TileGrid } from "../world/tile-grid.ts";
 
 export interface PathEndpoint {
   x: number;
@@ -64,11 +73,7 @@ interface SearchNode {
   placedTile: PlannedPathTile | null;
 }
 
-const LAND_STEP = 16;
-
-function reverseDir(d: number): number {
-  return (d + 2) & 3;
-}
+const LAND_STEP = LAND_STEP_Z;
 
 /**
  * Computes the effective path height of an existing footpath tile when approached from `fromDir`.
@@ -180,7 +185,7 @@ function canSupportPathAt(
   if (tile.hasPath || tile.hasTrack || tile.hasEntrance || tile.hasScenery) return false;
 
   const pathLowZ = baseZ;
-  const pathHighZ = baseZ + (slopeType === 1 ? 48 : 32);
+  const pathHighZ = baseZ + (slopeType === 1 ? CLEARANCE_Z + LAND_STEP : CLEARANCE_Z);
   if (overlapsBlockedZ(blockedZIntervals, tx, ty, pathLowZ, pathHighZ)) {
     return false;
   }
@@ -557,28 +562,29 @@ export function pathToSimulatedSteps(path: PlannedPathTile[]): SimulatedPathStep
   }));
 }
 
+export function pathTileToActionCall(p: PlannedPathTile, style: FootpathStyleConfig): EngineActionCall {
+  const constructFlags =
+    (p.isQueue ? FootpathConstructFlag.QUEUE : 0) |
+    (style.isLegacyPathObject ? FootpathConstructFlag.LEGACY_PATH_OBJECT : 0);
+  return {
+    action: "footpathplace",
+    args: {
+      x: tileToWorld(p.x),
+      y: tileToWorld(p.y),
+      z: p.baseZ,
+      direction: FOOTPATH_DIRECTION_AUTO,
+      object: p.isQueue ? (style.queueSurfaceObject ?? style.surfaceObject) : style.surfaceObject,
+      railingsObject: style.railingsObject,
+      slopeType: p.slopeType,
+      slopeDirection: p.slopeDirection,
+      constructFlags,
+    },
+  };
+}
+
 export function pathToActionCalls(
   path: PlannedPathTile[],
   style: FootpathStyleConfig,
 ): EngineActionCall[] {
-  return path.map((p) => {
-    const constructFlags =
-      (p.isQueue ? 1 : 0) | (style.isLegacyPathObject ? 2 : 0);
-    return {
-      action: "footpathplace",
-      args: {
-        x: p.x * 32,
-        y: p.y * 32,
-        z: p.baseZ,
-        direction: 255,
-        object: p.isQueue
-          ? (style.queueSurfaceObject ?? style.surfaceObject)
-          : style.surfaceObject,
-        railingsObject: style.railingsObject,
-        slopeType: p.slopeType,
-        slopeDirection: p.slopeDirection,
-        constructFlags,
-      },
-    };
-  });
+  return path.map((p) => pathTileToActionCall(p, style));
 }

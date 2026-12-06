@@ -1,34 +1,12 @@
+import { parseArgs } from "node:util";
+import { isGameSpeed, type PingResult } from "@neuro-coaster/protocol";
 import { formatScorecard, runBenchmark } from "./bench/runner.ts";
-import { IpcClient } from "./bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "./bridge/launcher.ts";
 import { loadConfig } from "./config.ts";
-import { SessionController } from "./console/controller.ts";
 import { ConsoleServer } from "./console/server.ts";
-import { CameraDirector } from "./director/camera-director.ts";
-import { LiveDirectorEngine } from "./director/live-engine.ts";
 import { MockDirector } from "./director/mock.ts";
-import { ParkDirector } from "./director/state-machine.ts";
-import { NeuroClient } from "./neuro/client.ts";
+import { createSession } from "./session/session.ts";
 
-function parseFlag(args: string[], name: string): string | undefined {
-  const prefix = `--${name}=`;
-  const hit = args.find((a) => a.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : undefined;
-}
-
-function parseIntFlag(args: string[], name: string): number | undefined {
-  const raw = parseFlag(args, name);
-  if (!raw) return undefined;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-function hasFlag(args: string[], name: string): boolean {
-  return args.includes(`--${name}`);
-}
-
-function printHelp(): void {
-  console.log(`neuro-coaster CLI
+const HELP = `neuro-coaster CLI
 
 Usage:
   npm start -- <command> [options]
@@ -43,7 +21,7 @@ Options:
   --scenario=<path>       Path to .SC6/.park scenario file
   --sdk=<ws://...>        Neuro SDK WebSocket URL (default ws://127.0.0.1:8000)
   --mock                  Use built-in deterministic MockDirector instead of external Neuro SDK
-  --think-ms=<ms>         Simulated decision delay for MockDirector (default 0 in bench, 1200 in watch)
+  --think-ms=<ms>         Simulated decision delay for MockDirector (default 0 in bench, 2200 in watch)
   --console-port=<port>   Streamer web console port (default 4185)
   --chaos                 Enable optional chaos guest_action
   --no-hud                Start with in-window retro HUD hidden
@@ -56,150 +34,120 @@ Bench options:
   --speed=<1..4>          Simulation speed (default 4)
   --max-wall-ms=<ms>      Wall-clock timeout (default 45000)
   --json-out=<path>       Write JSON scorecard to disk
-`);
+`;
+
+const FLAGS = {
+  scenario: { type: "string" },
+  sdk: { type: "string" },
+  mock: { type: "boolean" },
+  "think-ms": { type: "string" },
+  "console-port": { type: "string" },
+  chaos: { type: "boolean" },
+  "no-hud": { type: "boolean" },
+  "no-auto-camera": { type: "boolean" },
+  "auto-pause": { type: "boolean" },
+  days: { type: "string" },
+  ticks: { type: "string" },
+  speed: { type: "string" },
+  "max-wall-ms": { type: "string" },
+  "json-out": { type: "string" },
+} as const;
+
+type Flags = ReturnType<typeof parseFlags>;
+
+function parseFlags(args: string[]) {
+  return parseArgs({ args, options: FLAGS, strict: true, allowPositionals: false }).values;
 }
 
-async function runSession(headless: boolean, args: string[]): Promise<void> {
-  const scenario = parseFlag(args, "scenario");
-  const sdkFlag = parseFlag(args, "sdk");
-  const consolePort = parseIntFlag(args, "console-port");
-  const useMock = hasFlag(args, "mock");
-  const thinkMs = parseIntFlag(args, "think-ms") ?? (headless ? 200 : 2200);
-  const stepIntervalMs = headless ? 400 : 2400;
+function intFlag(flags: Flags, name: "think-ms" | "console-port" | "days" | "ticks" | "speed" | "max-wall-ms"): number | undefined {
+  const raw = flags[name];
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`--${name} expects a non-negative integer, got "${raw}"`);
+  }
+  return n;
+}
 
+async function runSession(headless: boolean, flags: Flags): Promise<void> {
+  const consolePort = intFlag(flags, "console-port");
+  const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
   const config = loadConfig({
-    ...(scenario ? { defaultScenario: scenario } : {}),
-    ...(sdkFlag ? { neuroSdkWsUrl: sdkFlag } : {}),
+    ...(flags.scenario ? { defaultScenario: flags.scenario } : {}),
+    ...(flags.sdk ? { neuroSdkWsUrl: flags.sdk } : {}),
     ...(consolePort ? { consolePort } : {}),
   });
 
-  const chaosEnabled = hasFlag(args, "chaos");
-  const hudVisible = !hasFlag(args, "no-hud");
-  const autoCamera = !hasFlag(args, "no-auto-camera");
-  const autoPauseOnModal = hasFlag(args, "auto-pause");
-
-  let mockDirector: MockDirector | null = null;
-  let wsUrl = config.neuroSdkWsUrl;
-  if (useMock) {
-    mockDirector = new MockDirector({
-      port: 0,
-      thinkMs,
-      stepIntervalMs,
-      loop: true,
-    });
-    await mockDirector.start();
-    wsUrl = mockDirector.getWsUrl();
+  let mock: MockDirector | null = null;
+  if (flags.mock) {
+    mock = new MockDirector({ port: 0, thinkMs, stepIntervalMs: headless ? 400 : 2400, loop: true });
+    await mock.start();
   }
+  const neuroWsUrl = mock?.getWsUrl() ?? config.neuroSdkWsUrl;
 
-  const launcher = new OpenRct2Launcher(config);
-  const ipc = new IpcClient({ host: config.ipcHost, port: config.ipcPort });
-  const neuro = new NeuroClient({
-    wsUrl,
-    onLog: (m) => console.log(`[neuro] ${m}`),
-  });
-  const engine = new LiveDirectorEngine(ipc, config.rct2DataPath, {
-    animateBuilds: !headless,
-  });
+  let shuttingDown = false;
+  const shutdown = async (exitCode: number): Promise<never> => {
+    if (!shuttingDown) {
+      shuttingDown = true;
+      await consoleServer.close().catch(() => {});
+      await session.close().catch(() => {});
+      await mock?.close().catch(() => {});
+    }
+    process.exit(exitCode);
+  };
 
-  let camera: CameraDirector | null = null;
-  const director = new ParkDirector(neuro, engine, {
-    chaosEnabled,
-    hudVisible,
-    autoPauseOnModal,
-    onManualCamera: () => camera?.noteManualFocus(),
-    onLog: (m) => console.log(`[director] ${m}`),
-  });
-
-  camera = new CameraDirector({
-    enabled: autoCamera && !headless,
-    getWorld: () => director.getWorldView(),
-    focus: (target) => engine.previewCoordinates(target),
-    canPan: () => !director.isCameraBusy(),
-    onPan: (target) => {
-      controller.broadcastState();
-      void director.showToast(`Watching ${target.label}`, "Auto-Camera");
+  const session = createSession({
+    config,
+    headless,
+    neuroWsUrl,
+    settings: {
+      chaosEnabled: flags.chaos ?? false,
+      hudVisible: !flags["no-hud"],
+      autoCamera: !flags["no-auto-camera"],
+      autoPauseOnModal: flags["auto-pause"] ?? false,
+    },
+    onLog: (scope, message) => console.log(`[${scope}] ${message}`),
+    onShutdownRequested: () => {
+      console.log("Neuro requested a graceful shutdown.");
+      void shutdown(0);
     },
   });
-
-  const controller = new SessionController({
-    director,
-    camera,
-    engine,
-    neuro,
-  });
-
   const consoleServer = new ConsoleServer({
     host: "127.0.0.1",
     port: config.consolePort,
-    controller,
+    controller: session.controller,
   });
 
-  let shuttingDown = false;
-  const shutdown = async (): Promise<void> => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    camera?.stop();
-    director.stop();
-    neuro.close();
-    controller.dispose();
-    await consoleServer.close();
-    await mockDirector?.close();
-    ipc.close();
-    await launcher.stop();
-  };
+  process.on("SIGINT", () => void shutdown(0));
+  process.on("SIGTERM", () => void shutdown(0));
 
-  process.on("SIGINT", () => {
-    void shutdown().finally(() => process.exit(0));
-  });
-  process.on("SIGTERM", () => {
-    void shutdown().finally(() => process.exit(0));
-  });
-
-  const child = launcher.start({ headless });
-  child.once("exit", (code) => {
-    if (!shuttingDown) {
+  let ping: PingResult;
+  try {
+    const connecting = session.connect();
+    session.launcher.onExit((code) => {
+      if (shuttingDown) return;
       if (code !== null && code !== 0) {
         console.error(`OpenRCT2 exited with code ${code}`);
       }
-      void shutdown().finally(() => process.exit(code ?? 0));
+      void shutdown(code ?? 0);
+    });
+    ping = await connecting;
+  } catch (err) {
+    const logs = session.launcher.getRecentLogs();
+    if (logs.length > 0) {
+      console.error(`--- last OpenRCT2 output ---\n${logs.slice(-30).join("\n")}\n----------------------------`);
     }
-  });
-
-  await ipc.connect();
-  const ping = await ipc.ping();
-  console.log(
-    `Connected to OpenRCT2 (api=${ping.apiVersion}, hasUi=${ping.hasUi}, park="${ping.parkName}")`,
-  );
+    console.error(err instanceof Error ? err.message : String(err));
+    return shutdown(1);
+  }
+  console.log(`Connected to OpenRCT2 (api=${ping.apiVersion}, hasUi=${ping.hasUi}, park="${ping.parkName}")`);
 
   await consoleServer.start();
   console.log(`Stream console: ${consoleServer.getUrl()}`);
   console.log(`Optional OBS overlay: ${consoleServer.getUrl()}overlay`);
-  console.log(
-    useMock
-      ? `Director: built-in MockDirector (thinkMs=${thinkMs})`
-      : `Neuro SDK target: ${wsUrl}`,
-  );
+  console.log(mock ? `Director: built-in MockDirector (thinkMs=${thinkMs})` : `Neuro SDK target: ${neuroWsUrl}`);
 
-  ipc.onEvent((evt) => {
-    void director.handlePluginEvent(evt);
-  });
-
-  await director.start({ waitForNeuro: useMock });
-  camera.start();
-
-  const refreshTimer = setInterval(() => {
-    void director
-      .refreshWorldSafe()
-      .then(() => {
-        controller.broadcastState();
-        return director.syncHud();
-      })
-      .catch((err) => {
-        console.error(`[refresh] ${err instanceof Error ? err.message : String(err)}`);
-      });
-  }, 4000);
-  refreshTimer.unref();
-
+  await session.startDirector({ waitForNeuro: mock !== null });
   console.log(
     headless
       ? "Headless session running. Press Ctrl+C to stop."
@@ -207,29 +155,20 @@ async function runSession(headless: boolean, args: string[]): Promise<void> {
   );
 }
 
-async function runBenchCommand(args: string[]): Promise<void> {
-  const scenarioPath = parseFlag(args, "scenario");
-  const targetDays = parseIntFlag(args, "days");
-  const targetTicks = parseIntFlag(args, "ticks");
-  const maxWallMs = parseIntFlag(args, "max-wall-ms");
-  const thinkMs = parseIntFlag(args, "think-ms");
-  const jsonOutPath = parseFlag(args, "json-out");
-  const rawSpeed = parseIntFlag(args, "speed");
-  const speed =
-    rawSpeed === 1 || rawSpeed === 2 || rawSpeed === 3 || rawSpeed === 4
-      ? rawSpeed
-      : 4;
-
+async function runBenchCommand(flags: Flags): Promise<void> {
+  const speed = intFlag(flags, "speed") ?? 4;
+  if (!isGameSpeed(speed)) {
+    throw new Error(`--speed expects 1..4, got ${speed}`);
+  }
   const scorecard = await runBenchmark({
-    scenarioPath,
-    targetDays,
-    targetTicks,
-    maxWallMs,
+    scenarioPath: flags.scenario,
+    targetDays: intFlag(flags, "days"),
+    targetTicks: intFlag(flags, "ticks"),
+    maxWallMs: intFlag(flags, "max-wall-ms"),
     speed,
-    thinkMs,
-    jsonOutPath,
+    thinkMs: intFlag(flags, "think-ms"),
+    jsonOutPath: flags["json-out"],
   });
-
   console.log(formatScorecard(scorecard));
   if (!scorecard.passed) {
     process.exit(1);
@@ -238,25 +177,23 @@ async function runBenchCommand(args: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const [, , cmd = "help", ...rest] = process.argv;
-  if (cmd === "help" || cmd === "--help" || cmd === "-h") {
-    printHelp();
-    return;
+  switch (cmd) {
+    case "help":
+    case "--help":
+    case "-h":
+      console.log(HELP);
+      return;
+    case "headless":
+      return runSession(true, parseFlags(rest));
+    case "watch":
+      return runSession(false, parseFlags(rest));
+    case "bench":
+      return runBenchCommand(parseFlags(rest));
+    default:
+      console.error(`Unknown command: ${cmd}\n`);
+      console.log(HELP);
+      process.exit(1);
   }
-  if (cmd === "headless") {
-    await runSession(true, rest);
-    return;
-  }
-  if (cmd === "watch") {
-    await runSession(false, rest);
-    return;
-  }
-  if (cmd === "bench") {
-    await runBenchCommand(rest);
-    return;
-  }
-  console.error(`Unknown command: ${cmd}`);
-  printHelp();
-  process.exit(1);
 }
 
 main().catch((err) => {

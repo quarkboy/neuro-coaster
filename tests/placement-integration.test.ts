@@ -2,20 +2,28 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { DIR_DELTAS, type InventedRideInfo } from "@neuro-coaster/protocol";
+import { resolveFootpathStyle } from "../packages/orchestrator/src/bridge/footpath-style.ts";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
-import {
-  FLAT_RIDE_SPECS,
-  matchTd6ToInventedRide,
-  placeFlatRideOrStall,
-  placeTd6Design,
-  resolveFootpathStyle,
-} from "../packages/orchestrator/src/solver/prebuilts.ts";
-import { scanTd6Directory } from "../packages/orchestrator/src/solver/td6.ts";
+import { buildFirstViable, type BuildResult } from "../packages/orchestrator/src/director/build-executor.ts";
+import { withRideOptions, type BuildPlan } from "../packages/orchestrator/src/solver/build-plan.ts";
+import { FLAT_RIDE_SPECS, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
+import { matchTd6ToInventedRide, planTd6Sites } from "../packages/orchestrator/src/solver/td6-placement.ts";
+import { scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
+import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { analyzePark } from "../packages/orchestrator/src/world/analyzer.ts";
-import { DIR_DELTAS, TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
+import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
+import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
+
+/** Sites best-first, each as a ready-to-run plan carrying the custom name. */
+function* named(sites: Iterable<{ plan: BuildPlan }>, name: string): Generator<BuildPlan> {
+  for (const { plan } of sites) {
+    yield withRideOptions(plan, { name });
+  }
+}
 
 test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster with connected paths", async () => {
   const config = loadConfig();
@@ -34,6 +42,11 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
       hostPort,
     });
     await client.connect();
+
+    // The map cache under test: kept current from the plugin's dirty events, never force-reloaded here.
+    const world = new WorldModel(client);
+    world.attach();
+    const stage = new HeadlessStage();
 
     // Ensure plenty of cash for placing a stall, flat ride, coasters, and staff in the test.
     let snap = await client.getSnapshot();
@@ -65,10 +78,18 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
       }
     }
 
+    const placeFlat = async (item: InventedRideInfo, name: string): Promise<BuildResult> => {
+      const [grid, existingRides] = await Promise.all([world.getGrid(), client.getRides()]);
+      return buildFirstViable(client, named(planFlatRideSites(grid, item, pathStyle, { existingRides }), name), stage);
+    };
+    const placeTd6 = async (td6: ParsedTd6, rideItem: InventedRideInfo, name: string): Promise<BuildResult> => {
+      const [grid, existingRides] = await Promise.all([world.getGrid(), client.getRides()]);
+      const sites = planTd6Sites(grid, td6, rideItem, segmentsByType, pathStyle, { existingRides });
+      return buildFirstViable(client, named(sites, name), stage);
+    };
+
     // 1. Place a 1x1 stall (food/drink/shop/toilets).
-    let grid = initialGrid;
-    let rides = await client.getRides();
-    const analysis = analyzePark(snap, rides, guests, grid);
+    const analysis = analyzePark(snap, await client.getRides(), guests, await world.getGrid());
     assert.equal(analysis.zones.length > 0, true);
 
     const stallItem = research.inventedRides.find(
@@ -76,60 +97,33 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     );
     assert.ok(stallItem, "Expected an invented stall in Crazy Castle");
 
-    const stallOutcome = await placeFlatRideOrStall({
-      client,
-      grid,
-      item: stallItem,
-      existingRides: rides,
-      pathStyle,
-      customName: "Neuro Burger",
-    });
+    const stallOutcome = await placeFlat(stallItem, "Neuro Burger");
     assert.equal(stallOutcome.ok, true, `Stall failed: ${stallOutcome.error}`);
 
-    // 2. Refresh grid and place a flat ride (needs entrance, exit, queue, exit path).
-    grid = TileGrid.fromMapResult(await client.getMapTiles());
-    rides = await client.getRides();
+    // 2. Place a flat ride (needs entrance, exit, queue, exit path).
     const flatItem = research.inventedRides.find(
       (r) => FLAT_RIDE_SPECS[r.rideType]?.needsEntranceExit === true,
     );
     assert.ok(flatItem, "Expected an invented flat ride in Crazy Castle");
 
-    const flatOutcome = await placeFlatRideOrStall({
-      client,
-      grid,
-      item: flatItem,
-      existingRides: rides,
-      pathStyle,
-      customName: "Neuro Spin",
-    });
+    const flatOutcome = await placeFlat(flatItem, "Neuro Spin");
     assert.equal(flatOutcome.ok, true, `Flat ride failed: ${flatOutcome.error}`);
     assert.equal(flatOutcome.queueTiles > 0, true);
     assert.equal(flatOutcome.exitTiles > 0, true);
 
     // 2b. Place a thrill ride (preferring Swinging Ship / Pirate Ship, rideType 26) to regression-test fences near open areas.
-    grid = TileGrid.fromMapResult(await client.getMapTiles());
-    rides = await client.getRides();
     const thrillItem =
       research.inventedRides.find((r) => r.rideType === 26 && FLAT_RIDE_SPECS[r.rideType]) ??
       research.inventedRides.find((r) => r.category === "thrill" && FLAT_RIDE_SPECS[r.rideType]?.needsEntranceExit === true);
-    let thrillOutcome = null;
+    let thrillOutcome: BuildResult | null = null;
     if (thrillItem) {
-      thrillOutcome = await placeFlatRideOrStall({
-        client,
-        grid,
-        item: thrillItem,
-        existingRides: rides,
-        pathStyle,
-        customName: `Neuro ${thrillItem.name}`,
-      });
+      thrillOutcome = await placeFlat(thrillItem, `Neuro ${thrillItem.name}`);
       assert.equal(thrillOutcome.ok, true, `Thrill ride failed: ${thrillOutcome.error}`);
       assert.equal(thrillOutcome.queueTiles > 0, true);
       assert.equal(thrillOutcome.exitTiles > 0, true);
     }
 
-    // 3. Refresh grid and place a matching .td6 prebuilt coaster from Tracks/ (specifically testing Jungle Racers bridge-over-track).
-    grid = TileGrid.fromMapResult(await client.getMapTiles());
-    rides = await client.getRides();
+    // 3. Place a matching .td6 prebuilt coaster from Tracks/ (specifically testing Jungle Racers bridge-over-track).
     const allTd6 = scanTd6Directory(path.join(config.rct2DataPath, "Tracks"));
     const candidateTd6 = allTd6
       .map((td6) => ({ td6, rideItem: matchTd6ToInventedRide(td6, research.inventedRides) }))
@@ -143,18 +137,9 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
 
     assert.equal(candidateTd6.length > 0, true, "Expected matching TD6 coaster for Crazy Castle");
 
-    let coasterOutcome = null;
+    let coasterOutcome: BuildResult | null = null;
     for (const { td6, rideItem } of candidateTd6.slice(0, 8)) {
-      const res = await placeTd6Design({
-        client,
-        grid,
-        td6,
-        rideItem,
-        segmentsByType,
-        existingRides: rides,
-        pathStyle,
-        customName: `Neuro ${td6.name}`,
-      });
+      const res = await placeTd6(td6, rideItem, `Neuro ${td6.name}`);
       if (res.ok) {
         coasterOutcome = res;
         break;
@@ -165,42 +150,20 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     assert.equal(coasterOutcome.queueTiles > 0, true);
     assert.equal(coasterOutcome.exitTiles > 0, true);
 
-    // 3b. Refresh grid/rides and place Monorail Cycles ("Aerial Cycles", rideType 72) which exercises multi-tile curves in different directions.
-    grid = TileGrid.fromMapResult(await client.getMapTiles());
-    rides = await client.getRides();
+    // 3b. Place Monorail Cycles ("Aerial Cycles", rideType 72) which exercises multi-tile curves in different directions.
     const monorailEntry =
       candidateTd6.find((x) => /aerial cycles/i.test(x.td6.name)) ??
       candidateTd6.find((x) => x.rideItem.rideType === 72);
     assert.ok(monorailEntry, "Expected Aerial Cycles / Monorail Cycles TD6 candidate in Crazy Castle");
-    const monorailOutcome = await placeTd6Design({
-      client,
-      grid,
-      td6: monorailEntry.td6,
-      rideItem: monorailEntry.rideItem,
-      segmentsByType,
-      existingRides: rides,
-      pathStyle,
-      customName: `Neuro ${monorailEntry.td6.name}`,
-    });
+    const monorailOutcome = await placeTd6(monorailEntry.td6, monorailEntry.rideItem, `Neuro ${monorailEntry.td6.name}`);
     assert.equal(monorailOutcome.ok, true, `Monorail Cycles failed: ${monorailOutcome.error}`);
     assert.equal(monorailOutcome.queueTiles > 0, true);
     assert.equal(monorailOutcome.exitTiles > 0, true);
 
-    // 3c. Refresh grid/rides and place Mine Mania + Ghost Train (regressions from live playtest).
-    grid = TileGrid.fromMapResult(await client.getMapTiles());
-    rides = await client.getRides();
+    // 3c. Place Mine Mania + Ghost Train (regressions from live playtest).
     const mineManiaEntry = candidateTd6.find((x) => /^mine mania$/i.test(x.td6.name));
     assert.ok(mineManiaEntry, "Expected Mine Mania TD6 candidate in Crazy Castle");
-    const mineManiaOutcome = await placeTd6Design({
-      client,
-      grid,
-      td6: mineManiaEntry.td6,
-      rideItem: mineManiaEntry.rideItem,
-      segmentsByType,
-      existingRides: rides,
-      pathStyle,
-      customName: "Neuro Mine Mania",
-    });
+    const mineManiaOutcome = await placeTd6(mineManiaEntry.td6, mineManiaEntry.rideItem, "Neuro Mine Mania");
     assert.equal(mineManiaOutcome.ok, true, `Mine Mania failed: ${mineManiaOutcome.error}`);
     assert.equal(mineManiaOutcome.queueTiles > 0, true);
     assert.equal(mineManiaOutcome.exitTiles > 0, true);
@@ -235,6 +198,23 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
 
     // 4. Ground-truth OpenRCT2 pathEdges BFS connectivity verification (no walls blocking, must reach park entrance).
     const postGrid = TileGrid.fromMapResult(await client.getMapTiles());
+
+    // The incrementally maintained cache must equal a from-scratch read of the whole map,
+    // i.e. every tile our builds (and their rollbacks) touched was reported dirty.
+    const cachedGrid = await world.getGrid();
+    let staleTiles = 0;
+    for (let y = 0; y < postGrid.height; y++) {
+      for (let x = 0; x < postGrid.width; x++) {
+        try {
+          assert.deepEqual(cachedGrid.get(x, y), postGrid.get(x, y));
+        } catch {
+          if (staleTiles++ === 0) {
+            console.error("first stale tile", JSON.stringify(cachedGrid.get(x, y)), JSON.stringify(postGrid.get(x, y)));
+          }
+        }
+      }
+    }
+    assert.equal(staleTiles, 0, `${staleTiles} tiles in the WorldModel cache differ from the live map`);
     const popcount4 = (mask: number): number => {
       let c = 0;
       for (let d = 0; d < 4; d++) if (mask & (1 << d)) c++;
@@ -401,6 +381,7 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     await new Promise((r) => setTimeout(r, 1500));
     const afterSnap = await client.getSnapshot();
     assert.equal(afterSnap.pluginTicks > snap.pluginTicks, true);
+    world.dispose();
   } finally {
     client.close();
     await launcher.stop();

@@ -21,36 +21,59 @@ neuro-coaster/
 ├── packages/
 │   ├── protocol/                    # Shared IPC envelopes & domain types (single source of truth)
 │   │   └── src/
-│   │       ├── ipc.ts               # Versioned NDJSON request/response/event framing
-│   │       ├── state.ts             # ParkSnapshot, RideInfo, GuestSummary, TilePatch, ZoneSummary
-│   │       ├── actions.ts           # Batched queryAction/executeAction, camera, HUD payloads
+│   │       ├── ipc.ts               # Versioned NDJSON framing; IpcMethodMap / IpcEventMap type both ends
+│   │       ├── state.ts             # ParkSnapshot, RideSummary, GuestsSummary, TileSummary (+ Z spans), ZoneSummary
+│   │       ├── actions.ts           # Batched queryAction/executeAction, camera, highlight, HUD payloads
+│   │       ├── coords.ts            # Tile/world coordinate types, direction deltas, tile rectangles
+│   │       ├── openrct2.ts          # Named v0.5.7 engine constants (ride types, flags, enums)
+│   │       ├── map-codec.ts         # Columnar get_map_tiles wire format (encode/decode)
 │   │       └── coaster.ts           # Reserved forward-compatible types for Phase 2 (TrackHead, SimResult)
 │   ├── plugin/                      # OpenRCT2 in-game plugin (bundled to QuickJS ES2020 JS)
 │   │   └── src/
-│   │       ├── main.ts              # Plugin lifecycle, headless guard (typeof ui !== "undefined")
-│   │       ├── transport.ts         # Localhost TCP server/client (NDJSON framing, reconnect)
+│   │       ├── main.ts              # Plugin lifecycle, typed IPC handler table, hook subscriptions
+│   │       ├── transport.ts         # Localhost TCP server (NDJSON framing, event broadcast)
 │   │       ├── reader.ts            # Reads park, rides, guests, staff, tiles, unlocked objects
 │   │       ├── executor.ts          # Batched queryAction / executeAction runner (strictly GameAction-only)
-│   │       ├── camera.ts            # ui.mainViewport auto-director & focus_camera
+│   │       ├── dirty.ts             # Turns executed GameActions (anyone's) into map_dirty rectangles
+│   │       ├── camera.ts            # ui.mainViewport focus + tile highlight (no-op in headless)
 │   │       └── hud.ts               # In-window retro ui.openWindow viewer panel (no-op in headless)
 │   └── orchestrator/                # External brain, solvers, Neuro SDK, console, test bench
 │       └── src/
-│           ├── cli.ts               # Subcommands: watch, headless, bench, console, doctor
-│           ├── config.ts            # .env + CLI flags (RCT2 path, SDK WS URL, ports, chaos toggles)
-│           ├── bridge/              # TCP IPC client + OpenRCT2 process launcher (GUI & headless)
-│           ├── world/               # Cached TileGrid, semantic zone clustering, guest-thought & event detector
-│           ├── solver/              # Pure offline-testable spatial algorithms (no OpenRCT2 runtime required)
-│           │   ├── footprints.ts    # Candidate site scoring + batched queryAction verification
+│           ├── cli.ts               # Subcommands: watch, headless, bench (flag parsing only)
+│           ├── config.ts            # .env + overrides (RCT2 path, SDK WS URL, ports)
+│           ├── session/             # Composition root
+│           │   ├── session.ts       # createSession(): constructs and wires every component below
+│           │   └── settings.ts      # SettingsStore: operator settings, subscribe/update
+│           ├── bridge/              # Typed IPC client, OpenRCT2 process launcher, footpath object lookup
+│           ├── world/               # Map cache and analysis
+│           │   ├── world-model.ts   # Incremental cache driven by map_dirty; changedSince(revision, rect)
+│           │   ├── tile-grid.ts     # TileGrid: clearance, walls, reachability, Z spans
+│           │   ├── zones.ts         # Named park zones & staff patrol-zone generation
+│           │   └── analyzer.ts      # Bottleneck / guest-need summaries
+│           ├── solver/              # Pure offline-testable planners (no OpenRCT2 runtime required)
+│           │   ├── build-plan.ts    # BuildPlan / BuildStep: a build as ordered, tagged GameActions
+│           │   ├── footprints.ts    # Candidate site search and scoring
 │           │   ├── pathfinder.ts    # Terrain-aware 3D A* path/queue/exit router + RCT2 path hygiene
-│           │   ├── prebuilts.ts     # Flat rides, shops/stalls, and .td6 prebuilt coaster placement
-│           │   └── zones.ts         # Named park zones & staff patrol-zone generation
-│           ├── director/            # Mode machine & decision pipeline
-│           │   ├── state-machine.ts # PARK_DIRECTOR <-> PLACEMENT_MODE (+ Phase 2 COASTER_BUILDER slot)
-│           │   ├── schemas.ts       # Flat Neuro SDK action schemas & validation
+│           │   ├── track-walker.ts  # Walks track pieces from segment geometry (shared with Phase 2)
+│           │   ├── flat-rides.ts    # Flat ride & stall site planning -> BuildPlan
+│           │   ├── td6.ts           # .td6 parser
+│           │   ├── td6-placement.ts # .td6 coaster layout & site planning -> BuildPlan
+│           │   └── path-expansion.ts# Footpath network extensions -> BuildPlan
+│           ├── stage/               # What the viewer sees that is not game state
+│           │   ├── stage.ts         # Stage interface (camera, highlight, step pacing, holds) + HeadlessStage
+│           │   └── viewport-stage.ts# Phase 1 GUI stage; Phase 1.5's motor is another implementation
+│           ├── director/            # Decision pipeline
+│           │   ├── engine.ts        # DirectorEngine: everything the director can ask of the game
+│           │   ├── live-engine.ts   # DirectorEngine on a running OpenRCT2 (world + planners + executor + stage)
+│           │   ├── build-executor.ts# Runs a BuildPlan: create, dry-run, execute, roll back
+│           │   ├── park-director.ts # Mode state, action queue, park events, reporting
+│           │   ├── action-handlers.ts # One table entry per Neuro action (schema, modes, prepare)
+│           │   ├── schemas.ts       # Flat Neuro SDK action schemas
+│           │   ├── validate.ts      # Validates arguments against the registered schema
 │           │   ├── presenter.ts     # Compresses world state + numbered menus into concise Neuro context
-│           │   ├── actions.ts       # Dispatches validated Neuro calls -> solver + executor
-│           │   └── mock.ts          # Deterministic mock director using the exact same menus as Neuro
-│           ├── neuro/               # Neuro SDK WebSocket client (reconnect, stale menu_id guard, forces)
+│           │   ├── camera-director.ts # Auto-pans between points of interest when the stage allows
+│           │   └── mock.ts          # Deterministic mock player speaking the real Neuro SDK protocol
+│           ├── neuro/               # Neuro SDK WebSocket client (reconnect, forces, deferred force after result)
 │           ├── console/             # Streamer web console HTTP/WS server + UI (evil-boom console style)
 │           └── bench/               # Headless scenario runner & scorecard
 ├── scripts/
@@ -60,9 +83,11 @@ neuro-coaster/
 ```
 
 ### Architectural Invariants
-- **Offline-testable `solver/`:** Footprint scoring, A\* pathing, and RCT2 path-hygiene rules operate on a plain `TileGrid` struct (live snapshots or synthetic test fixtures).
-- **Batched `queryAction` (`queryBatch`):** Evaluates all candidate footprints synchronously in one tick over a single IPC round-trip.
-- **Mode machine built for all 3 modes:** `state-machine.ts` owns atomic `unregister`/`register` transitions, `menu_id` stale-reply guards, and `actions/force` timeouts so Phase 2's `COASTER_BUILDER` plugs in cleanly.
+- **Offline-testable `solver/`:** Footprint scoring, A\* pathing, and RCT2 path-hygiene rules operate on a plain `TileGrid` (live snapshots or synthetic test fixtures) and return `BuildPlan`s; they never talk to the game.
+- **Plan, then execute, then present:** planners produce steps, `build-executor.ts` runs them (dry-run via batched `queryAction` first, rollback on failure), and the `Stage` decides how each step looks and how long it takes. A chosen site is built or reported as failed, never relocated.
+- **One map cache, invalidated by events:** `WorldModel` is refreshed from the plugin's `map_dirty` events, which cover every player's actions, not by timers or "we just built something" flags.
+- **Stable actions, director-enforced modes:** all actions are registered once; `park-director.ts` owns the mode, `menu_id` stale-reply guards, and `actions/force` timeouts, and `action-handlers.ts` declares which modes accept each action, so Phase 2's `COASTER_BUILDER` is a new mode plus new table entries.
+- **One composition root:** only `session/session.ts` constructs components; the CLI, benchmark, and live tests share it.
 - **Headless parity:** Every `ui.*` call in `plugin/` is isolated inside `camera.ts` and `hud.ts` behind `typeof ui !== "undefined"`, so GUI (native SDL2 window) and headless CLI runs share the exact same logic.
 
 ---
@@ -83,7 +108,7 @@ Document findings in [investigations.md](investigations.md):
 
 ### Milestone 2 — World Model, Site Scanner & Terrain-Aware A\* Pathfinder
 - Incremental `TileGrid` sync, semantic zones, guest-thought & financial/ride bottleneck summaries.
-- `solver/footprints.ts`, `solver/pathfinder.ts` (slopes, stairs, bridges, single-wide path hygiene, queue/exit routing), and `solver/prebuilts.ts` (flat rides, stalls, `.td6` coasters).
+- `solver/footprints.ts`, `solver/pathfinder.ts` (slopes, stairs, bridges, single-wide path hygiene, queue/exit routing), and the planners `solver/flat-rides.ts`, `solver/td6-placement.ts`, `solver/path-expansion.ts` (flat rides, stalls, `.td6` coasters, path extensions).
 
 ### Milestone 3 — Neuro SDK Client & Mode State Machine
 - Persistent WebSocket client, answer-before-execute discipline, reconnect recovery, stale `menu_id` rejection, and timed `actions/force`.

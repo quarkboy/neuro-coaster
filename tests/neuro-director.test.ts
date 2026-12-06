@@ -1,279 +1,31 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import type net from "node:net";
 import path from "node:path";
 import test from "node:test";
-import { WebSocketServer, type WebSocket } from "ws";
-import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
+import { describeEngineError } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
-import { LiveDirectorEngine } from "../packages/orchestrator/src/director/live-engine.ts";
-import {
-  formatInspectReport,
-  type BuildMenuOption,
-  type DirectorWorldView,
-} from "../packages/orchestrator/src/director/presenter.ts";
-import {
-  ParkDirector,
-  summarizeEngineErrors,
-  type ActionExecutionFeedback,
-  type CrisisEvent,
-  type DirectorEngine,
-  type PlacementMenu,
-  type SiteProposal,
-} from "../packages/orchestrator/src/director/state-machine.ts";
+import { ACTION_HANDLERS } from "../packages/orchestrator/src/director/action-handlers.ts";
+import type {
+  ActionExecutionFeedback,
+  CommitSiteOptions,
+  PlacementMenu,
+  SiteProposal,
+} from "../packages/orchestrator/src/director/engine.ts";
+import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
+import { formatInspectReport } from "../packages/orchestrator/src/director/presenter.ts";
 import { ACTION_CANCEL_BUILD, getStableActions } from "../packages/orchestrator/src/director/schemas.ts";
+import { validateArgs } from "../packages/orchestrator/src/director/validate.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
-
-interface RecordedNeuroFrame {
-  game: string;
-  command: string;
-  data?: Record<string, unknown>;
-}
-
-class MockNeuroServer {
-  readonly wss: WebSocketServer;
-  readonly port: number;
-  readonly frames: RecordedNeuroFrame[] = [];
-  private sockets = new Set<WebSocket>();
-  private waiters: Array<{
-    pred: (f: RecordedNeuroFrame) => boolean;
-    resolve: (f: RecordedNeuroFrame) => void;
-  }> = [];
-
-  private constructor(wss: WebSocketServer, port: number) {
-    this.wss = wss;
-    this.port = port;
-    wss.on("connection", (ws) => {
-      this.sockets.add(ws);
-      ws.on("close", () => this.sockets.delete(ws));
-      ws.on("message", (raw) => {
-        const parsed = JSON.parse(raw.toString("utf8")) as RecordedNeuroFrame;
-        this.frames.push(parsed);
-        for (let i = this.waiters.length - 1; i >= 0; i--) {
-          if (this.waiters[i].pred(parsed)) {
-            const w = this.waiters.splice(i, 1)[0];
-            w.resolve(parsed);
-          }
-        }
-      });
-    });
-  }
-
-  static async start(): Promise<MockNeuroServer> {
-    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-    await new Promise<void>((resolve) => wss.once("listening", resolve));
-    const addr = wss.address() as net.AddressInfo;
-    return new MockNeuroServer(wss, addr.port);
-  }
-
-  waitForFrame(
-    pred: (f: RecordedNeuroFrame) => boolean,
-    fromIndex = 0,
-    timeoutMs = 5000,
-  ): Promise<RecordedNeuroFrame> {
-    const hit = this.frames.slice(fromIndex).find(pred);
-    if (hit) return Promise.resolve(hit);
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error("Timed out waiting for Neuro frame"));
-      }, timeoutMs);
-      this.waiters.push({
-        pred,
-        resolve: (f) => {
-          clearTimeout(timer);
-          resolve(f);
-        },
-      });
-    });
-  }
-
-  sendAction(id: string, name: string, args: Record<string, unknown> = {}): void {
-    const sock = [...this.sockets][this.sockets.size - 1];
-    if (!sock) throw new Error("No connected NeuroClient socket");
-    sock.send(
-      JSON.stringify({
-        command: "action",
-        data: { id, name, data: JSON.stringify(args) },
-      }),
-    );
-  }
-
-  sendRaw(frame: Record<string, unknown>): void {
-    const sock = [...this.sockets][this.sockets.size - 1];
-    if (!sock) throw new Error("No connected NeuroClient socket");
-    sock.send(JSON.stringify(frame));
-  }
-
-  dropAllClients(): void {
-    for (const s of this.sockets) {
-      s.terminate();
-    }
-  }
-
-  async close(): Promise<void> {
-    for (const s of this.sockets) {
-      s.terminate();
-    }
-    await new Promise<void>((resolve) => this.wss.close(() => resolve()));
-  }
-}
-
-function makeMockWorld(weather = "sunny"): DirectorWorldView {
-  return {
-    snapshot: {
-      hasUi: false,
-      gameMode: "normal",
-      gameSpeed: 1,
-      paused: false,
-      date: { year: 1, month: 0, day: 1, ticksElapsed: 100, monthTicks: 400 },
-      parkName: "Mock Park",
-      parkOpen: true,
-      cash: 100000,
-      bankLoan: 100000,
-      maxBankLoan: 200000,
-      parkValue: 50000,
-      companyValue: 50000,
-      rating: 700,
-      guests: 25,
-      entranceFee: 100,
-      mapSize: { x: 64, y: 64 },
-      scenario: {
-        name: "Mock Scenario",
-        filename: "Mock.SC6",
-        status: "inProgress",
-        objectiveType: "guestsBy",
-        objectiveGuests: 400,
-        objectiveParkValue: 0,
-        objectiveYear: 3,
-      },
-      weather: { climate: "warm", current: weather, temperature: 21, future: "sunny" },
-      rideCount: 1,
-      pluginTicks: 100,
-    },
-    rides: [
-      {
-        id: 1,
-        name: "Merry-Go-Round 1",
-        type: 33,
-        classification: "ride",
-        status: "open",
-        price: [15],
-        excitement: 150,
-        intensity: 80,
-        nausea: 50,
-        runningCost: 20,
-        totalProfit: 100,
-        totalCustomers: 30,
-        downtime: 0,
-        stations: [{ x: 320, y: 320, z: 112, hasEntrance: true, hasExit: true }],
-      },
-    ],
-    guests: {
-      totalInPark: 25,
-      lostCount: 0,
-      hungryCount: 1,
-      thirstyCount: 1,
-      toiletCount: 0,
-      tiredCount: 0,
-      nauseousCount: 0,
-      topThoughts: [],
-      heatCells: [{ cellX: 1, cellY: 1, count: 25 }],
-      sampleGuests: [{ id: 10, name: "Guest 10", x: 320, y: 320, z: 112, isLost: false }],
-    },
-    staff: [],
-    research: {
-      funding: 2,
-      priorities: ["rollercoaster"],
-      inventedRides: [
-        {
-          category: "gentle",
-          rideType: 33,
-          objectIndex: 0,
-          identifier: "rct2.ride.mgr1",
-          legacyIdentifier: "MGR1",
-          name: "Merry-Go-Round",
-        },
-      ],
-    },
-    analysis: {
-      cashHeadroom: 200000,
-      zones: [{ id: 1, name: "Central Park", centerX: 32, centerY: 32, rideIds: [1], buildableTiles: 50, trafficScore: 10 }],
-      bottlenecks: [],
-    },
-  };
-}
-
-class MockDirectorEngine implements DirectorEngine {
-  world = makeMockWorld();
-  commits: Array<{ choice: number; name?: string; priceTenths?: number }> = [];
-  previews: number[] = [];
-  crisisResolutions: Array<{ kind: string; choice: number }> = [];
-
-  async refreshWorld(): Promise<DirectorWorldView> {
-    return this.world;
-  }
-  async listBuildCatalog(): Promise<BuildMenuOption[]> {
-    return [{ number: 1, label: "Merry-Go-Round", rideItem: this.world.research.inventedRides[0] }];
-  }
-  async proposeSites(): Promise<{ itemName: string; proposals: SiteProposal[] }> {
-    return {
-      itemName: "Merry-Go-Round",
-      proposals: [
-        { choice: 1, summary: "Near entrance ($500)", cost: 5000, cameraTarget: { x: 320, y: 320 }, payload: {} },
-        { choice: 2, summary: "East lake ($600)", cost: 6000, cameraTarget: { x: 640, y: 640 }, payload: {} },
-      ],
-    };
-  }
-  async commitSite(
-    _menu: PlacementMenu,
-    proposal: SiteProposal,
-    opts: { name?: string; priceTenths?: number },
-  ): Promise<ActionExecutionFeedback> {
-    this.commits.push({ choice: proposal.choice, name: opts.name, priceTenths: opts.priceTenths });
-    return { ok: true, message: `Built "${opts.name ?? "Merry-Go-Round"}" at site #${proposal.choice}.` };
-  }
-  async updateRide(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Updated ride." };
-  }
-  async demolishRide(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Demolished ride." };
-  }
-  async manageStaff(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Staff updated." };
-  }
-  async manageFinances(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Finances updated." };
-  }
-  async focusCamera(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Camera focused." };
-  }
-  async previewCoordinates(target: { x: number }): Promise<void> {
-    this.previews.push(target.x);
-  }
-  async guestAction(): Promise<ActionExecutionFeedback> {
-    return { ok: true, message: "Guest action applied." };
-  }
-  async resolveCrisis(crisis: CrisisEvent, choice: number): Promise<ActionExecutionFeedback> {
-    this.crisisResolutions.push({ kind: crisis.kind, choice });
-    return { ok: true, message: `Resolved ${crisis.kind} with option ${choice}.` };
-  }
-  async setGameSpeed(speed: 1 | 2 | 3 | 4): Promise<ActionExecutionFeedback> {
-    this.world.snapshot.gameSpeed = speed;
-    return { ok: true, message: `Speed ${speed}` };
-  }
-  async setPaused(paused: boolean): Promise<ActionExecutionFeedback> {
-    this.world.snapshot.paused = paused;
-    return { ok: true, message: paused ? "Paused" : "Unpaused" };
-  }
-  async updateHud(): Promise<void> {}
-}
+import { createSession } from "../packages/orchestrator/src/session/session.ts";
+import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
+import { StubDirectorEngine, makeStubWorld } from "./helpers/stub-engine.ts";
 
 test("ParkDirector registers PARK_DIRECTOR, enforces chaos toggle, and executes inspect_park", async () => {
   const srv = await MockNeuroServer.start();
   const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
-  const engine = new MockDirectorEngine();
-  const director = new ParkDirector(neuro, engine, { chaosEnabled: false });
+  const engine = new StubDirectorEngine();
+  const director = new ParkDirector(neuro, engine, { settings: new SettingsStore({ chaosEnabled: false }) });
 
   try {
     await director.start();
@@ -302,7 +54,7 @@ test("ParkDirector registers PARK_DIRECTOR, enforces chaos toggle, and executes 
 test("ParkDirector transitions PARK_DIRECTOR <-> PLACEMENT_MODE, rejects stale menu_id, and commits site", async () => {
   const srv = await MockNeuroServer.start();
   const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
-  const engine = new MockDirectorEngine();
+  const engine = new StubDirectorEngine();
   const director = new ParkDirector(neuro, engine);
 
   try {
@@ -323,7 +75,8 @@ test("ParkDirector transitions PARK_DIRECTOR <-> PLACEMENT_MODE, rejects stale m
     srv.sendAction("act-prev", "preview_site", { menu_id: menuId, choice: 2 });
     const prevRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "act-prev", idx);
     assert.equal(prevRes.data?.success, true);
-    assert.deepEqual(engine.previews, [640]);
+    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Camera moved"), idx);
+    assert.deepEqual(engine.previews, [2]);
     assert.equal(director.getMode(), "PLACEMENT_MODE");
 
     // Stale menu_id rejected
@@ -348,7 +101,10 @@ test("ParkDirector transitions PARK_DIRECTOR <-> PLACEMENT_MODE, rejects stale m
       idx,
     );
     assert.equal(director.getMode(), "PARK_DIRECTOR");
-    assert.deepEqual(engine.commits, [{ choice: 1, name: "Neuro Go Round", priceTenths: 25 }]);
+    assert.deepEqual(engine.commits, [
+      { item: "Merry-Go-Round", choice: 1, name: "Neuro Go Round", priceTenths: 25 },
+    ]);
+    assert.equal(engine.placementsEnded, 1, "closing the menu must clear its stage state");
 
     // Out-of-state choose_site back in PARK_DIRECTOR returns a clear rejection.
     idx = srv.frames.length;
@@ -372,7 +128,7 @@ test("ParkDirector transitions PARK_DIRECTOR <-> PLACEMENT_MODE, rejects stale m
 test("NeuroClient reconnects mid-PLACEMENT_MODE and restores actions and active force", async () => {
   const srv = await MockNeuroServer.start();
   const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
-  const engine = new MockDirectorEngine();
+  const engine = new StubDirectorEngine();
   const director = new ParkDirector(neuro, engine);
 
   try {
@@ -402,13 +158,13 @@ test("NeuroClient reconnects mid-PLACEMENT_MODE and restores actions and active 
 test("ParkDirector triggers crisis actions/force on rain and falls back cleanly on timeout", async () => {
   const srv = await MockNeuroServer.start();
   const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
-  const engine = new MockDirectorEngine();
+  const engine = new StubDirectorEngine();
   const director = new ParkDirector(neuro, engine, { crisisTimeoutMs: 120, crisisCooldownMs: 5000 });
 
   try {
     await director.start();
     const idx = srv.frames.length;
-    engine.world = makeMockWorld("rain");
+    engine.world = makeStubWorld("rain");
     await director.checkWorldTriggers();
 
     const force = await srv.waitForFrame(
@@ -437,16 +193,18 @@ test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a
   const hostPort = 11901;
 
   const srv = await MockNeuroServer.start();
-  const launcher = new OpenRct2Launcher(config);
-  const ipc = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
-  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
-  const engine = new LiveDirectorEngine(ipc, config.rct2DataPath);
-  const director = new ParkDirector(neuro, engine);
+  const session = createSession({
+    config,
+    headless: true,
+    neuroWsUrl: `ws://127.0.0.1:${srv.port}`,
+    launch: { userDataPath: testUserDir, ipcPort, hostPort },
+    ipcRequestTimeoutMs: 15_000,
+  });
+  const { ipc, director } = session;
 
   try {
-    launcher.start({ headless: true, userDataPath: testUserDir, ipcPort, hostPort });
-    await ipc.connect();
-    await director.start();
+    await session.connect();
+    await session.startDirector();
 
     await srv.waitForFrame((f) => f.command === "actions/register");
 
@@ -491,10 +249,7 @@ test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a
     assert.equal(builtRide.stations[0]?.hasExit, true);
     assert.equal(staff.some((s) => s.staffType === "handyman"), true);
   } finally {
-    director.stop();
-    neuro.close();
-    ipc.close();
-    await launcher.stop();
+    await session.close();
     await srv.close();
     fs.rmSync(testUserDir, { recursive: true, force: true });
   }
@@ -511,13 +266,12 @@ test("ParkDirector locks actions and camera focus until commitSite finishes buil
   });
   let commitDone = false;
   const events: string[] = [];
-  let manualCameraCalls = 0;
 
-  class DelayedBuildEngine extends MockDirectorEngine {
+  class DelayedBuildEngine extends StubDirectorEngine {
     override async commitSite(
       menu: PlacementMenu,
       proposal: SiteProposal,
-      opts: { name?: string; priceTenths?: number },
+      opts: CommitSiteOptions,
     ): Promise<ActionExecutionFeedback> {
       events.push("commit_start");
       resolveCommitStart();
@@ -529,18 +283,14 @@ test("ParkDirector locks actions and camera focus until commitSite finishes buil
       return super.commitSite(menu, proposal, opts);
     }
 
-    override async focusCamera(): Promise<ActionExecutionFeedback> {
+    override async focusCamera(opts: { targetType: string; targetId?: number }): Promise<ActionExecutionFeedback> {
       events.push(commitDone ? "focus_after_commit" : "focus_mid_commit");
-      return super.focusCamera();
+      return super.focusCamera(opts);
     }
   }
 
   const engine = new DelayedBuildEngine();
-  const director = new ParkDirector(neuro, engine, {
-    onManualCamera: () => {
-      manualCameraCalls++;
-    },
-  });
+  const director = new ParkDirector(neuro, engine);
 
   try {
     await director.start();
@@ -552,12 +302,10 @@ test("ParkDirector locks actions and camera focus until commitSite finishes buil
     const menuId = director.getActiveMenu()!.menuId;
 
     idx = srv.frames.length;
-    const beforeManualCalls = manualCameraCalls;
     srv.sendAction("b2", "choose_site", { menu_id: menuId, choice: 1, name: "Slow Coaster" });
     await commitStarted;
 
     assert.equal(director.isBuildingRide(), true);
-    assert.equal(director.isCameraBusy(), true);
 
     // Send a concurrent focus_camera mid-build; it must fail immediately (<500ms) without touching camera.
     srv.sendAction("f1", "focus_camera", { target_type: "guest" });
@@ -572,8 +320,6 @@ test("ParkDirector locks actions and camera focus until commitSite finishes buil
     );
 
     assert.equal(director.isBuildingRide(), false);
-    assert.equal(director.isCameraBusy(), false);
-    assert.equal(manualCameraCalls >= beforeManualCalls + 2, true);
     // Stable action set: zero register/unregister churn during build transitions.
     const churnFrames = srv.frames
       .slice(idx)
@@ -681,8 +427,8 @@ test("NeuroClient & schemas follow Neuro SDK v1 best practices", async () => {
   }
 });
 
-test("formatInspectReport uses sales/visitors labels for stalls/facilities and summarizeEngineErrors skips blanks", () => {
-  const world = makeMockWorld();
+test("formatInspectReport uses sales/visitors labels for stalls/facilities and describeEngineError skips blanks", () => {
+  const world = makeStubWorld();
   world.rides = [
     ...world.rides,
     {
@@ -733,10 +479,91 @@ test("formatInspectReport uses sales/visitors labels for stalls/facilities and s
   assert.equal(guestsReport.includes("very_clean (9)"), true);
 
   assert.equal(
-    summarizeEngineErrors([
+    describeEngineError([
       { ok: false, error: 2, errorTitle: "Can't change park entry fee", errorMessage: "", cost: 0 },
     ]),
     "Can't change park entry fee",
   );
-  assert.equal(summarizeEngineErrors([{ ok: false, error: 7, cost: 0 }]), "error 7");
+  assert.equal(describeEngineError([{ ok: false, error: 7, cost: 0 }]), "error 7");
+});
+
+test("every registered action has a handler, and arguments are validated against its schema", () => {
+  const handled = new Set(ACTION_HANDLERS.map((h) => h.def.name));
+  for (const def of getStableActions({ chaosEnabled: true })) {
+    assert.equal(handled.has(def.name), true, `no handler for ${def.name}`);
+  }
+
+  const schema = (name: string) => ACTION_HANDLERS.find((h) => h.def.name === name)!.def.schema;
+  const check = (name: string, args: unknown) => validateArgs(schema(name), args);
+
+  assert.deepEqual(check("choose_site", { menu_id: 3, choice: 1, name: "  Loopy  ", price_dollars: 2.5 }), {
+    ok: true,
+    args: { menu_id: 3, choice: 1, name: "Loopy", price_dollars: 2.5 },
+  });
+  assert.equal(check("choose_site", { menu_id: 3 }).ok, false, "missing required choice");
+  assert.equal(check("choose_site", { menu_id: 3, choice: 1.5 }).ok, false, "non-integer choice");
+  assert.equal(check("choose_site", { menu_id: 3, choice: 1, price_dollars: 500 }).ok, false, "price over maximum");
+  assert.equal(check("choose_site", { menu_id: 3, choice: 1, name: "   " }).ok, false, "blank name");
+  assert.equal(check("manage_staff", { action: "promote" }).ok, false, "value outside enum");
+  assert.equal(check("update_ride", { ride_id: 1, colour: "red" }).ok, false, "unknown argument");
+  assert.equal(check("inspect_park", "rides").ok, false, "non-object arguments");
+  assert.deepEqual(check("cancel_build", {}), { ok: true, args: {} });
+});
+
+test("ParkDirector answers at once, runs accepted actions in order, and refuses a second menu", async () => {
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+
+  let releaseScan!: () => void;
+  const scanGate = new Promise<void>((res) => {
+    releaseScan = res;
+  });
+  class SlowScanEngine extends StubDirectorEngine {
+    override async proposeSites(
+      ...args: Parameters<StubDirectorEngine["proposeSites"]>
+    ): Promise<{ itemName: string; proposals: SiteProposal[] }> {
+      await scanGate;
+      return super.proposeSites(...args);
+    }
+  }
+  const engine = new SlowScanEngine();
+  const director = new ParkDirector(neuro, engine, { maxPendingActions: 3 });
+
+  try {
+    await director.start();
+    await srv.waitForFrame((f) => f.command === "actions/register");
+    const idx = srv.frames.length;
+    const result = (id: string) =>
+      srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === id, idx);
+
+    // The site scan is slow; everything sent meanwhile must still be answered immediately.
+    srv.sendAction("q1", "start_build", { category: "gentle_ride", item_number: 1 });
+    srv.sendAction("q2", "manage_staff", { action: "hire_mechanic" });
+    srv.sendAction("q3", "start_build", { category: "gentle_ride", item_number: 1 });
+    srv.sendAction("q4", "inspect_park", { topic: "rides" });
+    srv.sendAction("q5", "update_ride", { ride_id: 1 });
+
+    assert.equal((await result("q1")).data?.success, true);
+    assert.equal((await result("q2")).data?.success, true);
+    assert.equal((await result("q3")).data?.success, true);
+    const overflow = await result("q4");
+    assert.equal(overflow.data?.success, false, "fourth pending action is refused");
+    assert.equal(String(overflow.data?.message).includes("still in progress"), true);
+    assert.equal((await result("q5")).data?.success, false, "update_ride with nothing to change");
+    assert.deepEqual(engine.staffActions, [], "nothing runs ahead of the action before it");
+
+    releaseScan();
+    await srv.waitForFrame((f) => f.command === "actions/force", idx);
+    await director.idle();
+    assert.deepEqual(engine.staffActions, ["hire_mechanic"]);
+    assert.equal(director.getActiveMenu()?.menuId, 1, "the queued second start_build did not open another menu");
+    const skipped = srv.frames
+      .slice(idx)
+      .find((f) => f.command === "context" && String(f.data?.message).includes("Skipped start_build"));
+    assert.ok(skipped, "Neuro is told the second start_build was skipped");
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
 });
