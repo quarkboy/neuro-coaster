@@ -1,10 +1,56 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { PROTOCOL_VERSION } from "../packages/protocol/src/index.ts";
-import { loadConfig } from "../packages/orchestrator/src/config.ts";
+import { loadConfig, type AppConfig } from "../packages/orchestrator/src/config.ts";
+
+/**
+ * The patched build is optional (without it `watch` runs the stock game and applies actions
+ * directly), so nothing here fails the doctor: it says what `watch` will run and what to do
+ * if that is not the current patched build.
+ */
+function reportPatchedBuild(config: AppConfig): void {
+  const rel = (p: string): string => path.relative(config.rootDir, p) || ".";
+  const built = fs.existsSync(config.openrct2PatchedGuiBin);
+  const using = { configured: "OPENRCT2_BIN", patched: "the patched build", stock: "the stock build" }[config.openrct2GuiBinSource];
+  console.log(`[doctor] watch will run ${rel(config.openrct2GuiBin)} (${using}); cursor speed ${config.motorSpeed === 0 ? "0 (instant)" : `${config.motorSpeed}x`}`);
+
+  if (!built) {
+    console.log("[doctor] NOTE no patched build: no on-screen cursor, actions are applied directly. Build it with scripts/build-openrct2.sh");
+    return;
+  }
+  if (config.openrct2GuiBinSource === "configured" && config.openrct2GuiBin !== config.openrct2PatchedGuiBin) {
+    console.log(`[doctor] NOTE a patched build exists at ${rel(config.openrct2PatchedGuiBin)} but OPENRCT2_BIN points elsewhere; unset it to use the patched build`);
+  }
+
+  const srcDir = path.join(config.rootDir, "vendor/openrct2-src");
+  const patchDir = path.join(config.rootDir, "openrct2/patches");
+  const patches = fs.readdirSync(patchDir).filter((f) => f.endsWith(".patch")).sort();
+  const binTime = fs.statSync(config.openrct2PatchedGuiBin).mtimeMs;
+  let current = true;
+  for (const name of patches) {
+    const patch = path.join(patchDir, name);
+    const applied = spawnSync("git", ["-C", srcDir, "apply", "--reverse", "--check", patch], { stdio: "ignore" }).status === 0;
+    if (!applied) {
+      console.log(`[doctor] NOTE ${name} is not what vendor/openrct2-src contains (patch updated, or local edits not exported). Run scripts/build-openrct2.sh`);
+      current = false;
+      continue;
+    }
+    // The binary must be newer than every source file the patch touches.
+    const touched = [...fs.readFileSync(patch, "utf8").matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => path.join(srcDir, m[1]!));
+    const stale = touched.filter((file) => fs.existsSync(file) && fs.statSync(file).mtimeMs > binTime);
+    if (stale.length > 0) {
+      console.log(`[doctor] NOTE the patched build is older than ${stale.length} patched source file(s), e.g. ${rel(stale[0]!)}. Run scripts/build-openrct2.sh`);
+      current = false;
+    }
+  }
+  if (current) {
+    console.log(`[doctor] OK patched build: ${rel(config.openrct2PatchedGuiBin)} matches ${patches.join(", ")} (scripts/motor-selftest.sh exercises it on screen)`);
+  }
+}
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -26,6 +72,8 @@ async function main(): Promise<void> {
     }
     console.log(`[doctor] OK ${label}: ${target}`);
   }
+
+  reportPatchedBuild(config);
 
   const doctorUserDir = path.join(config.rootDir, "run/doctor-user");
   const launcher = new OpenRct2Launcher(config);

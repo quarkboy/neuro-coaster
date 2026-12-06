@@ -468,3 +468,41 @@ test("the audit says what Neuro can and cannot reach, and docs/window-audit.md i
   const doc = fs.readFileSync(path.join(ROOT, "docs", "window-audit.md"), "utf8");
   assert.equal(doc, renderWindowAudit() + "\n", "run `npm run audit:windows`");
 });
+
+test("LiveDirectorEngine tidies the stage after any management action, also one run outside a scene", async () => {
+  const { LiveDirectorEngine } = await import("../packages/orchestrator/src/director/live-engine.ts");
+  const log: string[] = [];
+  class WatchedStage extends HeadlessStage {
+    override hold(reason: string, kind?: "scripted" | "waiting"): () => void {
+      log.push(`hold ${reason}`);
+      const release = super.hold(reason, kind);
+      return () => {
+        log.push("release");
+        release();
+      };
+    }
+    async performActions(calls: EngineActionCall[]) {
+      log.push(`perform ${calls.map((c) => c.action).join(",")}`);
+      return { results: calls.map(() => ({ ok: true, error: 0, cost: 0 })), completedCount: calls.length };
+    }
+    async settle(): Promise<void> {
+      log.push("settle");
+    }
+  }
+  const engine = new LiveDirectorEngine({
+    client: {} as IpcClient,
+    world: {} as never,
+    stage: new WatchedStage(),
+    tracksDir: "",
+  });
+  const act = (engine as unknown as { act(calls: EngineActionCall[], stopOnError?: boolean): Promise<unknown> }).act.bind(engine);
+
+  // The patrol rebalance after a build is such a call: it once left the staff list open until a later action closed it.
+  await act([call("staffsetpatrolarea", { id: 1 })]);
+  assert.deepEqual(log, ["hold management", "perform staffsetpatrolarea", "settle", "release"]);
+
+  // Inside a scene several actions share its one tidy-up at the end.
+  log.length = 0;
+  await engine.demolishRide(4);
+  assert.deepEqual(log, ["hold ride demolition", "perform ridedemolish", "settle", "release"]);
+});

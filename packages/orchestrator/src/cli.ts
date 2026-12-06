@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { isGameSpeed, type PingResult } from "@neuro-coaster/protocol";
 import { formatScorecard, runBenchmark } from "./bench/runner.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, parseMotorSpeedText } from "./config.ts";
 import { ConsoleServer } from "./console/server.ts";
 import { MockDirector } from "./director/mock.ts";
 import { createSession } from "./session/session.ts";
@@ -27,6 +27,9 @@ Options:
   --no-hud                Start with in-window retro HUD hidden
   --no-auto-camera        Disable periodic auto-director camera panning
   --auto-pause            Auto-pause simulation while Neuro is in PLACEMENT_MODE
+  --motor-speed=<0..4>    Pace of the on-screen cursor: 1 human speed (default), 2 twice as fast,
+                          0 instant (no cursor motion). Also MOTOR_SPEED in .env; live in the console.
+                          Needs the patched build (scripts/build-openrct2.sh); ignored by headless.
 
 Bench options:
   --days=<n>              In-game days to simulate (default 5)
@@ -46,6 +49,7 @@ const FLAGS = {
   "no-hud": { type: "boolean" },
   "no-auto-camera": { type: "boolean" },
   "auto-pause": { type: "boolean" },
+  "motor-speed": { type: "string" },
   days: { type: "string" },
   ticks: { type: "string" },
   speed: { type: "string" },
@@ -76,6 +80,9 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
     ...(flags.scenario ? { defaultScenario: flags.scenario } : {}),
     ...(flags.sdk ? { neuroSdkWsUrl: flags.sdk } : {}),
     ...(consolePort ? { consolePort } : {}),
+    ...(flags["motor-speed"] !== undefined
+      ? { motorSpeed: parseMotorSpeedText(flags["motor-speed"], "--motor-speed") }
+      : {}),
   });
 
   let mock: MockDirector | null = null;
@@ -105,6 +112,7 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
       hudVisible: !flags["no-hud"],
       autoCamera: !flags["no-auto-camera"],
       autoPauseOnModal: flags["auto-pause"] ?? false,
+      motorSpeed: config.motorSpeed,
     },
     onLog: (scope, message) => console.log(`[${scope}] ${message}`),
     onShutdownRequested: () => {

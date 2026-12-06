@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 export interface AppConfig {
   rootDir: string;
   rct2DataPath: string;
+  /** The GUI binary sessions launch: `OPENRCT2_BIN` if set, else the patched build if it exists, else the stock one. */
   openrct2GuiBin: string;
+  /** Which of those three it is. */
+  openrct2GuiBinSource: "configured" | "patched" | "stock";
+  /** Where `scripts/build-openrct2.sh` puts the patched GUI binary, whether or not it is there. */
+  openrct2PatchedGuiBin: string;
   openrct2CliBin: string;
   openrct2DataPath: string;
   userDataPath: string;
@@ -16,6 +21,19 @@ export interface AppConfig {
   neuroSdkWsUrl: string;
   consolePort: number;
   defaultScenario: string;
+  /** Starting pace of the on-screen cursor (`MOTOR_SPEED`): 1 is human speed, 0 skips the motion. */
+  motorSpeed: number;
+}
+
+export const MOTOR_SPEED_MAX = 4;
+
+/** Reads a motor speed as typed by a person (`.env`, a CLI flag). Throws on anything but a number from 0 to the maximum. */
+export function parseMotorSpeedText(raw: string, source: string): number {
+  const value = Number(raw);
+  if (raw.trim() === "" || !Number.isFinite(value) || value < 0 || value > MOTOR_SPEED_MAX) {
+    throw new Error(`${source} expects a number from 0 to ${MOTOR_SPEED_MAX} (0 = instant, 1 = human speed), got "${raw}"`);
+  }
+  return value;
 }
 
 function parseDotEnv(envPath: string): Record<string, string> {
@@ -70,12 +88,19 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     rootDir,
     overrides.rct2DataPath ?? read("RCT2_DATA_PATH") ?? "./vendor/rct2",
   );
-  const openrct2GuiBin = resolveFromRoot(
-    rootDir,
-    overrides.openrct2GuiBin ??
-      read("OPENRCT2_BIN") ??
-      "./vendor/openrct2-app/usr/bin/openrct2",
-  );
+  // The patched build (scripts/build-openrct2.sh) is what gives the session a cursor, so it is
+  // used whenever it has been built. Naming a binary explicitly still wins.
+  const openrct2PatchedGuiBin = resolveFromRoot(rootDir, "./vendor/openrct2-build/openrct2");
+  const configuredGuiBin = overrides.openrct2GuiBin ?? read("OPENRCT2_BIN");
+  const openrct2GuiBinSource = configuredGuiBin
+    ? "configured"
+    : fs.existsSync(openrct2PatchedGuiBin)
+      ? "patched"
+      : "stock";
+  const openrct2GuiBin =
+    openrct2GuiBinSource === "patched"
+      ? openrct2PatchedGuiBin
+      : resolveFromRoot(rootDir, configuredGuiBin ?? "./vendor/openrct2-app/usr/bin/openrct2");
   const openrct2CliBin = resolveFromRoot(
     rootDir,
     overrides.openrct2CliBin ??
@@ -109,6 +134,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     rootDir,
     rct2DataPath,
     openrct2GuiBin,
+    openrct2GuiBinSource,
+    openrct2PatchedGuiBin,
     openrct2CliBin,
     openrct2DataPath,
     userDataPath,
@@ -121,5 +148,6 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     consolePort:
       overrides.consolePort ?? parseIntOrDefault(read("CONSOLE_PORT"), 4185),
     defaultScenario,
+    motorSpeed: overrides.motorSpeed ?? (read("MOTOR_SPEED") ? parseMotorSpeedText(read("MOTOR_SPEED")!, "MOTOR_SPEED") : 1),
   };
 }

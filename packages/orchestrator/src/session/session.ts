@@ -111,7 +111,17 @@ export function createSession(options: SessionOptions): Session {
     settings,
     onLog: (m) => log("director", m),
   });
-  const controller = new SessionController({ director, settings, neuro });
+  const controller = new SessionController({
+    director,
+    settings,
+    neuro,
+    getMotorStatus: () => {
+      if (!motor.available) return { state: "off", reason: motor.unavailableReason ?? "unknown" };
+      const detail = { version: motor.version, management: motor.canOperate };
+      if (motor.speed === 0) return { state: "instant", ...detail };
+      return { state: motor.busy ? "working" : "ready", ...detail };
+    },
+  });
   const camera = new CameraDirector({
     stage,
     getWorld: () => director.getWorldView(),

@@ -96,6 +96,11 @@ export function renderConsoleHtml(): string {
   button:hover { border-color: var(--accent); }
   button.primary { background: #3b1931; border-color: var(--accent); }
   input[type="text"] { flex: 1; min-width: 180px; }
+  label.toggle > span:first-child { white-space: nowrap; }
+  .slider { display: flex; align-items: center; gap: 8px; }
+  .slider input[type="range"] { width: 130px; padding: 0; accent-color: var(--accent); }
+  .slider output { min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   ul.feed {
     list-style: none;
     margin: 0;
@@ -127,6 +132,7 @@ export function renderConsoleHtml(): string {
   </div>
   <div class="badges">
     <span id="b-neuro" class="badge warn">Neuro: disconnected</span>
+    <span id="b-motor" class="badge">Cursor: --</span>
     <span id="b-mode" class="badge">Mode: PARK_DIRECTOR</span>
     <span id="b-date" class="badge">--</span>
   </div>
@@ -167,7 +173,15 @@ export function renderConsoleHtml(): string {
           <option value="4">8x (Hyper)</option>
         </select>
       </label>
+      <label class="toggle">
+        <span>Cursor Speed</span>
+        <span class="slider">
+          <input id="t-motor" type="range" min="0" max="3" step="0.25" oninput="showMotorSpeed(this.value)" onchange="saveSettings(true)" />
+          <output id="t-motor-val">--</output>
+        </span>
+      </label>
     </div>
+    <div id="motor-hint" class="hint"></div>
   </section>
 
   <section class="card">
@@ -200,8 +214,48 @@ function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+function motorSpeedLabel(v) {
+  v = Number(v);
+  return v === 0 ? 'Instant' : v.toFixed(2).replace(/0$/, '') + 'x';
+}
+
+function showMotorSpeed(v) {
+  document.getElementById('t-motor-val').textContent = motorSpeedLabel(v);
+}
+
+const MOTOR_OFF_REASONS = {
+  headless: 'The game is running without a window, so there is no cursor.',
+  unpatched: 'This is a stock OpenRCT2 build: actions are applied directly, with no cursor. Run scripts/build-openrct2.sh for the patched build.',
+};
+
+function renderMotor(motor, speed) {
+  const badge = document.getElementById('b-motor');
+  const hint = document.getElementById('motor-hint');
+  const slider = document.getElementById('t-motor');
+  const labels = { off: 'off', instant: 'instant', working: 'working', ready: 'ready' };
+  badge.textContent = 'Cursor: ' + (labels[motor.state] || motor.state);
+  badge.className = 'badge ' + (motor.state === 'off' ? 'warn' : motor.state === 'instant' ? '' : 'ok');
+  slider.disabled = motor.state === 'off';
+  // Leave the slider alone while it is being dragged.
+  if (document.activeElement !== slider) {
+    slider.value = String(Math.min(3, speed));
+    showMotorSpeed(speed);
+  }
+  if (motor.state === 'off') {
+    hint.textContent = MOTOR_OFF_REASONS[motor.reason] ||
+      'No cursor (' + (motor.reason || 'unknown') + '). The patched build is out of date: run scripts/build-openrct2.sh and npm run build:plugin.';
+  } else if (motor.management === false) {
+    hint.textContent = 'This patched build is older (cursor API ' + motor.version + '): rides are built with the cursor, but prices, staff and finances are applied directly. Run scripts/build-openrct2.sh to update it.';
+  } else if (motor.state === 'instant') {
+    hint.textContent = 'Instant: builds and changes appear at once, with no cursor motion.';
+  } else {
+    hint.textContent = '';
+  }
+}
+
 function render(state) {
   currentState = state;
+  renderMotor(state.motor || { state: 'off' }, state.settings.motorSpeed);
   const bNeuro = document.getElementById('b-neuro');
   bNeuro.textContent = state.neuroConnected ? 'Neuro: connected' : 'Neuro: disconnected';
   bNeuro.className = 'badge ' + (state.neuroConnected ? 'ok' : 'warn');
@@ -246,7 +300,11 @@ function render(state) {
   ).join('');
 }
 
-async function saveSettings() {
+// The slider's value is sent only when the slider itself was moved: a speed set from the
+// command line need not be one of its steps, and ticking a checkbox must not round it.
+async function saveSettings(motorMoved) {
+  const slider = document.getElementById('t-motor');
+  if (motorMoved) slider.blur();
   const res = await fetch('/api/settings', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
@@ -256,6 +314,7 @@ async function saveSettings() {
       hudVisible: document.getElementById('t-hud').checked,
       autoPauseOnModal: document.getElementById('t-autopause').checked,
       gameSpeed: Number(document.getElementById('t-speed').value),
+      ...(motorMoved ? { motorSpeed: Number(slider.value) } : {}),
     }),
   });
   render(await res.json());

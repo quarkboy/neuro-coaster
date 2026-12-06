@@ -1,4 +1,7 @@
 import type { GameSpeed } from "@neuro-coaster/protocol";
+import { MOTOR_SPEED_MAX } from "../config.ts";
+
+export { MOTOR_SPEED_MAX };
 
 /** Operator-adjustable session settings (CLI flags at start, web console live). */
 export interface SessionSettings {
@@ -19,7 +22,6 @@ export interface SessionSettings {
   motorSpeed: number;
 }
 
-export const MOTOR_SPEED_MAX = 4;
 
 /** A well-formed `motorSpeed`, or undefined for anything else. */
 export function parseMotorSpeed(value: unknown): number | undefined {

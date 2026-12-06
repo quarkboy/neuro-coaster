@@ -402,7 +402,8 @@ export class LiveDirectorEngine implements DirectorEngine {
         };
       }
 
-      await this.rebalanceStaffPatrolZones();
+      // Its own scene, so the staff list it may show the new zones in is closed again before the view moves on.
+      await this.scene("patrol zones", () => this.rebalanceStaffPatrolZones());
       await this.stage.focus(proposal.focus);
       if (plan.kind === "path") {
         return { ok: true, message: `Extended park footpath (${plan.steps.length} tiles).` };
@@ -423,6 +424,8 @@ export class LiveDirectorEngine implements DirectorEngine {
    * straight to the game. The results look the same either way.
    */
   private act(calls: EngineActionCall[], stopOnError = true): Promise<ExecuteBatchResult> {
+    // Outside a scene nobody would close the windows this leaves open, so it becomes one.
+    if (this.sceneDepth === 0) return this.scene("management", () => this.act(calls, stopOnError));
     return this.stage.performActions
       ? this.stage.performActions(calls, stopOnError)
       : this.client.executeBatch(calls, stopOnError);
@@ -431,13 +434,18 @@ export class LiveDirectorEngine implements DirectorEngine {
   /** One management action from Neuro's point of view: the stage is held for it and tidied afterwards. */
   private async scene<T>(reason: string, body: () => Promise<T>): Promise<T> {
     const release = this.stage.hold(reason);
+    this.sceneDepth += 1;
     try {
       return await body();
     } finally {
-      await this.stage.settle?.().catch(() => {});
+      this.sceneDepth -= 1;
+      if (this.sceneDepth === 0) await this.stage.settle?.().catch(() => {});
       release();
     }
   }
+
+  /** Scenes in progress; windows are tidied when the outermost one ends. */
+  private sceneDepth = 0;
 
   async updateRide(opts: {
     rideId: number;

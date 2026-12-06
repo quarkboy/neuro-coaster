@@ -5,8 +5,25 @@ import { formatDate, formatDollars, type DirectorWorldView } from "../director/p
 import type { NeuroClient } from "../neuro/client.ts";
 import { parseMotorSpeed, type SessionSettings, type SettingsStore } from "../session/settings.ts";
 
+/** What the on-screen cursor is doing, for the console's indicator. */
+export interface MotorStatus {
+  /**
+   * `off`: this game has no cursor (see `reason`). `instant`: it has, but the speed is 0, so
+   * everything is applied at once. `working`: a build or a window is being operated.
+   * `ready`: waiting, possibly drifting.
+   */
+  state: "off" | "instant" | "working" | "ready";
+  /** Why it is off: `headless`, `unpatched`, or an unsupported version. */
+  reason?: string;
+  /** `neuroMotor` API version of the running game. */
+  version?: number;
+  /** False on an older patched build that can build through windows but not manage through them. */
+  management?: boolean;
+}
+
 export interface ConsoleStateSnapshot {
   neuroConnected: boolean;
+  motor: MotorStatus;
   mode: string;
   settings: SessionSettings;
   park: {
@@ -57,7 +74,12 @@ export interface SessionControllerOptions {
   director: ParkDirector;
   settings: SettingsStore;
   neuro: NeuroClient;
+  /** Left out by sessions with no motor at all (tests); the console then shows it as off. */
+  getMotorStatus?: () => MotorStatus;
 }
+
+/** How often the motor is looked at for a change of state worth pushing to the console. */
+const MOTOR_WATCH_MS = 300;
 
 /**
  * The operator's view of a session, behind the web console: a state snapshot
@@ -70,15 +92,20 @@ export class SessionController {
   private readonly neuro: NeuroClient;
   private listeners = new Set<(state: ConsoleStateSnapshot) => void>();
   private subscriptions: Array<() => void>;
+  private readonly getMotorStatus: () => MotorStatus;
+  private motorWatch: NodeJS.Timeout | null = null;
+  private lastMotorState = "";
 
   constructor(options: SessionControllerOptions) {
     this.director = options.director;
     this.settings = options.settings;
     this.neuro = options.neuro;
+    this.getMotorStatus = options.getMotorStatus ?? (() => ({ state: "off", reason: "headless" }));
     this.subscriptions = [this.director.onActivity(() => this.broadcastState())];
   }
 
   dispose(): void {
+    this.watchMotor(false);
     for (const unsubscribe of this.subscriptions.splice(0)) {
       unsubscribe();
     }
@@ -87,9 +114,29 @@ export class SessionController {
 
   onStateChange(listener: (state: ConsoleStateSnapshot) => void): () => void {
     this.listeners.add(listener);
+    this.watchMotor(true);
     return () => {
       this.listeners.delete(listener);
+      if (this.listeners.size === 0) this.watchMotor(false);
     };
+  }
+
+  /** The motor starts and stops work many times between two state refreshes; push those changes as they happen. */
+  private watchMotor(on: boolean): void {
+    if (!on) {
+      if (this.motorWatch) clearInterval(this.motorWatch);
+      this.motorWatch = null;
+      return;
+    }
+    if (this.motorWatch) return;
+    this.lastMotorState = this.getMotorStatus().state;
+    this.motorWatch = setInterval(() => {
+      const state = this.getMotorStatus().state;
+      if (state === this.lastMotorState) return;
+      this.lastMotorState = state;
+      this.broadcastState();
+    }, MOTOR_WATCH_MS);
+    this.motorWatch.unref();
   }
 
   broadcastState(): void {
@@ -111,6 +158,7 @@ export class SessionController {
 
     return {
       neuroConnected: this.neuro.isConnected(),
+      motor: this.getMotorStatus(),
       mode: this.director.getMode(),
       settings: { ...settings, gameSpeed },
       park: world

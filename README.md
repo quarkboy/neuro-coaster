@@ -8,7 +8,7 @@ OpenRCT2 (`v0.5.7`) + Neuro SDK v1 integration allowing Neuro-sama (or Gary / bu
 
 - **Node.js** `>=22.18.0`
 - **OpenRCT2 `v0.5.7`** (pinned in `openrct2/PIN.txt`) and **RCT2 data files** (`Data`, `ObjData`, `Scenarios`, `Tracks`)
-- Copy `.env.example` to `.env` if you need custom paths or ports (`RCT2_DATA_PATH`, `OPENRCT2_BIN`, `NEURO_SDK_WS_URL`, `IPC_PORT`, `CONSOLE_PORT`).
+- Copy `.env.example` to `.env` if you need custom paths or ports (`RCT2_DATA_PATH`, `OPENRCT2_BIN`, `NEURO_SDK_WS_URL`, `IPC_PORT`, `CONSOLE_PORT`, `MOTOR_SPEED`).
 
 You can fetch and extract the pinned OpenRCT2 `v0.5.7` AppImage into `./vendor/openrct2-app` via:
 
@@ -25,7 +25,7 @@ The Phase 1.5 virtual cursor needs a patch to OpenRCT2's UI, so the game is buil
 ./scripts/motor-selftest.sh     # opens the patched game and runs the neuroMotor self-test on screen
 ```
 
-Point the orchestrator at the result with `OPENRCT2_BIN=./vendor/openrct2-build/openrct2` and `OPENRCT2_CLI_BIN=./vendor/openrct2-build/openrct2-cli` (in `.env`). Game data still comes from the AppImage fetched by `setup-openrct2.sh`. To change the patch, edit `vendor/openrct2-src`, rebuild, and re-export it with `git -C vendor/openrct2-src add -N src && git -C vendor/openrct2-src diff > openrct2/patches/0001-neuro-motor.patch`.
+Once `vendor/openrct2-build/openrct2` exists, `watch` runs it by itself; nothing needs configuring. Set `OPENRCT2_BIN` only to run some other binary (it wins over the patched build). `headless` and `bench` keep using the stock `openrct2-cli`, which the patch does not touch. `npm run doctor` says which binary `watch` will run and whether the patched build is older than the patch. Game data still comes from the AppImage fetched by `setup-openrct2.sh`. To change the patch, edit `vendor/openrct2-src`, rebuild, and re-export it with `git -C vendor/openrct2-src add -N src && git -C vendor/openrct2-src diff > openrct2/patches/0001-neuro-motor.patch`.
 
 ## Setup & Verification
 
@@ -77,12 +77,13 @@ Run `npm start -- help` for all options. Common flags:
 - `--no-hud`: Start with the in-window retro HUD hidden
 - `--no-auto-camera`: Disable periodic auto-director camera panning
 - `--auto-pause`: Auto-pause simulation while in `PLACEMENT_MODE`
+- `--motor-speed=<0..4>`: Pace of the on-screen cursor on the patched build. `1` is human speed (default), `2` twice as fast, `0` instant: no cursor motion, everything is applied at once. Also `MOTOR_SPEED` in `.env`, and adjustable live in the console
 
 ## Streamer Console & Overlay
 
 When running `watch` or `headless`:
 
-- **Streamer Web Console:** `http://127.0.0.1:4185`
+- **Streamer Web Console:** `http://127.0.0.1:4185`. Besides the toggles and overrides it has a **Cursor Speed** slider (Instant, then 0.25x to 3x; it takes effect on the next cursor movement, mid-build included) and a **Cursor** badge: *working* while a build or a window is being operated, *ready* in between, *instant* at speed 0, and *off* with the reason on a stock or headless game
 - **OBS Browser Source Overlay:** `http://127.0.0.1:4185/overlay`
 - **In-Window Retro HUD:** Toggleable native OpenRCT2 window inside the game UI
 

@@ -138,6 +138,16 @@ export class MotorEngine {
     return this.available && (this.capabilities.version ?? 0) >= 3;
   }
 
+  /** `neuroMotor.version` of the running game, if it has one. */
+  get version(): number | undefined {
+    return this.capabilities.version;
+  }
+
+  /** Why there is no motor (`headless`, `unpatched`, an unsupported version), when there is none. */
+  get unavailableReason(): string | undefined {
+    return this.available ? undefined : this.capabilities.reason;
+  }
+
   /** Whether a task is queued or running. */
   get busy(): boolean {
     return this.pending > 0;

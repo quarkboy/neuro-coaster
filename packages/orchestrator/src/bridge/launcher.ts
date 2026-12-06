@@ -47,6 +47,8 @@ export class OpenRct2Launcher {
       "edge_scrolling = false",
       // Hiring through the staff window should put the new member in the park, not in the cursor's hand.
       "auto_staff = true",
+      // Draw at the display's rate rather than the simulation's 40 fps, so the cursor and pans are smooth.
+      "uncap_fps = true",
       "",
       "[network]",
       "advertise = false",
