@@ -167,6 +167,11 @@ High-drama events trigger timed `actions/force` prompts with sensible defaults w
 - Spatial site scanner (`queryAction`) + terrain-aware A\* auto-pathing with queue/exit hygiene.
 - In-window viewer HUD inside OpenRCT2's native SDL2 window, auto-director camera, streamer web console, and headless mock-director benchmark on *Forest Frontiers*.
 
+### Phase 1.5 — Human Motor & Visual Presence Engine ([phase-1.5-plan.md](docs/phase-1.5-plan.md))
+- Surgical `v0.5.7` OpenRCT2 UI patch (`src/openrct2-ui/scripting/NeuroMotor.*`) rendering Neuro's own 60fps virtual RCT2 cursor overlay (`UiContext::Draw`) without hijacking the OS mouse.
+- Hybrid choreography: virtual cursor glides along Fitts's-Law Bezier paths to real native Ride, Staff, Finances, Research, New Ride, and Footpaths windows/widgets with click ripple + audio (`SoundId::click1`), backed by verified `GameAction`s.
+- Human-paced piece-by-piece building, smooth camera drags/zooms/rotations, idle presence while thinking, and live-adjustable `motorSpeed` (default `1.0` in GUI, instant `0` in `bench`/headless).
+
 ### Phase 2 — Custom Coaster Engine (Surgical C++ Patch + Live Drafting)
 - Minimal C++ patch exposing headless scratch `Vehicle::UpdateTrackMotion` + `RideRatings` pre-simulation across partial and full tracks.
 - 3D track-piece A\* return-to-station solver guaranteeing closable circuits.
