@@ -40,7 +40,7 @@ export class ViewportStage extends BaseStage {
   }
 
   protected async moveCamera(target: CameraFocusParams, _source: FocusSource): Promise<void> {
-    await this.client.focusCamera(this.clampToPark(target));
+    await this.client.focusCamera(clampToPark(target, this.getParkBounds()));
   }
 
   async setHighlight(tiles: TileXY[]): Promise<void> {
@@ -60,15 +60,16 @@ export class ViewportStage extends BaseStage {
     await sleep(delay, ctx.signal);
   }
 
-  private clampToPark(target: CameraFocusParams): CameraFocusParams {
-    const bounds = this.getParkBounds();
-    if (!bounds) return target;
-    return {
-      ...target,
-      x: Math.max(tileToWorld(bounds.minX), Math.min(tileToWorld(bounds.maxX), target.x)),
-      y: Math.max(tileToWorld(bounds.minY), Math.min(tileToWorld(bounds.maxY), target.y)),
-    };
-  }
+}
+
+/** Keeps a camera target inside the owned land; unchanged when the bounds are unknown. */
+export function clampToPark(target: CameraFocusParams, bounds: TileBounds | null): CameraFocusParams {
+  if (!bounds) return target;
+  return {
+    ...target,
+    x: Math.max(tileToWorld(bounds.minX), Math.min(tileToWorld(bounds.maxX), target.x)),
+    y: Math.max(tileToWorld(bounds.minY), Math.min(tileToWorld(bounds.maxY), target.y)),
+  };
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

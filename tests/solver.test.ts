@@ -389,6 +389,54 @@ test("planFlatRideOrStallAtSite supports elevated placement over sloped terrain"
   assert.equal(plan.planQueue.length > 0, true);
 });
 
+test("planFlatRideOrStallAtSite only puts huts where the game's entrance tool accepts them", () => {
+  // A swinging ship lying along x, with a path passing right by its west end.
+  const grid = makeGrid(16, 16, 112);
+  for (let y = 2; y <= 12; y++) {
+    setTile(grid, 4, y, { hasPath: true, pathZ: 112, pathIsQueue: false });
+  }
+  const site = {
+    x: 8,
+    y: 6,
+    baseZ: 112,
+    nearestPathZ: 112,
+    tiles: [6, 7, 8, 9, 10].map((x) => ({ x, y: 6 })),
+  };
+  for (const rideType of [26, 27, 77]) {
+    const plan = planFlatRideOrStallAtSite(grid, site, { rideType });
+    assert.ok(plan?.chosenPair, `Expected a plan for ride type ${rideType}`);
+    for (const hut of [plan.chosenPair.entrance, plan.chosenPair.exit]) {
+      assert.notEqual(hut.y, 6, "Huts never go on the ends of a long thin ride");
+      assert.ok(hut.x >= 7 && hut.x <= 9, "Huts never sit beside the end tiles");
+      // The swinging inverter ship only loads from its south-east side.
+      if (rideType === 27) assert.equal(hut.y, 7);
+    }
+  }
+});
+
+test("flat ride build plans lay each path from the park's paths towards the hut", () => {
+  const grid = makeGrid(20, 20, 112);
+  for (let x = 2; x <= 17; x++) {
+    setTile(grid, x, 14, { hasPath: true, pathZ: 112, pathIsQueue: false });
+  }
+  const item = { rideType: 21, objectIndex: 0, name: "Test Ride" } as Parameters<typeof planFlatRideSites>[1];
+  const style = { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false };
+  const first = planFlatRideSites(grid, item, style).next().value;
+  assert.ok(first, "Expected a plan");
+  const steps = first.plan.steps;
+  for (const kind of ["path", "queue"] as const) {
+    const run = steps.filter((s: { kind: string }) => s.kind === kind);
+    assert.ok(run.length > 0, `Expected ${kind} steps`);
+    const start = run[0].tile!;
+    const touchesNetwork = [-1, 1].some((d) => grid.get(start.x + d, start.y)?.hasPath || grid.get(start.x, start.y + d)?.hasPath);
+    assert.ok(touchesNetwork, `The first ${kind} piece continues from an existing path`);
+    for (let i = 1; i < run.length; i++) {
+      const dist = Math.abs(run[i].tile!.x - run[i - 1].tile!.x) + Math.abs(run[i].tile!.y - run[i - 1].tile!.y);
+      assert.equal(dist, 1, "Each further piece continues from the one before");
+    }
+  }
+});
+
 test("findCandidateSites prefers near-path high-traffic clear sites and penalizes duplicates", () => {
   const grid = makeGrid(24, 24, 112);
   for (let x = 4; x <= 18; x++) {
@@ -736,7 +784,10 @@ test("planFlatRideSites yields build plans as ordered, tagged steps and replans 
   const footprint = new Set(plan.footprint.map((t) => `${t.x},${t.y}`));
   for (const step of plan.steps) {
     if (step.tile) assert.equal(footprint.has(`${step.tile.x},${step.tile.y}`), true, `${step.kind} outside footprint`);
+    // A step with a place has a height too; the cursor aims at the ground otherwise.
+    assert.equal(step.tile !== undefined, typeof step.z === "number", `${step.kind} needs both tile and z`);
   }
+  assert.equal(plan.steps.find((s) => s.kind === "entrance")?.z, plan.baseZ);
 
   // Name and price chosen at commit time are applied without mutating the stored plan.
   const named = withRideOptions(plan, { name: "Neuro Spin", priceTenths: 25 });

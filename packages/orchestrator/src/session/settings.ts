@@ -12,6 +12,20 @@ export interface SessionSettings {
   autoPauseOnModal: boolean;
   /** Requested simulation speed. */
   gameSpeed: GameSpeed;
+  /**
+   * Pace of the on-screen cursor and camera: 1 is human speed, 2 twice as
+   * fast, 0 skips the motion entirely (builds appear at once).
+   */
+  motorSpeed: number;
+}
+
+export const MOTOR_SPEED_MAX = 4;
+
+/** A well-formed `motorSpeed`, or undefined for anything else. */
+export function parseMotorSpeed(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MOTOR_SPEED_MAX
+    ? value
+    : undefined;
 }
 
 export const DEFAULT_SETTINGS: SessionSettings = {
@@ -20,6 +34,7 @@ export const DEFAULT_SETTINGS: SessionSettings = {
   hudVisible: true,
   autoPauseOnModal: false,
   gameSpeed: 1,
+  motorSpeed: 1,
 };
 
 export type SettingsListener = (
@@ -30,7 +45,7 @@ export type SettingsListener = (
 /**
  * The one place session settings live. Components read `get()` when they need
  * a value and `subscribe()` when they must react to a change; nothing keeps
- * its own copy. A new setting (e.g. Phase 1.5's `motorSpeed`) is one field here.
+ * its own copy. A new setting is one field here.
  */
 export class SettingsStore {
   private current: SessionSettings;

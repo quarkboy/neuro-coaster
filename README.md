@@ -18,7 +18,7 @@ You can fetch and extract the pinned OpenRCT2 `v0.5.7` AppImage into `./vendor/o
 
 ### Patched OpenRCT2 build (Phase 1.5)
 
-The Phase 1.5 virtual cursor needs a small patch to OpenRCT2's UI, so the game is built from source. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
+The Phase 1.5 virtual cursor needs a patch to OpenRCT2's UI, so the game is built from source. On the patched build the director's cursor is the game's pointer while it builds: it opens New Ride, picks the ride or design, rotates and places it, places the entrance and exit, and lays paths with the Footpaths tool. Management goes the same way: prices, renames, opening and closing, demolishing, hiring and firing staff, the loan, research and marketing are done in the ride, staff, finances and park windows. [docs/window-audit.md](docs/window-audit.md) lists every control the cursor can operate and which of them Neuro cannot reach yet. On a stock build the same plans are carried out as direct game actions. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
 
 ```bash
 ./scripts/build-openrct2.sh     # clones v0.5.7, applies openrct2/patches/*.patch, builds into vendor/openrct2-build/
@@ -96,6 +96,7 @@ When running `watch` or `headless`:
   - `world/`: incremental map cache (`WorldModel`), `TileGrid`, zones, park analysis
   - `solver/`: pure planners that turn a grid into `BuildPlan`s (sites, A\* paths, flat rides, `.td6` coasters, path extensions)
   - `stage/`: camera, tile highlight, and build pacing (headless and GUI implementations)
+  - `motor/`: Phase 1.5 virtual cursor: kinematics, the serialized `MotorEngine`, gesture `Choreographer`, `MotorStage`, `UiBuild`, which builds rides, stalls, prebuilt designs and paths by clicking through the game's own windows, `UiManagement`, which does the same for ride, staff and money changes, and `controls.ts`, the registry of window controls behind `npm run audit:windows`
   - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine, build executor, auto-camera, `MockDirector`
   - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
 - `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)

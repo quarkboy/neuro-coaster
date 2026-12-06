@@ -5,11 +5,13 @@ import { OpenRct2Launcher, type LaunchOptions } from "../bridge/launcher.ts";
 import type { AppConfig } from "../config.ts";
 import { SessionController } from "../console/controller.ts";
 import { CameraDirector } from "../director/camera-director.ts";
+import { PresenceDirector } from "../director/presence-director.ts";
 import { LiveDirectorEngine } from "../director/live-engine.ts";
 import { ParkDirector, type ParkDirectorOptions } from "../director/park-director.ts";
+import { MotorEngine } from "../motor/engine.ts";
+import { MotorStage } from "../motor/motor-stage.ts";
 import { NeuroClient } from "../neuro/client.ts";
 import { HeadlessStage, type Stage } from "../stage/stage.ts";
-import { ViewportStage } from "../stage/viewport-stage.ts";
 import { WorldModel } from "../world/world-model.ts";
 import { SettingsStore, type SessionSettings } from "./settings.ts";
 
@@ -41,11 +43,15 @@ export interface Session {
   readonly ipc: IpcClient;
   readonly world: WorldModel;
   readonly stage: Stage;
+  /** Virtual cursor and camera glides; inert until `connect()` finds a patched GUI build. */
+  readonly motor: MotorEngine;
   readonly neuro: NeuroClient;
   readonly engine: LiveDirectorEngine;
   readonly settings: SettingsStore;
   readonly director: ParkDirector;
   readonly camera: CameraDirector;
+  /** Idle cursor behaviour while nothing is being done. */
+  readonly presence: PresenceDirector;
   readonly controller: SessionController;
   /** Launches OpenRCT2 and connects to the plugin. */
   connect(): Promise<PingResult>;
@@ -67,9 +73,14 @@ export function createSession(options: SessionOptions): Session {
     ...(options.ipcRequestTimeoutMs ? { requestTimeoutMs: options.ipcRequestTimeoutMs } : {}),
   });
   const world = new WorldModel(ipc);
+  const motor = new MotorEngine({ client: ipc, getSpeed: () => settings.get().motorSpeed });
+  // MotorStage behaves like the Phase 1 viewport stage until `connect()` finds a motor.
   const stage: Stage = headless
     ? new HeadlessStage()
-    : new ViewportStage(ipc, { getParkBounds: () => world.peekGrid()?.getOwnedBounds() ?? null });
+    : new MotorStage(ipc, motor, {
+        getParkBounds: () => world.peekGrid()?.getOwnedBounds() ?? null,
+        onNote: (m) => log("session", m),
+      });
   const engine = new LiveDirectorEngine({
     client: ipc,
     world,
@@ -111,17 +122,26 @@ export function createSession(options: SessionOptions): Session {
     },
   });
 
+  const presence = new PresenceDirector({
+    stage,
+    motor,
+    getWorld: () => director.getWorldView(),
+    enabled: () => !headless,
+  });
+
   return {
     config,
     launcher,
     ipc,
     world,
     stage,
+    motor,
     neuro,
     engine,
     settings,
     director,
     camera,
+    presence,
     controller,
 
     async connect(): Promise<PingResult> {
@@ -134,6 +154,15 @@ export function createSession(options: SessionOptions): Session {
         );
       }
       world.attach();
+      if (!headless) {
+        const capabilities = await motor.init();
+        log(
+          "session",
+          capabilities.available
+            ? `Motor available (neuroMotor v${capabilities.version})`
+            : `No motor (${capabilities.reason ?? "unknown"}); using the plain viewport stage`,
+        );
+      }
       return ping;
     },
 
@@ -147,6 +176,7 @@ export function createSession(options: SessionOptions): Session {
       );
       await director.start(opts);
       camera.start();
+      if (!headless) presence.start();
 
       refreshTimer = setInterval(() => {
         void director
@@ -168,7 +198,9 @@ export function createSession(options: SessionOptions): Session {
         unsubscribe();
       }
       camera.stop();
+      presence.stop();
       director.stop();
+      motor.dispose();
       neuro.close();
       controller.dispose();
       world.dispose();

@@ -8,7 +8,30 @@ import {
 import { focusCamera, setHighlight } from "./camera.ts";
 import { markAllDirty, noteActionExecuted, takeDirty } from "./dirty.ts";
 import { runExecuteBatch, runQueryBatch } from "./executor.ts";
+import { BadParamsError } from "./errors.ts";
 import { ensureHudWindow, tickHud, updateHud } from "./hud.ts";
+import {
+  initMotor,
+  motorActions,
+  motorCancel,
+  motorCapabilities,
+  motorCapture,
+  motorClickWidget,
+  motorCloseWindow,
+  motorCursor,
+  motorIdle,
+  motorInspectWindow,
+  motorLocate,
+  motorOpenWindow,
+  motorPan,
+  motorPick,
+  motorPlacement,
+  motorTypeText,
+  motorUiState,
+  motorWorldToScreen,
+  noteMotorAction,
+  noteMotorRequest,
+} from "./motor.ts";
 import {
   PLUGIN_VERSION,
   readGuestsSummary,
@@ -24,8 +47,6 @@ import {
 import { PluginTransport } from "./transport.ts";
 
 const DEFAULT_IPC_PORT = 11753;
-
-class BadParamsError extends Error {}
 
 /**
  * A handler receives loosely-typed params (the wire is untrusted) and must
@@ -83,6 +104,23 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
     }
     respond(updateHud({ ...p, mode: p.mode, status: p.status, lines: p.lines }));
   },
+  motor_capabilities: (_p, respond) => respond(motorCapabilities()),
+  motor_cursor: (p, respond) => respond(motorCursor(p)),
+  motor_pan: (p, respond) => respond(motorPan(p)),
+  motor_open_window: (p, respond) => respond(motorOpenWindow(p)),
+  motor_inspect_window: (p, respond) => respond(motorInspectWindow(p)),
+  motor_click_widget: (p, respond) => respond(motorClickWidget(p)),
+  motor_close_window: (p, respond) => respond(motorCloseWindow(p)),
+  motor_world_to_screen: (p, respond) => respond(motorWorldToScreen(p)),
+  motor_idle: (p, respond) => respond(motorIdle(p)),
+  motor_cancel: (_p, respond) => respond(motorCancel()),
+  motor_capture: (p, respond) => respond(motorCapture(p)),
+  motor_placement: (p, respond) => respond(motorPlacement(p)),
+  motor_ui_state: (_p, respond) => respond(motorUiState()),
+  motor_locate: (p, respond) => respond(motorLocate(p)),
+  motor_pick: (p, respond) => respond(motorPick(p)),
+  motor_type_text: (p, respond) => respond(motorTypeText(p)),
+  motor_actions: (p, respond) => respond(motorActions(p)),
 };
 
 type AnyHandler = (params: Record<string, unknown>, respond: (result: unknown) => void) => void;
@@ -131,6 +169,7 @@ function main(): void {
       reply(errorResponse(req.id, "UNKNOWN_METHOD", `Unknown IPC method: ${String(req.method)}`));
       return;
     }
+    noteMotorRequest();
     try {
       handler((req.params ?? {}) as Record<string, unknown>, (result) => {
         flushDirty();
@@ -142,6 +181,8 @@ function main(): void {
     }
   });
 
+  initMotor((payload) => transport.broadcastEvent("motor_done", payload));
+
   context.subscribe("interval.tick", () => {
     pluginTicks++;
     flushDirty();
@@ -152,6 +193,7 @@ function main(): void {
 
   context.subscribe("action.execute", (e) => {
     noteActionExecuted(e.action, e.args as Record<string, unknown>, (e.result.error ?? 0) === 0);
+    noteMotorAction(e.action, e.args as Record<string, unknown>, e.result as Parameters<typeof noteMotorAction>[2]);
   });
 
   context.subscribe("map.changed", () => {

@@ -8,6 +8,7 @@ import {
   rectsTouch,
   reverseDir,
   tileToWorld,
+  PROTOCOL_VERSION,
   worldToTile,
   type EngineActionCall,
   type EngineActionResult,
@@ -20,7 +21,7 @@ import {
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { executeBuildPlan } from "../packages/orchestrator/src/director/build-executor.ts";
 import type { BuildPlan, BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
-import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
+import { HeadlessStage, type StagedBuild } from "../packages/orchestrator/src/stage/stage.ts";
 import { ViewportStage } from "../packages/orchestrator/src/stage/viewport-stage.ts";
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
 
@@ -68,7 +69,7 @@ class FakeMap {
   edit(x: number, y: number, patch: Partial<TileSummary>, announce = true): void {
     Object.assign(this.at(x, y), patch);
     if (announce) {
-      this.emit({ v: 2, type: "evt", event: "map_dirty", payload: { full: false, rects: [{ x0: x, y0: y, x1: x, y1: y }] } });
+      this.emit({ v: PROTOCOL_VERSION, type: "evt", event: "map_dirty", payload: { full: false, rects: [{ x0: x, y0: y, x1: x, y1: y }] } });
     }
   }
 
@@ -183,7 +184,7 @@ test("WorldModel loads in row bands, then re-reads only dirty rectangles and tra
   map.requests.length = 0;
   const beforeFull = world.getRevision();
   map.edit(30, 30, { hasTrack: true }, false);
-  map.emit({ v: 2, type: "evt", event: "map_dirty", payload: { full: true, rects: [] } });
+  map.emit({ v: PROTOCOL_VERSION, type: "evt", event: "map_dirty", payload: { full: true, rects: [] } });
   const reloaded = await world.getGrid();
   assert.equal(reloaded.get(30, 30)?.hasTrack, true);
   assert.equal(map.requests.length, 3);
@@ -191,7 +192,7 @@ test("WorldModel loads in row bands, then re-reads only dirty rectangles and tra
 
   // Dirty area covering most of the map falls back to a full reload instead of many reads.
   map.requests.length = 0;
-  map.emit({ v: 2, type: "evt", event: "map_dirty", payload: { full: false, rects: [{ x0: 0, y0: 0, x1: 39, y1: 30 }] } });
+  map.emit({ v: PROTOCOL_VERSION, type: "evt", event: "map_dirty", payload: { full: false, rects: [{ x0: 0, y0: 0, x1: 39, y1: 30 }] } });
   await world.getGrid();
   assert.equal(map.requests.every((r) => r.x0 === 0 && r.height === 16), true);
 
@@ -319,6 +320,70 @@ test("executeBuildPlan dry-runs first, binds the created ride, and rolls back wh
       ["ridecreate", "trackplace", "rideentranceexitplace", "footpathplace", "footpathplace", "footpathremove", "ridedemolish"],
     );
     assert.equal(game.executed.at(-2)?.args.x, tileToWorld(6), "only the path that was actually placed is removed");
+  }
+});
+
+test("executeBuildPlan lets a stage build steps itself and runs only what the stage leaves", async () => {
+  class WindowStage extends ViewportStage {
+    ended = 0;
+    offered: number[] = [];
+    done = new Set<number>([0]);
+    async beginBuild(): Promise<StagedBuild> {
+      return {
+        rideId: 9,
+        cost: 50,
+        done: this.done,
+        // The stage places the entrance through the game; everything else it hands back.
+        step: async (index) => {
+          this.offered.push(index);
+          return index === 1 ? { ok: true, error: 0, cost: 30 } : null;
+        },
+        end: async () => {
+          this.ended++;
+        },
+      };
+    }
+  }
+
+  {
+    const game = new FakeEngineClient();
+    const stage = new WindowStage(game.client, { buildDurationMs: 0, minStepMs: 1, maxStepMs: 1 });
+    const res = await executeBuildPlan(game.client, samplePlan(), stage);
+    assert.equal(res.ok, true);
+    assert.equal(res.rideId, 9, "the ride the stage created is the one the build reports");
+    assert.equal(res.cost, 50 + 30 + 400, "the stage's own spend, its step, and the four steps left to the engine");
+    assert.deepEqual(game.queries[0].map((c) => c.action), ["footpathplace", "footpathplace"], "built track is not re-queried");
+    assert.deepEqual(stage.offered, [1, 2, 3, 4, 5], "a step that is already built is not offered again");
+    assert.deepEqual(
+      game.executed.map((c) => c.action),
+      ["footpathplace", "footpathplace", "ridesetprice", "ridesetstatus"],
+      "no second ride, track or entrance",
+    );
+    assert.equal(game.executed.filter((c) => "ride" in c.args).every((c) => c.args.ride === 9), true);
+    assert.deepEqual(game.highlights, [[{ x: 6, y: 5 }], [{ x: 7, y: 5 }], []], "only engine-run steps are presented");
+    assert.equal(stage.ended, 1);
+  }
+
+  // A failure after the stage built part of it: the stage's ride is discarded and the stage still tidies up.
+  {
+    const game = new FakeEngineClient();
+    const stage = new WindowStage(game.client, { buildDurationMs: 0, minStepMs: 1, maxStepMs: 1 });
+    game.allowExecute = (c) => c.action !== "ridesetprice";
+    const res = await executeBuildPlan(game.client, samplePlan(), stage);
+    assert.equal(res.failure, "engine");
+    assert.deepEqual(game.executed.slice(-3).map((c) => c.action), ["footpathremove", "footpathremove", "ridedemolish"]);
+    assert.equal(game.executed.at(-1)?.args.ride, 9);
+    assert.equal(stage.ended, 1);
+  }
+
+  // An instant stage is never asked to build through windows.
+  {
+    const game = new FakeEngineClient();
+    const stage = new WindowStage(game.client, { buildDurationMs: 0, minStepMs: 1, maxStepMs: 1 });
+    Object.defineProperty(stage, "instant", { value: true });
+    const res = await executeBuildPlan(game.client, samplePlan(), stage);
+    assert.equal(res.rideId, 7);
+    assert.equal(stage.ended, 0);
   }
 });
 

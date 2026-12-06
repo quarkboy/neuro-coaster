@@ -19,6 +19,7 @@ import {
   worldToTile,
   type CameraFocusParams,
   type EngineActionCall,
+  type ExecuteBatchResult,
   type GameSpeed,
   type HudStateParams,
   type InventedRideInfo,
@@ -313,7 +314,7 @@ export class LiveDirectorEngine implements DirectorEngine {
   /** Highlights every candidate and frames the ones near the best site. */
   private async showProposals(proposals: SiteProposal[]): Promise<void> {
     if (proposals.length === 0) return;
-    this.releasePlacementHold ??= this.stage.hold("placement menu");
+    this.releasePlacementHold ??= this.stage.hold("placement menu", "waiting");
 
     const seen = new Set<string>();
     const tiles: TileXY[] = [];
@@ -416,6 +417,28 @@ export class LiveDirectorEngine implements DirectorEngine {
     }
   }
 
+  /**
+   * Runs management actions. A stage that can show them being done (the
+   * motor, through the game's own windows) gets them; otherwise they go
+   * straight to the game. The results look the same either way.
+   */
+  private act(calls: EngineActionCall[], stopOnError = true): Promise<ExecuteBatchResult> {
+    return this.stage.performActions
+      ? this.stage.performActions(calls, stopOnError)
+      : this.client.executeBatch(calls, stopOnError);
+  }
+
+  /** One management action from Neuro's point of view: the stage is held for it and tidied afterwards. */
+  private async scene<T>(reason: string, body: () => Promise<T>): Promise<T> {
+    const release = this.stage.hold(reason);
+    try {
+      return await body();
+    } finally {
+      await this.stage.settle?.().catch(() => {});
+      release();
+    }
+  }
+
   async updateRide(opts: {
     rideId: number;
     status?: RideStatusChange;
@@ -441,7 +464,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     if (calls.length === 0) {
       return { ok: false, message: "No ride changes specified." };
     }
-    const res = await this.client.executeBatch(calls, false);
+    const res = await this.scene("ride update", () => this.act(calls, false));
     if (!res.results.some((r) => r.ok)) {
       return {
         ok: false,
@@ -452,9 +475,9 @@ export class LiveDirectorEngine implements DirectorEngine {
   }
 
   async demolishRide(rideId: number): Promise<ActionExecutionFeedback> {
-    const res = await this.client.executeBatch([
-      { action: "ridedemolish", args: { ride: rideId, modifyType: RideModifyType.DEMOLISH } },
-    ]);
+    const res = await this.scene("ride demolition", () =>
+      this.act([{ action: "ridedemolish", args: { ride: rideId, modifyType: RideModifyType.DEMOLISH } }]),
+    );
     return res.results[0]?.ok
       ? { ok: true, message: `Demolished ride #${rideId}.` }
       : { ok: false, message: `Failed to demolish ride #${rideId}: ${describeEngineError(res.results)}` };
@@ -490,18 +513,22 @@ export class LiveDirectorEngine implements DirectorEngine {
           });
         }
       }
-      await this.client.executeBatch(calls, false);
+      await this.act(calls, false);
     } catch {
       // Patrol zones are a nicety; a failure here must not fail the action that triggered it.
     }
   }
 
-  async manageStaff(opts: { action: StaffAction; staffId?: number }): Promise<ActionExecutionFeedback> {
+  manageStaff(opts: { action: StaffAction; staffId?: number }): Promise<ActionExecutionFeedback> {
+    return this.scene("staff", () => this.changeStaff(opts));
+  }
+
+  private async changeStaff(opts: { action: StaffAction; staffId?: number }): Promise<ActionExecutionFeedback> {
     if (opts.action === "fire") {
       if (opts.staffId === undefined) {
         return { ok: false, message: "Could not fire staff: staff_id is required." };
       }
-      const res = await this.client.executeBatch([{ action: "stafffire", args: { id: opts.staffId } }]);
+      const res = await this.act([{ action: "stafffire", args: { id: opts.staffId } }]);
       if (res.results[0]?.ok) {
         await this.rebalanceStaffPatrolZones();
         return { ok: true, message: `Fired staff #${opts.staffId}.` };
@@ -528,7 +555,7 @@ export class LiveDirectorEngine implements DirectorEngine {
       costumeIndex = ENTERTAINER_COSTUMES[available];
     }
 
-    const res = await this.client.executeBatch([
+    const res = await this.act([
       {
         action: "staffhire",
         args: { autoPosition: true, staffType: spec.type, costumeIndex, staffOrders: spec.orders },
@@ -576,7 +603,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     if (calls.length === 0) {
       return { ok: false, message: "No financial changes provided." };
     }
-    const res = await this.client.executeBatch(calls, false);
+    const res = await this.scene("finances", () => this.act(calls, false));
     return res.results.some((r) => r.ok)
       ? { ok: true, message: "Updated park finances/campaigns." }
       : { ok: false, message: `Finance update failed: ${describeEngineError(res.results)}` };
@@ -661,9 +688,9 @@ export class LiveDirectorEngine implements DirectorEngine {
     world: DirectorWorldView;
   }): Promise<ActionExecutionFeedback> {
     if (opts.action === "rename") {
-      const res = await this.client.executeBatch([
-        { action: "guestsetname", args: { peep: opts.guestId, name: opts.name ?? "VIP" } },
-      ]);
+      const res = await this.scene("guest rename", () =>
+        this.act([{ action: "guestsetname", args: { peep: opts.guestId, name: opts.name ?? "VIP" } }]),
+      );
       return res.results[0]?.ok
         ? { ok: true, message: `Renamed guest #${opts.guestId} to "${opts.name}".` }
         : {
@@ -705,12 +732,14 @@ export class LiveDirectorEngine implements DirectorEngine {
       if (kiosks.length === 0) {
         return { ok: true, message: "No Information Kiosks built to adjust umbrella prices." };
       }
-      const res = await this.client.executeBatch(
-        kiosks.map((k) => ({
-          action: "ridesetprice",
-          args: { ride: k.id, price: RAIN_UMBRELLA_PRICE, isPrimaryPrice: false },
-        })),
-        false,
+      const res = await this.scene("umbrella prices", () =>
+        this.act(
+          kiosks.map((k) => ({
+            action: "ridesetprice",
+            args: { ride: k.id, price: RAIN_UMBRELLA_PRICE, isPrimaryPrice: false },
+          })),
+          false,
+        ),
       );
       return res.completedCount > 0
         ? {

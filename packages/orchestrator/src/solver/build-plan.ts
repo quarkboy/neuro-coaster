@@ -48,6 +48,8 @@ export interface BuildPlan {
   footprint: TileXY[];
   /** Present when the build creates a ride; the executor creates it first. */
   ride?: { rideType: number; rideObject: number };
+  /** Present when the ride is a saved track design, under the name the game lists it by. */
+  design?: { name: string };
   steps: BuildStep[];
   queueTiles: number;
   exitTiles: number;

@@ -254,8 +254,13 @@ export function defaultTd6Price(td6: ParsedTd6): number {
   return Math.max(20, Math.round(td6.excitement / 15));
 }
 
+/**
+ * Paths are planned from the hut out to the park's paths, and built the other
+ * way round: each piece then continues from one that exists, which is the
+ * only way the game's path tools can build off the ground.
+ */
 function pathSteps(path: PlannedPathTile[], style: FootpathStyleConfig): BuildStep[] {
-  return path.map((p) => ({
+  return [...path].reverse().map((p) => ({
     kind: p.isQueue ? "queue" : "path",
     tile: { x: p.x, y: p.y },
     z: p.baseZ,
@@ -357,6 +362,7 @@ export function td6BuildPlan(
     baseZ: sitePlan.originZ,
     footprint,
     ride: { rideType: rideItem.rideType, rideObject: rideItem.objectIndex },
+    design: { name: td6.name },
     steps,
     queueTiles: sitePlan.queue.length,
     exitTiles: sitePlan.exitPath.length,

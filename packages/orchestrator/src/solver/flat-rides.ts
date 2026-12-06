@@ -31,6 +31,13 @@ export interface FlatRideSpec {
   needsEntranceExit: boolean;
   /** Default ticket/item price in tenths of a dollar. */
   defaultPrice: number;
+  /**
+   * Which sides of which footprint tiles take an entrance or exit, keyed by
+   * `"dx,dy"` with one bit per direction from the tile out to the hut. Absent
+   * when every outward side does. The game's entrance tool refuses any other
+   * spot, even though the bare action would accept it.
+   */
+  hutSides?: Record<string, number>;
 }
 
 function rectMask(x0: number, x1: number, y0: number, y1: number): RelativeTileOffset[] {
@@ -56,12 +63,26 @@ const stall = (trackType: number, defaultPrice: number): FlatRideSpec => ({
   needsEntranceExit: false,
   defaultPrice,
 });
-const ride = (trackType: number, tileMask: RelativeTileOffset[], defaultPrice: number): FlatRideSpec => ({
+const ride = (
+  trackType: number,
+  tileMask: RelativeTileOffset[],
+  defaultPrice: number,
+  hutSides?: Record<string, number>,
+): FlatRideSpec => ({
   trackType,
   tileMask,
   needsEntranceExit: true,
   defaultPrice,
+  ...(hutSides ? { hutSides } : {}),
 });
+
+// Entrance connection sides of the long thin pieces (`TED.FlatRide.h`): the
+// end tiles take no hut, and the swinging inverter ship only loads from one side.
+const SIDE_SE = 1 << 1;
+const SIDE_NW = 1 << 3;
+const SIDES_1X5 = { "-1,0": SIDE_SE | SIDE_NW, "0,0": SIDE_SE | SIDE_NW, "1,0": SIDE_SE | SIDE_NW };
+const SIDES_1X4_A = { "-1,0": SIDE_SE | SIDE_NW, "0,0": SIDE_SE | SIDE_NW };
+const SIDES_1X4_B = { "-1,0": SIDE_SE, "0,0": SIDE_SE };
 
 const T = TrackElemType;
 
@@ -94,10 +115,10 @@ export const FLAT_RIDE_SPECS: Record<number, FlatRideSpec> = {
   [RideType.FLYING_SAUCERS]: ride(T.FLAT_TRACK_4X4, MASK_4X4, 20),
   [RideType.ENTERPRISE]: ride(T.FLAT_TRACK_4X4, MASK_4X4, 25),
 
-  [RideType.SWINGING_SHIP]: ride(T.FLAT_TRACK_1X5, MASK_1X5_CENTERED, 20),
-  [RideType.SWINGING_INVERTER_SHIP]: ride(T.FLAT_TRACK_1X4_B, MASK_1X4_CENTERED, 25),
+  [RideType.SWINGING_SHIP]: ride(T.FLAT_TRACK_1X5, MASK_1X5_CENTERED, 20, SIDES_1X5),
+  [RideType.SWINGING_INVERTER_SHIP]: ride(T.FLAT_TRACK_1X4_B, MASK_1X4_CENTERED, 25, SIDES_1X4_B),
   [RideType.FERRIS_WHEEL]: ride(T.FLAT_TRACK_1X4_C, MASK_1X4_CENTERED, 15),
-  [RideType.MAGIC_CARPET]: ride(T.FLAT_TRACK_1X4_A, MASK_1X4_CENTERED, 20),
+  [RideType.MAGIC_CARPET]: ride(T.FLAT_TRACK_1X4_A, MASK_1X4_CENTERED, 20, SIDES_1X4_A),
 };
 
 /** Maximum height a ride base or hut may sit above the land beneath it. */
@@ -134,7 +155,13 @@ export interface FlatRidePlan {
  * Perimeter tiles next to the footprint that can hold an entrance/exit hut,
  * paired up preferring huts that are not adjacent to each other.
  */
-function findEntranceExitPairs(grid: TileGrid, footprint: TileXY[], baseZ: number): HutPair[] {
+function findEntranceExitPairs(
+  grid: TileGrid,
+  footprint: TileXY[],
+  baseZ: number,
+  origin: TileXY,
+  hutSides?: Record<string, number>,
+): HutPair[] {
   const fpSet = new Set(footprint.map((t) => tileKey(t.x, t.y)));
   const spots: HutSpot[] = [];
   const seen = new Set<string>();
@@ -145,6 +172,7 @@ function findEntranceExitPairs(grid: TileGrid, footprint: TileXY[], baseZ: numbe
       const ny = t.y + dy;
       const key = tileKey(nx, ny);
       if (fpSet.has(key) || seen.has(key)) continue;
+      if (hutSides && ((hutSides[`${t.x - origin.x},${t.y - origin.y}`] ?? 0) & (1 << dir)) === 0) continue;
       if (grid.hasWallBetween(t.x, t.y, dir) || grid.hasWallBetween(nx, ny, dir)) continue;
       if (!grid.isClearForBuilding(nx, ny, true)) continue;
       const tile = grid.get(nx, ny);
@@ -243,7 +271,7 @@ export function planFlatRideOrStallAtSite(
       continue;
     }
 
-    for (const pair of findEntranceExitPairs(grid, site.tiles, z)) {
+    for (const pair of findEntranceExitPairs(grid, site.tiles, z, site, spec.hutSides)) {
       const qStart = hutDoorstep(pair.entrance, z);
       const eStart = hutDoorstep(pair.exit, z);
 
@@ -311,8 +339,13 @@ function planStallFacing(
   return null;
 }
 
+/**
+ * Paths are planned from the hut out to the park's paths, and built the other
+ * way round: each piece then continues from one that exists, which is the
+ * only way the game's path tools can build off the ground.
+ */
 function pathSteps(path: PlannedPathTile[], style: FootpathStyleConfig): BuildStep[] {
-  return path.map((p) => ({
+  return [...path].reverse().map((p) => ({
     kind: p.isQueue ? "queue" : "path",
     tile: { x: p.x, y: p.y },
     z: p.baseZ,
@@ -321,10 +354,12 @@ function pathSteps(path: PlannedPathTile[], style: FootpathStyleConfig): BuildSt
   }));
 }
 
-function hutStep(hut: HutSpot, isExit: boolean): BuildStep {
+function hutStep(hut: HutSpot, isExit: boolean, baseZ: number): BuildStep {
   return {
     kind: isExit ? "exit" : "entrance",
     tile: { x: hut.x, y: hut.y },
+    // Huts sit at the ride's own height, which is what the cursor has to aim at.
+    z: baseZ,
     call: {
       action: "rideentranceexitplace",
       args: {
@@ -376,7 +411,7 @@ export function flatRideBuildPlan(
   ];
   const huts: TileXY[] = [];
   if (plan.chosenPair) {
-    steps.push(hutStep(plan.chosenPair.entrance, false), hutStep(plan.chosenPair.exit, true));
+    steps.push(hutStep(plan.chosenPair.entrance, false, plan.baseZ), hutStep(plan.chosenPair.exit, true, plan.baseZ));
     huts.push(plan.chosenPair.entrance, plan.chosenPair.exit);
   }
   steps.push(...pathSteps(plan.planExit, pathStyle), ...pathSteps(plan.planQueue, pathStyle));

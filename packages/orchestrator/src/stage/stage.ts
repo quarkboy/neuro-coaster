@@ -1,12 +1,44 @@
-import type { CameraFocusParams, TileXY } from "@neuro-coaster/protocol";
-import type { BuildStep } from "../solver/build-plan.ts";
+import type {
+  CameraFocusParams,
+  EngineActionCall,
+  EngineActionResult,
+  ExecuteBatchResult,
+  TileXY,
+} from "@neuro-coaster/protocol";
+import type { BuildPlan, BuildStep } from "../solver/build-plan.ts";
 
 export type FocusSource = "manual" | "auto";
+
+/**
+ * Why the stage is held: something is being carried out on it (`scripted`),
+ * or it is showing something while Neuro makes up her mind (`waiting`).
+ */
+export type HoldKind = "scripted" | "waiting";
 
 export interface BuildStepContext {
   index: number;
   total: number;
   signal?: AbortSignal;
+}
+
+/**
+ * A build the stage carries out itself, through the game's own windows,
+ * instead of only illustrating actions the executor runs.
+ */
+export interface StagedBuild {
+  /** The ride the windows created, when the plan has one and they got that far. */
+  readonly rideId: number | undefined;
+  /** What the stage's own clicks have cost so far (tenths of a dollar), `step` results aside. */
+  readonly cost: number;
+  /** Indexes of plan steps that are already built. */
+  readonly done: ReadonlySet<number>;
+  /**
+   * Carries out one step. Returns its result, or null to leave the step to
+   * the executor (which then presents it and runs `call` as usual).
+   */
+  step(index: number, call: EngineActionCall, ctx: BuildStepContext): Promise<EngineActionResult | null>;
+  /** Tidies up. Always called, whether the build succeeded or not. */
+  end(): Promise<void>;
 }
 
 /**
@@ -36,13 +68,39 @@ export interface Stage {
   presentBuildStep(step: BuildStep, ctx: BuildStepContext): Promise<void>;
 
   /**
+   * Offers the stage a whole build before the executor starts on it. A stage
+   * that can drive the game's windows returns a `StagedBuild`; the others
+   * leave this out or return null and only get `presentBuildStep` calls.
+   */
+  beginBuild?(plan: BuildPlan, signal?: AbortSignal): Promise<StagedBuild | null>;
+
+  /**
+   * Carries out management actions (prices, staff, loans, research, ...) in
+   * view of the audience, where the stage knows how: through the game's own
+   * windows. Same contract as `execute_batch`; whatever the stage cannot
+   * show it runs directly. A stage without this leaves the calls to the
+   * caller. Windows it opens stay open until `settle`.
+   */
+  performActions?(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal): Promise<ExecuteBatchResult>;
+
+  /** Ends a scene of `performActions` calls: puts away what they left on screen. */
+  settle?(): Promise<void>;
+
+  /**
    * Marks the stage as busy with something scripted (an open placement menu,
    * a build in progress). Auto-panning stays off until every hold is released.
    */
-  hold(reason: string): () => void;
+  hold(reason: string, kind?: HoldKind): () => void;
 
   /** Whether the auto-director may move the camera right now. */
   canAutoPan(): boolean;
+
+  /**
+   * Whether idle presence may move the cursor: nothing is being carried out.
+   * Unlike auto-panning this stays allowed while a menu waits for an answer,
+   * which is exactly when there is thinking time to fill.
+   */
+  canIdle(): boolean;
 }
 
 export interface StageTimingOptions {
@@ -57,7 +115,7 @@ export abstract class BaseStage implements Stage {
 
   private readonly manualCooldownMs: number;
   private readonly now: () => number;
-  private readonly holds = new Set<symbol>();
+  private readonly holds = new Map<symbol, HoldKind>();
   private lastManualFocusAt = -Infinity;
 
   constructor(options: StageTimingOptions = {}) {
@@ -72,9 +130,9 @@ export abstract class BaseStage implements Stage {
     await this.moveCamera(target, source);
   }
 
-  hold(_reason: string): () => void {
+  hold(_reason: string, kind: HoldKind = "scripted"): () => void {
     const token = Symbol(_reason);
-    this.holds.add(token);
+    this.holds.set(token, kind);
     return () => {
       // Leaving a scripted sequence should not be followed by an instant auto-pan.
       if (this.holds.delete(token)) {
@@ -85,6 +143,13 @@ export abstract class BaseStage implements Stage {
 
   canAutoPan(): boolean {
     return this.holds.size === 0 && this.now() - this.lastManualFocusAt >= this.manualCooldownMs;
+  }
+
+  canIdle(): boolean {
+    for (const kind of this.holds.values()) {
+      if (kind === "scripted") return false;
+    }
+    return true;
   }
 
   abstract setHighlight(tiles: TileXY[]): Promise<void>;

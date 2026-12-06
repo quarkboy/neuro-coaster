@@ -31,6 +31,16 @@ test("headless OpenRCT2 loads neuro-coaster plugin and handles IPC round-trips",
     assert.equal(ping.gameMode, "normal");
     assert.equal(ping.parkName, "Crazy Castle");
 
+    // The motor is a GUI feature: headless, it reports itself absent and animates nothing.
+    assert.deepEqual(await client.request("motor_capabilities", {}), { available: false, reason: "headless" });
+    assert.deepEqual(await client.request("motor_cursor", { id: 1, path: [{ x: 10, y: 10, durationMs: 100 }] }), {
+      accepted: false,
+      reason: "headless",
+    });
+    assert.deepEqual(await client.request("motor_inspect_window", { kind: "finances" }), { window: null });
+    assert.deepEqual(await client.request("motor_cancel", {}), { cancelled: [] });
+    await assert.rejects(client.request("motor_cursor", { id: 2, path: [{ x: Number.NaN, y: 0, durationMs: 1 }] }), /BAD_PARAMS|finite/);
+
     const snap = await client.getSnapshot();
     assert.equal(snap.mapSize.x, 100);
     assert.equal(snap.mapSize.y, 100);

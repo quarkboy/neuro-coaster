@@ -1,5 +1,5 @@
 diff --git a/src/openrct2-ui/UiContext.cpp b/src/openrct2-ui/UiContext.cpp
-index 18d6d2c..ae5cbd1 100644
+index 18d6d2c..0ad281c 100644
 --- a/src/openrct2-ui/UiContext.cpp
 +++ b/src/openrct2-ui/UiContext.cpp
 @@ -18,6 +18,7 @@
@@ -26,12 +26,70 @@ index 18d6d2c..ae5cbd1 100644
      }
  
      // Window
+@@ -254,6 +257,11 @@ public:
+     // Input
+     const CursorState* GetCursorState() override
+     {
++        // neuro-coaster patch: while captured, the virtual cursor is the pointer.
++        if (NeuroMotor::PointerCaptured())
++        {
++            _cursorState.position = { NeuroMotor::PointerX(), NeuroMotor::PointerY() };
++        }
+         return &_cursorState;
+     }
+ 
+@@ -290,6 +298,11 @@ public:
+     ScreenCoordsXY GetCursorPosition() override
+     {
+         ScreenCoordsXY cursorPosition;
++        if (NeuroMotor::PointerCaptured())
++        {
++            const auto scale = Config::Get().general.windowScale;
++            return { static_cast<int32_t>(NeuroMotor::PointerX() * scale), static_cast<int32_t>(NeuroMotor::PointerY() * scale) };
++        }
+         SDL_GetMouseState(&cursorPosition.x, &cursorPosition.y);
+         return cursorPosition;
+     }
+@@ -399,10 +412,15 @@ public:
+                     }
+                     break;
+                 case SDL_MOUSEMOTION:
++                    // neuro-coaster patch: the real mouse is ignored while the virtual cursor has the pointer.
++                    if (NeuroMotor::PointerCaptured())
++                        break;
+                     _cursorState.position = { static_cast<int32_t>(e.motion.x / Config::Get().general.windowScale),
+                                               static_cast<int32_t>(e.motion.y / Config::Get().general.windowScale) };
+                     break;
+                 case SDL_MOUSEWHEEL:
++                    if (NeuroMotor::PointerCaptured())
++                        break;
+                     if (_inGameConsole.IsOpen())
+                     {
+                         _inGameConsole.Scroll(e.wheel.y * 3); // Scroll 3 lines at a time
+@@ -412,6 +430,8 @@ public:
+                     break;
+                 case SDL_MOUSEBUTTONDOWN:
+                 {
++                    if (NeuroMotor::PointerCaptured())
++                        break;
+                     if (e.button.which == SDL_TOUCH_MOUSEID)
+                     {
+                         break;
+@@ -448,6 +468,8 @@ public:
+                 }
+                 case SDL_MOUSEBUTTONUP:
+                 {
++                    if (NeuroMotor::PointerCaptured())
++                        break;
+                     if (e.button.which == SDL_TOUCH_MOUSEID)
+                     {
+                         break;
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.cpp b/src/openrct2-ui/scripting/NeuroMotor.cpp
 new file mode 100644
-index 0000000..0f7ced1
+index 0000000..36c77cf
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.cpp
-@@ -0,0 +1,1185 @@
+@@ -0,0 +1,1822 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -44,6 +102,8 @@ index 0000000..0f7ced1
 +#include "NeuroMotor.h"
 +
 +#include "../CursorData.h"
++#include "../input/MouseInput.h"
++#include "../interface/Dropdown.h"
 +#include "../interface/Widget.h"
 +#include "../interface/Window.h"
 +#include "../windows/Windows.h"
@@ -53,21 +113,31 @@ index 0000000..0f7ced1
 +#include <cmath>
 +#include <initializer_list>
 +#include <openrct2/Context.h>
++#include <openrct2/Game.h>
 +#include <openrct2/GameState.h>
++#include <openrct2/Input.h>
 +#include <openrct2/OpenRCT2.h>
 +#include <openrct2/audio/Audio.h>
++#include <openrct2/core/String.hpp>
 +#include <openrct2/drawing/NewDrawing.h>
 +#include <openrct2/drawing/PaletteIndex.h>
 +#include <openrct2/drawing/Rectangle.h>
 +#include <openrct2/drawing/RenderTarget.h>
 +#include <openrct2/entity/EntityRegistry.h>
++#include <openrct2/entity/Guest.h>
 +#include <openrct2/entity/Staff.h>
 +#include <openrct2/interface/Cursors.h>
 +#include <openrct2/interface/Viewport.h>
 +#include <openrct2/interface/Window.h>
 +#include <openrct2/interface/WindowBase.h>
 +#include <openrct2/ride/Ride.h>
++#include <openrct2/ride/RideConstruction.h>
++#include <openrct2/ride/TrackDesign.h>
++#include <openrct2/ui/UiContext.h>
 +#include <openrct2/ui/WindowManager.h>
++#include <openrct2/world/Footpath.h>
++#include <openrct2/world/tile_element/EntranceElement.h>
++#include <openrct2/world/tile_element/TrackElement.h>
 +#include <optional>
 +#include <string>
 +#include <string_view>
@@ -79,6 +149,8 @@ index 0000000..0f7ced1
 +    using Clock = std::chrono::steady_clock;
 +
 +    constexpr int32_t kCursorSize = 32;
++    // The script re-asserts the capture while it wants it; a script that dies lets go by itself.
++    constexpr double kCaptureLeaseMs = 2000.0;
 +    constexpr double kRippleMs = 180.0;
 +    constexpr int32_t kRippleStartRadius = 3;
 +    constexpr int32_t kRippleEndRadius = 14;
@@ -302,6 +374,14 @@ index 0000000..0f7ced1
 +        CameraPan pan;
 +        uint32_t panId{};
 +        WidgetPress widgetPress;
++
++        bool captured{};
++        Clock::time_point captureExpiresAt;
++        /** Whether a left press sent to the game is still waiting for its release. */
++        bool buttonDown{};
++
++        std::optional<int32_t> forcedZ;
++        uint8_t forcedPathSlope{};
 +    };
 +
 +    static MotorState _state;
@@ -346,6 +426,68 @@ index 0000000..0f7ced1
 +
 +#pragma endregion
 +
++#pragma region Pointer capture
++
++    bool PointerCaptured()
++    {
++        return _state.captured;
++    }
++
++    int32_t PointerX()
++    {
++        return CursorScreenPos().x;
++    }
++
++    int32_t PointerY()
++    {
++        return CursorScreenPos().y;
++    }
++
++    std::optional<int32_t> ForcedPlacementZ()
++    {
++        return _state.forcedZ;
++    }
++
++    uint8_t ForcedPathSlope()
++    {
++        return _state.forcedPathSlope;
++    }
++
++    static ScreenCoordsXY ClampedPointer()
++    {
++        const auto pos = CursorScreenPos();
++        return { std::clamp(pos.x, 0, std::max(0, ContextGetWidth() - 1)),
++                 std::clamp(pos.y, 0, std::max(0, ContextGetHeight() - 1)) };
++    }
++
++    static void SendButton(bool down)
++    {
++        if (!_state.captured || _state.buttonDown == down)
++            return;
++        _state.buttonDown = down;
++        StoreMouseInput(down ? MouseState::leftPress : MouseState::leftRelease, ClampedPointer());
++    }
++
++    static void SetCaptured(bool captured)
++    {
++        if (captured)
++        {
++            _state.captured = true;
++            _state.captureExpiresAt = Clock::now()
++                + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(kCaptureLeaseMs));
++            return;
++        }
++        if (!_state.captured)
++            return;
++        // The game must not be left believing the button is held.
++        SendButton(false);
++        _state.captured = false;
++        _state.forcedZ.reset();
++        _state.forcedPathSlope = 0;
++    }
++
++#pragma endregion
++
 +#pragma region Animation
 +
 +    static void StepCursor(Clock::time_point now)
@@ -369,6 +511,7 @@ index 0000000..0f7ced1
 +        {
 +            _state.pressed = false;
 +            _state.autoReleaseAt.reset();
++            SendButton(false);
 +        }
 +        if (_state.rippleActive && ElapsedMs(_state.rippleStart, now) >= kRippleMs)
 +        {
@@ -449,6 +592,10 @@ index 0000000..0f7ced1
 +
 +    void Update()
 +    {
++        if (_state.captured && (Clock::now() >= _state.captureExpiresAt || gLegacyScene != LegacyScene::playing))
++        {
++            SetCaptured(false);
++        }
 +        if (_state.widgetPress.active && Clock::now() >= _state.widgetPress.releaseAt)
 +        {
 +            FinishWidgetPress();
@@ -558,7 +705,9 @@ index 0000000..0f7ced1
 +        if (!_state.visible || gLegacyScene != LegacyScene::playing)
 +            return;
 +
-+        const auto& bitmap = GetCursorBitmap(_state.cursor);
++        // While captured the game picks the cursor, exactly as it does for the real mouse.
++        const auto shown = _state.captured ? GetContext()->GetUiContext().GetCursor() : _state.cursor;
++        const auto& bitmap = GetCursorBitmap(shown);
 +        const int32_t pressOffset = _state.pressed ? 1 : 0;
 +        const auto pos = CursorScreenPos();
 +        const ScreenCoordsXY origin{ pos.x - bitmap.HotSpot.X + pressOffset, pos.y - bitmap.HotSpot.Y + pressOffset };
@@ -584,6 +733,8 @@ index 0000000..0f7ced1
 +
 +    static void PressCursor(bool sound, std::optional<double> holdMs)
 +    {
++        // A press that is still down is let go first, so the game sees matched pairs.
++        SendButton(false);
 +        _state.pressed = true;
 +        _state.autoReleaseAt.reset();
 +        if (holdMs.has_value())
@@ -596,6 +747,7 @@ index 0000000..0f7ced1
 +        {
 +            PlayClick(CursorScreenPos().x);
 +        }
++        SendButton(true);
 +    }
 +
 +    static void CancelAnimations()
@@ -622,9 +774,28 @@ index 0000000..0f7ced1
 +        { "staff", WindowClass::peep, Windows::NeuroMotorStaffWidgets },
 +        { "finances", WindowClass::finances, Windows::NeuroMotorFinancesWidgets },
 +        { "research", WindowClass::research, Windows::NeuroMotorResearchWidgets },
-+        { "construct_ride", WindowClass::constructRide, nullptr },
-+        { "footpath", WindowClass::footpath, nullptr },
-+        { "park", WindowClass::parkInformation, nullptr },
++        { "construct_ride", WindowClass::constructRide, Windows::NeuroMotorNewRideWidgets },
++        { "track_list", WindowClass::trackDesignList, Windows::NeuroMotorTrackListWidgets },
++        { "track_place", WindowClass::trackDesignPlace, Windows::NeuroMotorTrackPlaceWidgets },
++        { "ride_construction", WindowClass::rideConstruction, Windows::NeuroMotorRideConstructionWidgets },
++        { "footpath", WindowClass::footpath, Windows::NeuroMotorFootpathWidgets },
++        { "park", WindowClass::parkInformation, Windows::NeuroMotorParkWidgets },
++        { "error", WindowClass::error, nullptr },
++        { "dropdown", WindowClass::dropdown, nullptr },
++        // Shares its class with "staff"; the two are told apart by the entity the window is for.
++        { "guest", WindowClass::peep, Windows::NeuroMotorGuestWidgets },
++        { "guest_list", WindowClass::guestList, Windows::NeuroMotorGuestListWidgets },
++        { "ride_list", WindowClass::rideList, Windows::NeuroMotorRideListWidgets },
++        { "new_campaign", WindowClass::newCampaign, Windows::NeuroMotorNewCampaignWidgets },
++        { "text_input", WindowClass::textinput, Windows::NeuroMotorTextInputWidgets },
++        { "ride_prompt", WindowClass::demolishRidePrompt, Windows::NeuroMotorRidePromptWidgets },
++        { "staff_fire_prompt", WindowClass::firePrompt, Windows::NeuroMotorStaffFirePromptWidgets },
++        { "land", WindowClass::land, Windows::NeuroMotorLandWidgets },
++        { "water", WindowClass::water, Windows::NeuroMotorWaterWidgets },
++        { "clear_scenery", WindowClass::clearScenery, Windows::NeuroMotorClearSceneryWidgets },
++        { "scenery", WindowClass::scenery, Windows::NeuroMotorSceneryWidgets },
++        { "news", WindowClass::recentNews, Windows::NeuroMotorNewsWidgets },
++        { "map", WindowClass::map, Windows::NeuroMotorMapWidgets },
 +    };
 +
 +    static const WindowKind* FindWindowKind(std::string_view name)
@@ -644,13 +815,27 @@ index 0000000..0f7ced1
 +        return getGameState().entities.tryGetEntity<Staff>(EntityId::FromUnderlying(static_cast<uint16_t>(id)));
 +    }
 +
++    static Guest* FindGuest(int32_t id)
++    {
++        if (id < 0 || id >= static_cast<int32_t>(EntityId::GetNull().ToUnderlying()))
++            return nullptr;
++        return getGameState().entities.tryGetEntity<Guest>(EntityId::FromUnderlying(static_cast<uint16_t>(id)));
++    }
++
++    static bool IsGuestKind(const WindowKind& kind)
++    {
++        return kind.name == "guest";
++    }
++
 +    static WindowBase* FindWindow(const WindowKind& kind, std::optional<int32_t> number)
 +    {
 +        auto* windowMgr = GetWindowManager();
 +        if (kind.cls == WindowClass::peep)
 +        {
-+            // The class is shared with guest windows, so a staff window is only matched by its entity.
-+            if (!number.has_value() || FindStaff(*number) == nullptr)
++            // Staff and guest windows share the class, so one is only matched by its entity.
++            if (!number.has_value())
++                return nullptr;
++            if (IsGuestKind(kind) ? FindGuest(*number) == nullptr : FindStaff(*number) == nullptr)
 +                return nullptr;
 +        }
 +        if (number.has_value())
@@ -715,9 +900,35 @@ index 0000000..0f7ced1
 +            }
 +            case WindowClass::peep:
 +            {
++                if (IsGuestKind(kind))
++                {
++                    auto* guest = id.has_value() ? FindGuest(*id) : nullptr;
++                    return guest != nullptr ? Windows::GuestOpen(guest) : nullptr;
++                }
 +                auto* staff = id.has_value() ? FindStaff(*id) : nullptr;
 +                return staff != nullptr ? Windows::StaffOpen(staff) : nullptr;
 +            }
++            case WindowClass::rideList:
++                return Windows::RideListOpen();
++            case WindowClass::guestList:
++                return Windows::GuestListOpen();
++            // These live only as long as their tool, so they are opened the way their toolbar buttons do it.
++            case WindowClass::land:
++                Windows::ToggleLandWindow();
++                return windowMgr->FindByClass(kind.cls);
++            case WindowClass::water:
++                Windows::ToggleWaterWindow();
++                return windowMgr->FindByClass(kind.cls);
++            case WindowClass::clearScenery:
++                Windows::ToggleClearSceneryWindow();
++                return windowMgr->FindByClass(kind.cls);
++            case WindowClass::scenery:
++                Windows::ToggleSceneryWindow();
++                return windowMgr->FindByClass(kind.cls);
++            case WindowClass::recentNews:
++                return Windows::NewsOpen();
++            case WindowClass::map:
++                return Windows::MapOpen();
 +            case WindowClass::staffList:
 +                return Windows::StaffListOpen();
 +            case WindowClass::finances:
@@ -753,6 +964,35 @@ index 0000000..0f7ced1
 +        w->onMouseUp(index);
 +    }
 +
++    void ClipListItem(
++        ListItem& item, const WindowBase& w, const Widget& list, int32_t left, int32_t top, int32_t width, int32_t height)
++    {
++        const int32_t viewLeft = w.windowPos.x + list.left + 1;
++        const int32_t viewTop = w.windowPos.y + list.top + 1;
++        const int32_t viewRight = w.windowPos.x + list.right - 1 - kScrollBarWidth - 1;
++        const int32_t viewBottom = w.windowPos.y + list.bottom - 1;
++        item.rect = { std::max(left, viewLeft), std::max(top, viewTop), std::min(left + width - 1, viewRight),
++                      std::min(top + height - 1, viewBottom) };
++        item.visible = item.rect.right - item.rect.left >= 8 && item.rect.bottom - item.rect.top >= std::min(height, 12) - 2;
++    }
++
++    /** The kind of an open window, or null when this API has no name for it. */
++    static const WindowKind* KindOfWindow(WindowClass cls, int32_t number)
++    {
++        if (cls == WindowClass::peep)
++        {
++            if (FindStaff(number) != nullptr)
++                return FindWindowKind("staff");
++            return FindGuest(number) != nullptr ? FindWindowKind("guest") : nullptr;
++        }
++        for (const auto& kind : kWindowKinds)
++        {
++            if (kind.cls == cls)
++                return &kind;
++        }
++        return nullptr;
++    }
++
 +#pragma endregion
 +} // namespace OpenRCT2::Ui::NeuroMotor
 +
@@ -765,7 +1005,7 @@ index 0000000..0f7ced1
 +
 +namespace OpenRCT2::Scripting
 +{
-+    constexpr int32_t kNeuroMotorApiVersion = 1;
++    constexpr int32_t kNeuroMotorApiVersion = 3;
 +
 +    static std::optional<double> OptionalNumber(JSContext* ctx, JSValue obj, const char* property)
 +    {
@@ -841,7 +1081,23 @@ index 0000000..0f7ced1
 +        SetInt(ctx, obj, "y", w.windowPos.y);
 +        SetInt(ctx, obj, "width", w.width);
 +        SetInt(ctx, obj, "height", w.height);
-+        SetInt(ctx, obj, "page", w.page);
++        int32_t page = w.page;
++        if (kind.cls == WindowClass::staffList)
++        {
++            // The staff list keeps its tab to itself.
++            page = Windows::NeuroMotorStaffListTab(w);
++        }
++        else if (kind.cls == WindowClass::guestList || kind.cls == WindowClass::map)
++        {
++            // So do these; their tab is the one drawn pressed.
++            for (int32_t tab = 0; tab < 2; tab++)
++            {
++                const auto key = ResolveWidget(kind, w, "tab_" + std::to_string(tab + 1));
++                if (key.has_value() && key->index < w.widgets.size() && widgetIsPressed(w, key->index))
++                    page = tab;
++            }
++        }
++        SetInt(ctx, obj, "page", page);
 +        return obj;
 +    }
 +
@@ -862,6 +1118,12 @@ index 0000000..0f7ced1
 +            JS_CFUNC_DEF("inspectWindow", 2, ScNeuroMotor::inspectWindow),
 +            JS_CFUNC_DEF("clickWidget", 4, ScNeuroMotor::clickWidget),
 +            JS_CFUNC_DEF("worldToScreen", 1, ScNeuroMotor::worldToScreen),
++            JS_CFUNC_DEF("capture", 1, ScNeuroMotor::capture),
++            JS_CFUNC_DEF("setPlacement", 1, ScNeuroMotor::setPlacement),
++            JS_CFUNC_DEF("uiState", 0, ScNeuroMotor::uiState),
++            JS_CFUNC_DEF("locate", 2, ScNeuroMotor::locate),
++            JS_CFUNC_DEF("pick", 1, ScNeuroMotor::pick),
++            JS_CFUNC_DEF("typeText", 1, ScNeuroMotor::typeText),
 +        };
 +        RegisterBase(ctx, "NeuroMotor", nullptr, funcs);
 +    }
@@ -890,6 +1152,7 @@ index 0000000..0f7ced1
 +        SetBool(ctx, obj, "panning", _state.pan.active);
 +        JS_SetPropertyStr(ctx, obj, "panId", JS_NewUint32(ctx, _state.panId));
 +        SetBool(ctx, obj, "widgetPressed", _state.widgetPress.active);
++        SetBool(ctx, obj, "captured", _state.captured);
 +        SetInt(ctx, obj, "screenWidth", ContextGetWidth());
 +        SetInt(ctx, obj, "screenHeight", ContextGetHeight());
 +        return obj;
@@ -960,7 +1223,7 @@ index 0000000..0f7ced1
 +    JSValue ScNeuroMotor::press(JSContext* ctx, JSValue, int argc, JSValue* argv)
 +    {
 +        JSValue options = OptionsArg(argc, argv, 0);
-+        PressCursor(OptionalBool(ctx, options, "sound").value_or(true), std::nullopt);
++        PressCursor(OptionalBool(ctx, options, "sound").value_or(!_state.captured), std::nullopt);
 +        return JS_UNDEFINED;
 +    }
 +
@@ -968,6 +1231,7 @@ index 0000000..0f7ced1
 +    {
 +        _state.pressed = false;
 +        _state.autoReleaseAt.reset();
++        SendButton(false);
 +        return JS_UNDEFINED;
 +    }
 +
@@ -975,7 +1239,7 @@ index 0000000..0f7ced1
 +    {
 +        JSValue options = OptionsArg(argc, argv, 0);
 +        const double holdMs = std::max(0.0, OptionalNumber(ctx, options, "holdMs").value_or(60.0));
-+        PressCursor(OptionalBool(ctx, options, "sound").value_or(true), holdMs);
++        PressCursor(OptionalBool(ctx, options, "sound").value_or(!_state.captured), holdMs);
 +        return JS_UNDEFINED;
 +    }
 +
@@ -1214,15 +1478,446 @@ index 0000000..0f7ced1
 +        SetBool(ctx, obj, "visible", viewport.ContainsScreen(screen));
 +        return obj;
 +    }
++
++    JSValue ScNeuroMotor::capture(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        const bool wanted = argc >= 1 && JS_ToBool(ctx, argv[0]) > 0;
++        if (wanted && (gLegacyScene != LegacyScene::playing || WindowGetMain() == nullptr))
++            return JS_FALSE;
++        SetCaptured(wanted);
++        if (wanted)
++        {
++            _state.visible = true;
++        }
++        return JS_NewBool(ctx, _state.captured);
++    }
++
++    JSValue ScNeuroMotor::setPlacement(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        JSValue options = OptionsArg(argc, argv, 0);
++        const auto z = OptionalNumber(ctx, options, "z");
++        if (!z.has_value())
++        {
++            _state.forcedZ.reset();
++            _state.forcedPathSlope = 0;
++            return JS_UNDEFINED;
++        }
++        _state.forcedZ = static_cast<int32_t>(std::lround(*z));
++        _state.forcedPathSlope = static_cast<uint8_t>(
++            static_cast<int32_t>(std::lround(OptionalNumber(ctx, options, "pathSlope").value_or(0.0))) & 7);
++        return JS_UNDEFINED;
++    }
++
++    JSValue ScNeuroMotor::uiState(JSContext* ctx, JSValue, int, JSValue*)
++    {
++        auto* windowMgr = GetWindowManager();
++        JSValue obj = JS_NewObject(ctx);
++        SetBool(ctx, obj, "captured", _state.captured);
++        SetInt(ctx, obj, "rotation", GetCurrentRotation());
++        SetBool(ctx, obj, "paused", GameIsPaused());
++
++        // The tool is what a click in the world will do right now.
++        if (gInputFlags.has(InputFlag::toolActive))
++        {
++            JSValue tool = JS_NewObject(ctx);
++            const auto* kind = KindOfWindow(
++                gCurrentToolWidget.windowClassification, static_cast<int32_t>(gCurrentToolWidget.windowNumber));
++            JS_SetPropertyStr(ctx, tool, "window", kind != nullptr ? JSFromStdString(ctx, kind->name) : JS_NULL);
++            SetInt(ctx, tool, "windowNumber", static_cast<int32_t>(gCurrentToolWidget.windowNumber));
++            SetInt(ctx, tool, "widget", gCurrentToolWidget.widgetIndex);
++            if (kind != nullptr && kind->widgets != nullptr)
++            {
++                const auto* toolWindow = windowMgr->FindByNumber(
++                    gCurrentToolWidget.windowClassification, gCurrentToolWidget.windowNumber);
++                for (const auto& key : kind->widgets())
++                {
++                    // Indices are reused between pages, so the page has to match as well.
++                    if (key.index == gCurrentToolWidget.widgetIndex
++                        && (key.page == kAnyPage || toolWindow == nullptr || key.page == toolWindow->page))
++                    {
++                        JS_SetPropertyStr(ctx, tool, "key", JS_NewString(ctx, key.name));
++                        break;
++                    }
++                }
++            }
++            JS_SetPropertyStr(ctx, obj, "tool", tool);
++        }
++        else
++        {
++            JS_SetPropertyStr(ctx, obj, "tool", JS_NULL);
++        }
++
++        if (windowMgr->FindByClass(WindowClass::rideConstruction) != nullptr)
++        {
++            JSValue construction = JS_NewObject(ctx);
++            SetInt(ctx, construction, "ride", _currentRideIndex.IsNull() ? -1 : _currentRideIndex.ToUnderlying());
++            SetInt(ctx, construction, "direction", _currentTrackPieceDirection & 3);
++            SetBool(ctx, construction, "placing", _rideConstructionState == RideConstructionState::place);
++            const bool huts = _rideConstructionState == RideConstructionState::entranceExit;
++            JS_SetPropertyStr(
++                ctx, construction, "hut",
++                huts ? JS_NewString(ctx, gRideEntranceExitPlaceType == EntranceType::rideExit ? "exit" : "entrance") : JS_NULL);
++            JS_SetPropertyStr(ctx, obj, "construction", construction);
++        }
++        else
++        {
++            JS_SetPropertyStr(ctx, obj, "construction", JS_NULL);
++        }
++
++        if (windowMgr->FindByClass(WindowClass::trackDesignPlace) != nullptr)
++        {
++            JSValue design = JS_NewObject(ctx);
++            SetInt(ctx, design, "direction", _currentTrackPieceDirection & 3);
++            JS_SetPropertyStr(ctx, obj, "trackPlace", design);
++        }
++        else
++        {
++            JS_SetPropertyStr(ctx, obj, "trackPlace", JS_NULL);
++        }
++        SetBool(ctx, obj, "designScenery", !gTrackDesignSceneryToggle);
++        SetInt(ctx, obj, "currentRide", _currentRideIndex.IsNull() ? -1 : _currentRideIndex.ToUnderlying());
++
++        JSValue path = JS_NewObject(ctx);
++        SetBool(ctx, path, "queue", gFootpathSelection.isQueueSelected);
++        const bool legacy = gFootpathSelection.legacyPath != kObjectEntryIndexNull;
++        SetBool(ctx, path, "legacy", legacy);
++        SetInt(ctx, path, "surface", legacy ? gFootpathSelection.legacyPath : gFootpathSelection.normalSurface);
++        SetInt(ctx, path, "queueSurface", legacy ? gFootpathSelection.legacyPath : gFootpathSelection.queueSurface);
++        SetInt(ctx, path, "railings", gFootpathSelection.railings);
++        {
++            static constexpr const char* kModes[] = { "land", "drag", "bridge_pick", "bridge" };
++            const auto build = Windows::NeuroMotorFootpathBuildState(windowMgr->FindByClass(WindowClass::footpath));
++            if (build.open)
++            {
++                JS_SetPropertyStr(ctx, path, "mode", JS_NewString(ctx, kModes[build.mode & 3]));
++                JSValue from = JS_NewObject(ctx);
++                SetInt(ctx, from, "x", build.fromX);
++                SetInt(ctx, from, "y", build.fromY);
++                SetInt(ctx, from, "z", build.fromZ);
++                JS_SetPropertyStr(ctx, path, "from", from);
++                SetInt(ctx, path, "direction", build.direction);
++                SetInt(ctx, path, "slope", build.slope);
++            }
++            else
++            {
++                JS_SetPropertyStr(ctx, path, "mode", JS_NULL);
++            }
++            if (build.open && build.hasGhost)
++            {
++                JSValue ghost = JS_NewObject(ctx);
++                SetInt(ctx, ghost, "x", build.ghostX);
++                SetInt(ctx, ghost, "y", build.ghostY);
++                SetInt(ctx, ghost, "z", build.ghostZ);
++                SetInt(ctx, ghost, "slope", build.ghostSlope);
++                JS_SetPropertyStr(ctx, path, "ghost", ghost);
++            }
++            else
++            {
++                JS_SetPropertyStr(ctx, path, "ghost", JS_NULL);
++            }
++        }
++        JS_SetPropertyStr(ctx, obj, "path", path);
++
++        // The see-through options of the toolbar's view menu.
++        JSValue seeThrough = JS_NewObject(ctx);
++        if (const auto* mainWindow = WindowGetMain(); mainWindow != nullptr && mainWindow->viewport != nullptr)
++        {
++            const auto& flags = mainWindow->viewport->flags;
++            SetBool(ctx, seeThrough, "rides", flags.has(ViewportFlag::hideRides));
++            SetBool(ctx, seeThrough, "vehicles", flags.has(ViewportFlag::hideVehicles));
++            SetBool(ctx, seeThrough, "vegetation", flags.has(ViewportFlag::hideVegetation));
++            SetBool(ctx, seeThrough, "scenery", flags.has(ViewportFlag::hideScenery));
++            SetBool(ctx, seeThrough, "paths", flags.has(ViewportFlag::hidePaths));
++            SetBool(ctx, seeThrough, "supports", flags.has(ViewportFlag::hideSupports));
++        }
++        JS_SetPropertyStr(ctx, obj, "seeThrough", seeThrough);
++
++        if (windowMgr->FindByClass(WindowClass::dropdown) != nullptr)
++        {
++            JSValue dropdown = JS_NewObject(ctx);
++            SetInt(ctx, dropdown, "count", Windows::gDropdown.numItems);
++            SetInt(ctx, dropdown, "defaultIndex", Windows::gDropdown.defaultIndex);
++            JSValue items = JS_NewArray(ctx);
++            const int32_t count = std::clamp(Windows::gDropdown.numItems, 0, Dropdown::kItemsMaxSize);
++            for (int32_t i = 0; i < count; i++)
++            {
++                const auto& item = Windows::gDropdown.items[i];
++                JSValue entry = JS_NewObject(ctx);
++                JS_SetPropertyStr(ctx, entry, "text", JS_NewString(ctx, item.text));
++                JS_SetPropertyStr(ctx, entry, "value", JS_NewUint32(ctx, item.value));
++                SetBool(ctx, entry, "checked", item.isChecked());
++                SetBool(ctx, entry, "disabled", item.isDisabled());
++                SetBool(ctx, entry, "separator", item.isSeparator());
++                JS_SetPropertyUint32(ctx, items, static_cast<uint32_t>(i), entry);
++            }
++            JS_SetPropertyStr(ctx, dropdown, "items", items);
++            JS_SetPropertyStr(ctx, obj, "dropdown", dropdown);
++        }
++        else
++        {
++            JS_SetPropertyStr(ctx, obj, "dropdown", JS_NULL);
++        }
++
++        // The prompt that renames things.
++        if (const auto prompt = Windows::NeuroMotorTextPromptState(); prompt.has_value())
++        {
++            JSValue textInput = JS_NewObject(ctx);
++            JS_SetPropertyStr(ctx, textInput, "text", JSFromStdString(ctx, prompt->text));
++            SetInt(ctx, textInput, "maxLength", prompt->maxLength);
++            JS_SetPropertyStr(ctx, obj, "textInput", textInput);
++        }
++        else
++        {
++            JS_SetPropertyStr(ctx, obj, "textInput", JS_NULL);
++        }
++        SetInt(ctx, obj, "speed", gGameSpeed);
++
++        SetBool(ctx, obj, "errorOpen", windowMgr->FindByClass(WindowClass::error) != nullptr);
++        if (_state.forcedZ.has_value())
++        {
++            JSValue placement = JS_NewObject(ctx);
++            SetInt(ctx, placement, "z", *_state.forcedZ);
++            SetInt(ctx, placement, "pathSlope", _state.forcedPathSlope);
++            JS_SetPropertyStr(ctx, obj, "placement", placement);
++        }
++        else
++        {
++            JS_SetPropertyStr(ctx, obj, "placement", JS_NULL);
++        }
++        return obj;
++    }
++
++    static JSValue DescribeRect(JSContext* ctx, JSValue obj, const NeuroMotor::Rect& rect)
++    {
++        SetInt(ctx, obj, "left", rect.left);
++        SetInt(ctx, obj, "top", rect.top);
++        SetInt(ctx, obj, "right", rect.right);
++        SetInt(ctx, obj, "bottom", rect.bottom);
++        return obj;
++    }
++
++    JSValue ScNeuroMotor::locate(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        const auto* kind = WindowKindArg(ctx, argc, argv);
++        if (kind == nullptr)
++            return JS_EXCEPTION;
++        JSValue query = OptionsArg(argc, argv, 1);
++        const bool scroll = OptionalBool(ctx, query, "scroll").value_or(false);
++        auto* windowMgr = GetWindowManager();
++
++        if (kind->cls == WindowClass::dropdown)
++        {
++            // Either an entry by position, or the entry that selects a footpath object.
++            int32_t index = -1;
++            if (const auto direct = OptionalNumber(ctx, query, "index"); direct.has_value())
++            {
++                index = static_cast<int32_t>(std::lround(*direct));
++            }
++            else if (const auto viewOption = OptionalString(ctx, query, "viewOption"); viewOption.has_value())
++            {
++                // Only meaningful while the toolbar's view menu is the open dropdown.
++                index = Windows::NeuroMotorViewMenuIndex(*viewOption);
++            }
++            else if (const auto text = OptionalString(ctx, query, "text"); text.has_value())
++            {
++                // The entry that reads exactly this, whatever its case.
++                for (int32_t i = 0; i < std::clamp(Windows::gDropdown.numItems, 0, Dropdown::kItemsMaxSize); i++)
++                {
++                    const auto& item = Windows::gDropdown.items[i];
++                    if (!item.isSeparator() && String::iequals(item.text, *text))
++                    {
++                        index = i;
++                        break;
++                    }
++                }
++            }
++            else if (const auto value = OptionalNumber(ctx, query, "value"); value.has_value())
++            {
++                const auto wanted = static_cast<uint32_t>(std::lround(*value));
++                for (int32_t i = 0; i < std::clamp(Windows::gDropdown.numItems, 0, Dropdown::kItemsMaxSize); i++)
++                {
++                    const auto& item = Windows::gDropdown.items[i];
++                    if (!item.isSeparator() && item.value == wanted)
++                    {
++                        index = i;
++                        break;
++                    }
++                }
++            }
++            else if (const auto pathObject = OptionalNumber(ctx, query, "pathObject"); pathObject.has_value())
++            {
++                auto* footpath = windowMgr->FindByClass(WindowClass::footpath);
++                if (footpath != nullptr)
++                {
++                    index = Windows::NeuroMotorFootpathDropdownIndex(
++                        *footpath, OptionalBool(ctx, query, "legacy").value_or(false),
++                        static_cast<uint16_t>(std::lround(*pathObject)));
++                }
++            }
++            const auto rect = Windows::NeuroMotorDropdownItemRect(index);
++            if (!rect.has_value())
++                return JS_NULL;
++            JSValue obj = JS_NewObject(ctx);
++            SetInt(ctx, obj, "page", 0);
++            SetInt(ctx, obj, "index", index);
++            SetBool(ctx, obj, "visible", true);
++            const auto& item = Windows::gDropdown.items[index];
++            SetBool(ctx, obj, "ready", !item.isSeparator() && !item.isDisabled());
++            return DescribeRect(ctx, obj, *rect);
++        }
++
++        auto* w = windowMgr->FindByClass(kind->cls);
++        if (w == nullptr)
++            return JS_NULL;
++
++        std::optional<NeuroMotor::ListItem> item;
++        if (kind->cls == WindowClass::constructRide)
++        {
++            const auto rideType = OptionalNumber(ctx, query, "rideType");
++            if (!rideType.has_value() || *rideType < 0)
++            {
++                JS_ThrowTypeError(ctx, "locate('construct_ride') expects { rideType, rideObject }");
++                return JS_EXCEPTION;
++            }
++            item = Windows::NeuroMotorNewRideLocate(
++                *w, static_cast<uint16_t>(std::lround(*rideType)),
++                static_cast<uint16_t>(std::lround(OptionalNumber(ctx, query, "rideObject").value_or(65535.0))), scroll);
++        }
++        else if (kind->cls == WindowClass::trackDesignList)
++        {
++            const auto name = OptionalString(ctx, query, "name");
++            if (!name.has_value())
++            {
++                JS_ThrowTypeError(ctx, "locate('track_list') expects { name }");
++                return JS_EXCEPTION;
++            }
++            item = Windows::NeuroMotorTrackListLocate(*w, *name, scroll);
++        }
++        else if (kind->cls == WindowClass::staffList || kind->cls == WindowClass::rideList)
++        {
++            const auto id = OptionalNumber(ctx, query, "id");
++            if (!id.has_value())
++            {
++                JS_ThrowTypeError(ctx, "locate('%s') expects { id }", std::string(kind->name).c_str());
++                return JS_EXCEPTION;
++            }
++            const auto wanted = static_cast<int32_t>(std::lround(*id));
++            item = kind->cls == WindowClass::staffList ? Windows::NeuroMotorStaffListLocate(*w, wanted, scroll)
++                                                       : Windows::NeuroMotorRideListLocate(*w, wanted, scroll);
++        }
++        else
++        {
++            JS_ThrowRangeError(ctx, "Window kind '%s' has no list to search", std::string(kind->name).c_str());
++            return JS_EXCEPTION;
++        }
++
++        if (!item.has_value())
++            return JS_NULL;
++        JSValue obj = JS_NewObject(ctx);
++        SetInt(ctx, obj, "page", item->page);
++        SetInt(ctx, obj, "index", item->index);
++        SetBool(ctx, obj, "visible", item->index >= 0 && item->visible);
++        SetBool(ctx, obj, "ready", item->ready);
++        if (item->index >= 0)
++        {
++            DescribeRect(ctx, obj, item->rect);
++        }
++        return obj;
++    }
++
++    JSValue ScNeuroMotor::pick(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        JSValue options = OptionsArg(argc, argv, 0);
++        const auto x = OptionalNumber(ctx, options, "x");
++        const auto y = OptionalNumber(ctx, options, "y");
++        if (!x.has_value() || !y.has_value())
++        {
++            JS_ThrowTypeError(ctx, "pick expects { x, y }");
++            return JS_EXCEPTION;
++        }
++
++        static constexpr std::string_view kNames[] = {
++            "none",   "terrain",       "entity",        "ride", "water",         "scenery", "footpath",
++            "path_addition", "park_entrance", "wall", "large_scenery", "label",   "banner",
++        };
++        constexpr ViewportInteractionItems kEverythingSolid = {
++            ViewportInteractionItem::terrain,      ViewportInteractionItem::ride,         ViewportInteractionItem::water,
++            ViewportInteractionItem::scenery,      ViewportInteractionItem::footpath,     ViewportInteractionItem::pathAddition,
++            ViewportInteractionItem::parkEntrance, ViewportInteractionItem::wall,         ViewportInteractionItem::largeScenery,
++        };
++        const ScreenCoordsXY screen{ static_cast<int32_t>(std::lround(*x)), static_cast<int32_t>(std::lround(*y)) };
++        // People are left out unless asked for: the construction tools click straight through them.
++        auto wanted = kEverythingSolid;
++        if (OptionalBool(ctx, options, "entities").value_or(false))
++        {
++            wanted.set(ViewportInteractionItem::entity);
++        }
++        const auto info = GetMapCoordinatesFromPos(screen, wanted);
++        const auto type = static_cast<size_t>(info.interactionType);
++
++        JSValue obj = JS_NewObject(ctx);
++        JS_SetPropertyStr(ctx, obj, "type", JSFromStdString(ctx, type < std::size(kNames) ? kNames[type] : kNames[0]));
++        const auto* under = GetWindowManager()->FindFromPoint(screen);
++        SetBool(ctx, obj, "overWorld", under != nullptr && under == WindowGetMain());
++        if (under != nullptr && under != WindowGetMain())
++        {
++            // Which window is in the way, when it is one this API can name.
++            const auto* cover = KindOfWindow(under->classification, static_cast<int32_t>(under->number));
++            if (cover != nullptr)
++            {
++                JS_SetPropertyStr(ctx, obj, "window", JSFromStdString(ctx, cover->name));
++                SetInt(ctx, obj, "windowNumber", static_cast<int32_t>(under->number));
++            }
++        }
++        if (info.interactionType != ViewportInteractionItem::none)
++        {
++            SetInt(ctx, obj, "x", info.Loc.x);
++            SetInt(ctx, obj, "y", info.Loc.y);
++            if (info.interactionType == ViewportInteractionItem::entity && info.Entity != nullptr)
++            {
++                const auto id = static_cast<int32_t>(info.Entity->id.ToUnderlying());
++                SetInt(ctx, obj, "entity", id);
++                JS_SetPropertyStr(
++                    ctx, obj, "entityType",
++                    JS_NewString(ctx, FindStaff(id) != nullptr ? "staff" : FindGuest(id) != nullptr ? "guest" : "other"));
++                SetInt(ctx, obj, "z", info.Entity->z);
++            }
++            else if (info.Element != nullptr)
++            {
++                SetInt(ctx, obj, "z", info.Element->getBaseZ());
++                // A preview piece, which is not really there.
++                SetBool(ctx, obj, "ghost", info.Element->isGhost());
++                // Whose it is, for the things a click opens a ride window for.
++                RideId ride = RideId::GetNull();
++                if (const auto* track = info.Element->asTrack(); track != nullptr)
++                    ride = track->getRideIndex();
++                else if (const auto* entrance = info.Element->asEntrance(); entrance != nullptr)
++                    ride = entrance->getRideIndex();
++                if (!ride.IsNull())
++                    SetInt(ctx, obj, "ride", ride.ToUnderlying());
++            }
++        }
++        return obj;
++    }
++
++    JSValue ScNeuroMotor::typeText(JSContext* ctx, JSValue, int argc, JSValue* argv)
++    {
++        if (argc < 1 || !JS_IsString(argv[0]))
++        {
++            JS_ThrowTypeError(ctx, "typeText expects the text the prompt should hold");
++            return JS_EXCEPTION;
++        }
++        return JS_NewBool(ctx, Windows::NeuroMotorTextPromptSet(JSToStdString(ctx, argv[0])));
++    }
 +} // namespace OpenRCT2::Scripting
 +
 +#endif
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.h b/src/openrct2-ui/scripting/NeuroMotor.h
 new file mode 100644
-index 0000000..4ecf4dc
+index 0000000..57b4ac0
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,222 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -1236,7 +1931,15 @@ index 0000000..4ecf4dc
 +
 +#include <cstdint>
 +#include <openrct2/interface/Widget.h>
++#include <optional>
 +#include <span>
++#include <string>
++#include <string_view>
++
++namespace OpenRCT2
++{
++    struct WindowBase;
++}
 +
 +namespace OpenRCT2::Drawing
 +{
@@ -1261,6 +1964,54 @@ index 0000000..4ecf4dc
 +        int16_t page;
 +    };
 +
++    /** Screen rectangle in pixels, inclusive on every side. */
++    struct Rect
++    {
++        int32_t left{};
++        int32_t top{};
++        int32_t right{};
++        int32_t bottom{};
++    };
++
++    /** Where one entry of a scrolling list is. */
++    struct ListItem
++    {
++        /** Page (tab) of the window the entry is listed on. */
++        int16_t page{};
++        /** Position in that page's list, or -1 when the page is not showing or does not list it. */
++        int32_t index = -1;
++        /** Whether enough of the entry is inside the list's view to click it. */
++        bool visible{};
++        /** Whether a click on it will be acted on yet (a design must be loaded first). */
++        bool ready = true;
++        /** The visible part of the entry. */
++        Rect rect;
++    };
++
++    /**
++     * Fills in the part of a list entry that is inside the list's view, given
++     * where the whole entry would be on screen.
++     */
++    void ClipListItem(
++        ListItem& item, const WindowBase& w, const Widget& list, int32_t left, int32_t top, int32_t width, int32_t height);
++
++    /**
++     * True while the virtual cursor is the game's pointer: hover, tools and
++     * clicks follow it and the real mouse is ignored.
++     */
++    bool PointerCaptured();
++    int32_t PointerX();
++    int32_t PointerY();
++
++    /**
++     * Height the construction tools must build at, when one is pinned. The
++     * tools then find their tile on that plane, as they do with Ctrl held, so
++     * terrain in front of the spot cannot take the click.
++     */
++    std::optional<int32_t> ForcedPlacementZ();
++    /** Footpath slope to go with the pinned height: bit 2 = sloped, bits 0-1 = direction. */
++    uint8_t ForcedPathSlope();
++
 +    /** Releases widgets pressed by clickWidget. Called once per UI tick. */
 +    void Update();
 +
@@ -1277,6 +2028,76 @@ index 0000000..4ecf4dc
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorStaffWidgets();
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorFinancesWidgets();
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorResearchWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorNewRideWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorTrackListWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorTrackPlaceWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRideConstructionWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorFootpathWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorParkWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorNewCampaignWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorGuestWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorGuestListWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorTextInputWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRidePromptWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorStaffFirePromptWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRideListWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorLandWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorWaterWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorClearSceneryWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorSceneryWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorNewsWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorMapWidgets();
++
++    /** Finds a ride in the New Ride window; nullopt for an unknown ride type. */
++    std::optional<NeuroMotor::ListItem> NeuroMotorNewRideLocate(
++        WindowBase& w, uint16_t rideType, uint16_t entryIndex, bool scrollIntoView);
++    /** Finds a design by name in the track design list; nullopt when it is not listed. */
++    std::optional<NeuroMotor::ListItem> NeuroMotorTrackListLocate(WindowBase& w, std::string_view name, bool scrollIntoView);
++    /**
++     * Finds a member of staff in the staff list. The index is -1 when the
++     * showing tab does not list them; nullopt when the window is not the list.
++     */
++    std::optional<NeuroMotor::ListItem> NeuroMotorStaffListLocate(WindowBase& w, int32_t staffId, bool scrollIntoView);
++    /** Tab of the staff list that is showing (0 handymen, 1 mechanics, 2 security, 3 entertainers), or -1. */
++    int32_t NeuroMotorStaffListTab(const WindowBase& w);
++    /** Finds a ride in the ride list, the same way. */
++    std::optional<NeuroMotor::ListItem> NeuroMotorRideListLocate(WindowBase& w, int32_t rideId, bool scrollIntoView);
++    /** The text prompt (rename and the like), when one is open. */
++    struct NeuroMotorTextPrompt
++    {
++        std::string text;
++        int32_t maxLength = 0;
++    };
++    std::optional<NeuroMotorTextPrompt> NeuroMotorTextPromptState();
++    /** Replaces what is typed into the open text prompt; false when none is open. */
++    bool NeuroMotorTextPromptSet(std::string_view text);
++    /** Entry of the open footpath type dropdown that selects the given object, or -1. */
++    int32_t NeuroMotorFootpathDropdownIndex(WindowBase& w, bool legacyPath, uint16_t entryIndex);
++    /** What the footpath window's build tools are set to; `open` is false when it is closed. */
++    struct NeuroMotorFootpathState
++    {
++        bool open = false;
++        /** 0 on land, 1 drag area, 2 picking where a bridge starts, 3 building piece by piece. */
++        int32_t mode = 0;
++        int32_t fromX = 0;
++        int32_t fromY = 0;
++        int32_t fromZ = 0;
++        int32_t direction = 0;
++        /** 0 level, 1 up, 2 down. */
++        int32_t slope = 0;
++        /** The single preview piece the game is showing, if any. */
++        bool hasGhost = false;
++        int32_t ghostX = 0;
++        int32_t ghostY = 0;
++        int32_t ghostZ = 0;
++        /** Bit 2 = sloped, bits 0-1 = the direction it rises in. */
++        int32_t ghostSlope = 0;
++    };
++    NeuroMotorFootpathState NeuroMotorFootpathBuildState(WindowBase* w);
++    /** Entry of the toolbar's view menu for a see-through option, or -1. */
++    int32_t NeuroMotorViewMenuIndex(std::string_view option);
++    /** Rectangle of one entry of the open dropdown. */
++    std::optional<NeuroMotor::Rect> NeuroMotorDropdownItemRect(int32_t index);
 +} // namespace OpenRCT2::Ui::Windows
 +
 +#ifdef ENABLE_SCRIPTING
@@ -1309,6 +2130,12 @@ index 0000000..4ecf4dc
 +        static JSValue inspectWindow(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +        static JSValue clickWidget(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +        static JSValue worldToScreen(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue capture(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue setPlacement(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue uiState(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue locate(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue pick(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
++        static JSValue typeText(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +    };
 +} // namespace OpenRCT2::Scripting
 +
@@ -1357,8 +2184,116 @@ index 0f6272e..54b8d97 100644
      gScTileSelection.Unregister();
      gScTool.Unregister();
      gScUi.Unregister();
+diff --git a/src/openrct2-ui/windows/ClearScenery.cpp b/src/openrct2-ui/windows/ClearScenery.cpp
+index 75b1863..d22dfc7 100644
+--- a/src/openrct2-ui/windows/ClearScenery.cpp
++++ b/src/openrct2-ui/windows/ClearScenery.cpp
+@@ -10,6 +10,7 @@
+ #include <openrct2-ui/interface/LandTool.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -413,4 +414,20 @@ namespace OpenRCT2::Ui::Windows
+             gInputFlags.set(InputFlag::allowRightMouseRemoval);
+         }
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorClearSceneryWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "size", WIDX_PREVIEW, NeuroMotor::kAnyPage },
++            { "size_decrease", WIDX_DECREMENT, NeuroMotor::kAnyPage },
++            { "size_increase", WIDX_INCREMENT, NeuroMotor::kAnyPage },
++            { "small_scenery", WIDX_SMALL_SCENERY, NeuroMotor::kAnyPage },
++            { "large_scenery", WIDX_LARGE_SCENERY, NeuroMotor::kAnyPage },
++            { "footpath", WIDX_FOOTPATH, NeuroMotor::kAnyPage },
++            { "walls", WIDX_WALLS, NeuroMotor::kAnyPage },
++            { "footpath_additions", WIDX_FOOTPATH_ADDITIONS, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/DemolishRidePrompt.cpp b/src/openrct2-ui/windows/DemolishRidePrompt.cpp
+index 276d689..9140731 100644
+--- a/src/openrct2-ui/windows/DemolishRidePrompt.cpp
++++ b/src/openrct2-ui/windows/DemolishRidePrompt.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/GameState.h>
+ #include <openrct2/actions/GameActionRunner.h>
+@@ -115,4 +116,15 @@ namespace OpenRCT2::Ui::Windows
+ 
+         return newWindow;
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRidePromptWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            // The refurbish prompt shares the class and the layout.
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "confirm", WIDX_DEMOLISH, NeuroMotor::kAnyPage },
++            { "cancel", WIDX_CANCEL, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Dropdown.cpp b/src/openrct2-ui/windows/Dropdown.cpp
+index af06d0e..f4a7776 100644
+--- a/src/openrct2-ui/windows/Dropdown.cpp
++++ b/src/openrct2-ui/windows/Dropdown.cpp
+@@ -10,6 +10,7 @@
+ #include <algorithm>
+ #include <iterator>
+ #include <openrct2-ui/interface/Dropdown.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
+ #include <openrct2/Context.h>
+@@ -298,6 +299,18 @@ namespace OpenRCT2::Ui::Windows
+             colours[0] = colour;
+         }
+ 
++        // neuro-coaster patch
++        std::optional<NeuroMotor::Rect> neuroMotorItemRect(int32_t index) const
++        {
++            if (index < 0 || index >= gDropdown.numItems || NumRows <= 0 || NumColumns <= 0)
++                return std::nullopt;
++            const int32_t column = ListVertically ? index / NumRows : index % NumColumns;
++            const int32_t row = ListVertically ? index % NumRows : index / NumColumns;
++            const int32_t left = windowPos.x + 2 + column * ItemWidth;
++            const int32_t top = windowPos.y + 2 + row * ItemHeight;
++            return NeuroMotor::Rect{ left, top, left + ItemWidth - 1, top + ItemHeight - 1 };
++        }
++
+         int32_t GetIndexFromPoint(const ScreenCoordsXY& loc)
+         {
+             int32_t top = loc.y - windowPos.y - 2;
+@@ -503,6 +516,15 @@ namespace OpenRCT2::Ui::Windows
+      * New function based on 6e914e
+      * returns -1 if index is invalid
+      */
++    // neuro-coaster patch
++    std::optional<NeuroMotor::Rect> NeuroMotorDropdownItemRect(int32_t index)
++    {
++        auto* w = GetWindowManager()->FindByClass(WindowClass::dropdown);
++        if (w == nullptr)
++            return std::nullopt;
++        return static_cast<DropdownWindow*>(w)->neuroMotorItemRect(index);
++    }
++
+     int32_t DropdownIndexFromPoint(const ScreenCoordsXY& loc, WindowBase* w)
+     {
+         if (w->classification == WindowClass::dropdown)
 diff --git a/src/openrct2-ui/windows/Finances.cpp b/src/openrct2-ui/windows/Finances.cpp
-index 72c533b..59b69c1 100644
+index 72c533b..d18b7cc 100644
 --- a/src/openrct2-ui/windows/Finances.cpp
 +++ b/src/openrct2-ui/windows/Finances.cpp
 @@ -10,6 +10,7 @@
@@ -1369,7 +2304,7 @@ index 72c533b..59b69c1 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/GameState.h>
  #include <openrct2/SpriteIds.h>
-@@ -902,4 +903,30 @@ namespace OpenRCT2::Ui::Windows
+@@ -902,4 +903,37 @@ namespace OpenRCT2::Ui::Windows
      {
          return FinancesWindowOpen(WINDOW_FINANCES_PAGE_MARKETING);
      }
@@ -1396,12 +2331,499 @@ index 72c533b..59b69c1 100644
 +            { "campaign_6", WIDX_CAMPAIGN_6, WINDOW_FINANCES_PAGE_MARKETING },
 +            { "research_funding", WIDX_RESEARCH_FUNDING, WINDOW_FINANCES_PAGE_RESEARCH },
 +            { "research_funding_dropdown", WIDX_RESEARCH_FUNDING_DROPDOWN_BUTTON, WINDOW_FINANCES_PAGE_RESEARCH },
++            { "priority_transport", WIDX_TRANSPORT_RIDES, WINDOW_FINANCES_PAGE_RESEARCH },
++            { "priority_gentle", WIDX_GENTLE_RIDES, WINDOW_FINANCES_PAGE_RESEARCH },
++            { "priority_roller_coasters", WIDX_ROLLER_COASTERS, WINDOW_FINANCES_PAGE_RESEARCH },
++            { "priority_thrill", WIDX_THRILL_RIDES, WINDOW_FINANCES_PAGE_RESEARCH },
++            { "priority_water", WIDX_WATER_RIDES, WINDOW_FINANCES_PAGE_RESEARCH },
++            { "priority_shops", WIDX_SHOPS_AND_STALLS, WINDOW_FINANCES_PAGE_RESEARCH },
++            { "priority_scenery", WIDX_SCENERY_AND_THEMING, WINDOW_FINANCES_PAGE_RESEARCH },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Footpath.cpp b/src/openrct2-ui/windows/Footpath.cpp
+index 6152629..ebecba8 100644
+--- a/src/openrct2-ui/windows/Footpath.cpp
++++ b/src/openrct2-ui/windows/Footpath.cpp
+@@ -11,6 +11,7 @@
+ #include <openrct2-ui/UiContext.h>
+ #include <openrct2-ui/input/InputManager.h>
+ #include <openrct2-ui/interface/Dropdown.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/interface/ViewportQuery.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
+@@ -256,6 +257,40 @@ namespace OpenRCT2::Ui::Windows
+         CoordsXY _dragStartPos;
+ 
+     public:
++        // neuro-coaster patch
++        NeuroMotorFootpathState neuroMotorBuildState() const
++        {
++            NeuroMotorFootpathState state;
++            state.open = true;
++            state.mode = static_cast<int32_t>(_footpathConstructionMode);
++            state.fromX = _footpathConstructFromPosition.x;
++            state.fromY = _footpathConstructFromPosition.y;
++            state.fromZ = _footpathConstructFromPosition.z;
++            state.direction = _footpathConstructDirection & 3;
++            state.slope = static_cast<int32_t>(_footpathConstructSlope);
++            if (_provisionalFootpath.flags.has(ProvisionalPathFlag::placed) && _provisionalFootpath.tiles.size() == 1)
++            {
++                const auto& tile = _provisionalFootpath.tiles[0];
++                state.hasGhost = true;
++                state.ghostX = tile.position.x;
++                state.ghostY = tile.position.y;
++                state.ghostZ = tile.position.z;
++                state.ghostSlope = tile.slope.type == FootpathSlopeType::sloped ? (4 | (tile.slope.direction & 3)) : 0;
++            }
++            return state;
++        }
++
++        int32_t neuroMotorDropdownIndex(bool legacyPath, ObjectEntryIndex entryIndex) const
++        {
++            const auto type = legacyPath ? ObjectType::paths : ObjectType::footpathSurface;
++            for (size_t i = 0; i < _dropdownEntries.size(); i++)
++            {
++                if (_dropdownEntries[i].first == type && _dropdownEntries[i].second == entryIndex)
++                    return static_cast<int32_t>(i);
++            }
++            return -1;
++        }
++
+ #pragma region Window Override Events
+ 
+         void onOpen() override
+@@ -966,6 +1001,16 @@ namespace OpenRCT2::Ui::Windows
+ 
+         std::optional<CoordsXY> FootpathGetPlacePositionFromScreenPosition(ScreenCoordsXY screenCoords)
+         {
++            // neuro-coaster patch: a pinned height works like a held Ctrl, without the key.
++            if (const auto forcedZ = NeuroMotor::ForcedPlacementZ(); forcedZ.has_value())
++            {
++                const auto onPlane = ScreenGetMapXYWithZ(screenCoords, *forcedZ);
++                if (!onPlane.has_value())
++                    return std::nullopt;
++                _footpathPlaceZ = std::max<int32_t>(*forcedZ, 16);
++                return onPlane->toTileStart();
++            }
++
+             WindowFootpathUpdateModifierKeyState(screenCoords);
+ 
+             CoordsXY mapCoords;
+@@ -1253,6 +1298,15 @@ namespace OpenRCT2::Ui::Windows
+ 
+         FootpathPlacementResult WindowFootpathGetPlacementFromScreenCoords(const ScreenCoordsXY& screenCoords)
+         {
++            // neuro-coaster patch: the pinned height comes with its own slope.
++            if (NeuroMotor::ForcedPlacementZ().has_value() && _footpathPlaceZ != 0)
++            {
++                const uint8_t slope = NeuroMotor::ForcedPathSlope();
++                if ((slope & 4) != 0)
++                    return { _footpathPlaceZ, { FootpathSlopeType::sloped, static_cast<Direction>(slope & 3) } };
++                return { _footpathPlaceZ, { FootpathSlopeType::flat } };
++            }
++
+             if (_footpathPlaceZ != 0)
+                 return { _footpathPlaceZ, { FootpathSlopeType::flat } };
+ 
+@@ -2334,4 +2388,42 @@ namespace OpenRCT2::Ui::Windows
+         gFootpathSelection.railings = railingIndex;
+         return true;
+     }
++
++    // neuro-coaster patch: stable widget names for scripted cursor choreography.
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorFootpathWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "footpath_type", WIDX_FOOTPATH_TYPE, NeuroMotor::kAnyPage },
++            { "queue_type", WIDX_QUEUELINE_TYPE, NeuroMotor::kAnyPage },
++            { "railings_type", WIDX_RAILINGS_TYPE, NeuroMotor::kAnyPage },
++            { "construct_on_land", WIDX_CONSTRUCT_ON_LAND, NeuroMotor::kAnyPage },
++            { "construct_bridge_or_tunnel", WIDX_CONSTRUCT_BRIDGE_OR_TUNNEL, NeuroMotor::kAnyPage },
++            { "construct_drag_area", WIDX_CONSTRUCT_DRAG_AREA, NeuroMotor::kAnyPage },
++            { "direction_nw", WIDX_DIRECTION_NW, NeuroMotor::kAnyPage },
++            { "direction_ne", WIDX_DIRECTION_NE, NeuroMotor::kAnyPage },
++            { "direction_sw", WIDX_DIRECTION_SW, NeuroMotor::kAnyPage },
++            { "direction_se", WIDX_DIRECTION_SE, NeuroMotor::kAnyPage },
++            { "slope_down", WIDX_SLOPEDOWN, NeuroMotor::kAnyPage },
++            { "level", WIDX_LEVEL, NeuroMotor::kAnyPage },
++            { "slope_up", WIDX_SLOPEUP, NeuroMotor::kAnyPage },
++            { "construct", WIDX_CONSTRUCT, NeuroMotor::kAnyPage },
++            { "remove", WIDX_REMOVE, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
++
++    NeuroMotorFootpathState NeuroMotorFootpathBuildState(WindowBase* w)
++    {
++        if (w == nullptr || w->classification != WindowClass::footpath)
++            return {};
++        return static_cast<FootpathWindow*>(w)->neuroMotorBuildState();
++    }
++
++    int32_t NeuroMotorFootpathDropdownIndex(WindowBase& w, bool legacyPath, uint16_t entryIndex)
++    {
++        if (w.classification != WindowClass::footpath)
++            return -1;
++        return static_cast<FootpathWindow&>(w).neuroMotorDropdownIndex(legacyPath, entryIndex);
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Guest.cpp b/src/openrct2-ui/windows/Guest.cpp
+index 9933554..0d59390 100644
+--- a/src/openrct2-ui/windows/Guest.cpp
++++ b/src/openrct2-ui/windows/Guest.cpp
+@@ -13,6 +13,7 @@
+ #include <openrct2-ui/interface/Dropdown.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -1934,4 +1935,23 @@ namespace OpenRCT2::Ui::Windows
+ 
+         return window;
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorGuestWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "tab_1", WIDX_TAB_1, NeuroMotor::kAnyPage },
++            { "tab_2", WIDX_TAB_2, NeuroMotor::kAnyPage },
++            { "tab_3", WIDX_TAB_3, NeuroMotor::kAnyPage },
++            { "tab_4", WIDX_TAB_4, NeuroMotor::kAnyPage },
++            { "tab_5", WIDX_TAB_5, NeuroMotor::kAnyPage },
++            { "tab_6", WIDX_TAB_6, NeuroMotor::kAnyPage },
++            { "tab_7", WIDX_TAB_7, NeuroMotor::kAnyPage },
++            { "pickup", WIDX_PICKUP, WINDOW_GUEST_OVERVIEW },
++            { "rename", WIDX_RENAME, WINDOW_GUEST_OVERVIEW },
++            { "locate", WIDX_LOCATE, WINDOW_GUEST_OVERVIEW },
++            { "track", WIDX_TRACK, WINDOW_GUEST_OVERVIEW },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/GuestList.cpp b/src/openrct2-ui/windows/GuestList.cpp
+index 988b7c3..53c8b0a 100644
+--- a/src/openrct2-ui/windows/GuestList.cpp
++++ b/src/openrct2-ui/windows/GuestList.cpp
+@@ -10,6 +10,7 @@
+ #include <openrct2-ui/interface/Dropdown.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -976,4 +977,20 @@ namespace OpenRCT2::Ui::Windows
+             static_cast<GuestListWindow*>(w)->RefreshList();
+         }
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorGuestListWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "tab_1", WIDX_TAB_1, NeuroMotor::kAnyPage },
++            { "tab_2", WIDX_TAB_2, NeuroMotor::kAnyPage },
++            { "page_dropdown", WIDX_PAGE_DROPDOWN_BUTTON, NeuroMotor::kAnyPage },
++            { "info_type_dropdown", WIDX_INFO_TYPE_DROPDOWN_BUTTON, NeuroMotor::kAnyPage },
++            { "map", WIDX_MAP, NeuroMotor::kAnyPage },
++            { "filter_by_name", WIDX_FILTER_BY_NAME, NeuroMotor::kAnyPage },
++            { "tracking", WIDX_TRACKING, NeuroMotor::kAnyPage },
++            { "list", WIDX_GUEST_LIST, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Land.cpp b/src/openrct2-ui/windows/Land.cpp
+index 0e9a79d..b42e288 100644
+--- a/src/openrct2-ui/windows/Land.cpp
++++ b/src/openrct2-ui/windows/Land.cpp
+@@ -14,6 +14,7 @@
+ #include <openrct2-ui/interface/LandTool.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -956,4 +957,19 @@ namespace OpenRCT2::Ui::Windows
+             gInputFlags.set(InputFlag::allowRightMouseRemoval);
+         }
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorLandWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "mountain_mode", WIDX_MOUNTAINMODE, NeuroMotor::kAnyPage },
++            { "paint_mode", WIDX_PAINTMODE, NeuroMotor::kAnyPage },
++            { "size", WIDX_PREVIEW, NeuroMotor::kAnyPage },
++            { "size_decrease", WIDX_DECREMENT, NeuroMotor::kAnyPage },
++            { "size_increase", WIDX_INCREMENT, NeuroMotor::kAnyPage },
++            { "floor", WIDX_FLOOR, NeuroMotor::kAnyPage },
++            { "wall", WIDX_WALL, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Map.cpp b/src/openrct2-ui/windows/Map.cpp
+index d46c67d..0fec091 100644
+--- a/src/openrct2-ui/windows/Map.cpp
++++ b/src/openrct2-ui/windows/Map.cpp
+@@ -10,6 +10,7 @@
+ #include <openrct2-ui/interface/ViewportQuery.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Cheats.h>
+ #include <openrct2/Context.h>
+@@ -1286,4 +1287,15 @@ namespace OpenRCT2::Ui::Windows
+         auto* mapWindow = static_cast<MapWindow*>(w);
+         mapWindow->ResetMap();
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorMapWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "tab_1", WIDX_PEOPLE_TAB, NeuroMotor::kAnyPage },
++            { "tab_2", WIDX_RIDES_TAB, NeuroMotor::kAnyPage },
++            { "map", WIDX_MAP, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/NewCampaign.cpp b/src/openrct2-ui/windows/NewCampaign.cpp
+index 805b6a0..9dbbfe8 100644
+--- a/src/openrct2-ui/windows/NewCampaign.cpp
++++ b/src/openrct2-ui/windows/NewCampaign.cpp
+@@ -11,6 +11,7 @@
+ #include <openrct2-ui/interface/Dropdown.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/GameState.h>
+ #include <openrct2/actions/GameActionRunner.h>
+@@ -413,4 +414,18 @@ namespace OpenRCT2::Ui::Windows
+             w->refreshRides();
+         }
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorNewCampaignWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "ride", WIDX_RIDE_DROPDOWN, NeuroMotor::kAnyPage },
++            { "ride_dropdown", WIDX_RIDE_DROPDOWN_BUTTON, NeuroMotor::kAnyPage },
++            { "weeks", WIDX_WEEKS_SPINNER, NeuroMotor::kAnyPage },
++            { "weeks_increase", WIDX_WEEKS_INCREASE_BUTTON, NeuroMotor::kAnyPage },
++            { "weeks_decrease", WIDX_WEEKS_DECREASE_BUTTON, NeuroMotor::kAnyPage },
++            { "start", WIDX_START_BUTTON, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/NewRide.cpp b/src/openrct2-ui/windows/NewRide.cpp
+index 9dc6f9e..b3798a3 100644
+--- a/src/openrct2-ui/windows/NewRide.cpp
++++ b/src/openrct2-ui/windows/NewRide.cpp
+@@ -13,6 +13,7 @@
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
+ #include <openrct2-ui/ride/Construction.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -280,6 +281,21 @@ namespace OpenRCT2::Ui::Windows
+         5, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0,
+     };
+ 
++
++    // neuro-coaster patch: the part of a list entry that is inside the list's view.
++    static void NeuroMotorClipListItem(
++        NeuroMotor::ListItem& item, const WindowBase& w, const Widget& list, int32_t left, int32_t top, int32_t width,
++        int32_t height)
++    {
++        const int32_t viewLeft = w.windowPos.x + list.left + 1;
++        const int32_t viewTop = w.windowPos.y + list.top + 1;
++        const int32_t viewRight = w.windowPos.x + list.right - 1 - kScrollBarWidth - 1;
++        const int32_t viewBottom = w.windowPos.y + list.bottom - 1;
++        item.rect = { std::max(left, viewLeft), std::max(top, viewTop), std::min(left + width - 1, viewRight),
++                      std::min(top + height - 1, viewBottom) };
++        item.visible = item.rect.right - item.rect.left >= 8 && item.rect.bottom - item.rect.top >= std::min(height, 12) - 2;
++    }
++
+     class NewRideWindow final : public Window
+     {
+     private:
+@@ -442,6 +458,57 @@ namespace OpenRCT2::Ui::Windows
+             }
+         }
+ 
++        // neuro-coaster patch
++        std::optional<NeuroMotor::ListItem> neuroMotorLocate(ride_type_t rideType, ObjectEntryIndex entryIndex, bool scrollIntoView)
++        {
++            if (rideType >= RIDE_TYPE_COUNT)
++                return std::nullopt;
++
++            NeuroMotor::ListItem result{};
++            result.page = static_cast<int16_t>(EnumValue(GetRideTypeDescriptor(rideType).Category));
++            if (result.page != static_cast<int16_t>(_currentTab))
++                return result;
++
++            // The exact vehicle when it is listed on its own, otherwise the ride type's single entry.
++            int32_t index = 0;
++            int32_t typeMatch = -1;
++            for (const auto* item = _windowNewRideListItems;
++                 item->Type != kRideTypeNull || item->EntryIndex != kObjectEntryIndexNull; item++, index++)
++            {
++                if (item->Type != rideType)
++                    continue;
++                if (item->EntryIndex == entryIndex)
++                {
++                    result.index = index;
++                    break;
++                }
++                if (typeMatch == -1)
++                    typeMatch = index;
++            }
++            if (result.index == -1)
++                result.index = typeMatch;
++            if (result.index == -1)
++                return result;
++
++            const auto& list = widgets[WIDX_RIDE_LIST];
++            const int32_t perRow = std::max<int32_t>(1, getNumImagesPerRow());
++            const int32_t itemTop = (result.index / perRow) * kScrollItemSize;
++            const int32_t viewHeight = list.bottom - list.top - 1;
++            auto& scroll = scrolls[0];
++            if (scrollIntoView
++                && (itemTop < scroll.contentOffsetY || itemTop + kScrollItemSize > scroll.contentOffsetY + viewHeight))
++            {
++                const int32_t maxOffset = std::max(0, onScrollGetSize(0).height - viewHeight);
++                scroll.contentOffsetY = std::clamp(itemTop - (viewHeight - kScrollItemSize) / 2, 0, maxOffset);
++                widgetScrollUpdateThumbs(*this, WIDX_RIDE_LIST);
++                invalidate();
++            }
++            NeuroMotorClipListItem(
++                result, *this, list, windowPos.x + list.left + 1 + (result.index % perRow) * kScrollItemSize,
++                windowPos.y + list.top + 1 + itemTop - scroll.contentOffsetY, kScrollItemSize, kScrollItemSize);
++            return result;
++        }
++
+         ScreenSize onScrollGetSize(int32_t scrollIndex) override
+         {
+             RideSelection* listItem = _windowNewRideListItems;
+@@ -1103,4 +1170,29 @@ namespace OpenRCT2::Ui::Windows
+         auto rideTypeIndex = rideEntry->GetFirstNonNullRideType();
+         w->setPage(EnumValue(GetRideTypeDescriptor(rideTypeIndex).Category));
+     }
++
++    // neuro-coaster patch: stable widget names for scripted cursor choreography.
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorNewRideWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "tab_1", WIDX_TAB_1, NeuroMotor::kAnyPage },
++            { "tab_2", WIDX_TAB_2, NeuroMotor::kAnyPage },
++            { "tab_3", WIDX_TAB_3, NeuroMotor::kAnyPage },
++            { "tab_4", WIDX_TAB_4, NeuroMotor::kAnyPage },
++            { "tab_5", WIDX_TAB_5, NeuroMotor::kAnyPage },
++            { "tab_6", WIDX_TAB_6, NeuroMotor::kAnyPage },
++            { "tab_7", WIDX_TAB_7, NeuroMotor::kAnyPage },
++            { "ride_list", WIDX_RIDE_LIST, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
++
++    std::optional<NeuroMotor::ListItem> NeuroMotorNewRideLocate(
++        WindowBase& w, uint16_t rideType, uint16_t entryIndex, bool scrollIntoView)
++    {
++        if (w.classification != WindowClass::constructRide)
++            return std::nullopt;
++        return static_cast<NewRideWindow&>(w).neuroMotorLocate(rideType, entryIndex, scrollIntoView);
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/News.cpp b/src/openrct2-ui/windows/News.cpp
+index bbcd5a2..01b102b 100644
+--- a/src/openrct2-ui/windows/News.cpp
++++ b/src/openrct2-ui/windows/News.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -616,4 +617,14 @@ namespace OpenRCT2::Ui::Windows
+         auto* windowMgr = GetWindowManager();
+         return windowMgr->FocusOrCreate<NewsWindow>(WindowClass::recentNews, kWindowSize, {});
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorNewsWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "tab_1", WIDX_TAB_NEWS, NeuroMotor::kAnyPage },
++            { "tab_2", WIDX_TAB_OPTIONS, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Park.cpp b/src/openrct2-ui/windows/Park.cpp
+index 025c64a..98a5f87 100644
+--- a/src/openrct2-ui/windows/Park.cpp
++++ b/src/openrct2-ui/windows/Park.cpp
+@@ -14,6 +14,7 @@
+ #include <openrct2-ui/interface/Theme.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/GameState.h>
+ #include <openrct2/SpriteIds.h>
+@@ -1340,4 +1341,29 @@ namespace OpenRCT2::Ui::Windows
+     {
+         return ParkWindowOpen(WINDOW_PARK_PAGE_AWARDS);
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorParkWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "tab_1", WIDX_TAB_1, NeuroMotor::kAnyPage },
++            { "tab_2", WIDX_TAB_2, NeuroMotor::kAnyPage },
++            { "tab_3", WIDX_TAB_3, NeuroMotor::kAnyPage },
++            { "tab_4", WIDX_TAB_4, NeuroMotor::kAnyPage },
++            { "tab_5", WIDX_TAB_5, NeuroMotor::kAnyPage },
++            { "tab_6", WIDX_TAB_6, NeuroMotor::kAnyPage },
++            { "tab_7", WIDX_TAB_7, NeuroMotor::kAnyPage },
++            { "open_or_close", WIDX_OPEN_OR_CLOSE, WINDOW_PARK_PAGE_ENTRANCE },
++            { "buy_land_rights", WIDX_BUY_LAND_RIGHTS, WINDOW_PARK_PAGE_ENTRANCE },
++            { "locate", WIDX_LOCATE, WINDOW_PARK_PAGE_ENTRANCE },
++            { "rename", WIDX_RENAME, WINDOW_PARK_PAGE_ENTRANCE },
++            { "close_light", WIDX_CLOSE_LIGHT, WINDOW_PARK_PAGE_ENTRANCE },
++            { "open_light", WIDX_OPEN_LIGHT, WINDOW_PARK_PAGE_ENTRANCE },
++            { "price", WIDX_PRICE, WINDOW_PARK_PAGE_PRICE },
++            { "price_increase", WIDX_INCREASE_PRICE, WINDOW_PARK_PAGE_PRICE },
++            { "price_decrease", WIDX_DECREASE_PRICE, WINDOW_PARK_PAGE_PRICE },
++            { "enter_name", WIDX_ENTER_NAME, WINDOW_PARK_PAGE_OBJECTIVE },
 +        };
 +        return kKeys;
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/Research.cpp b/src/openrct2-ui/windows/Research.cpp
-index 79ad273..5ff2b1f 100644
+index 79ad273..691fddf 100644
 --- a/src/openrct2-ui/windows/Research.cpp
 +++ b/src/openrct2-ui/windows/Research.cpp
 @@ -11,6 +11,7 @@
@@ -1412,7 +2834,7 @@ index 79ad273..5ff2b1f 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/GameState.h>
  #include <openrct2/SpriteIds.h>
-@@ -570,4 +571,17 @@ namespace OpenRCT2::Ui::Windows
+@@ -570,4 +571,25 @@ namespace OpenRCT2::Ui::Windows
      }
  
  #pragma endregion
@@ -1426,12 +2848,20 @@ index 79ad273..5ff2b1f 100644
 +            { "tab_2", WIDX_TAB_2, NeuroMotor::kAnyPage },
 +            { "research_funding", WIDX_RESEARCH_FUNDING, WINDOW_RESEARCH_PAGE_FUNDING },
 +            { "research_funding_dropdown", WIDX_RESEARCH_FUNDING_DROPDOWN_BUTTON, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "priority_transport", WIDX_TRANSPORT_RIDES, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "priority_gentle", WIDX_GENTLE_RIDES, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "priority_roller_coasters", WIDX_ROLLER_COASTERS, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "priority_thrill", WIDX_THRILL_RIDES, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "priority_water", WIDX_WATER_RIDES, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "priority_shops", WIDX_SHOPS_AND_STALLS, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "priority_scenery", WIDX_SCENERY_AND_THEMING, WINDOW_RESEARCH_PAGE_FUNDING },
++            { "last_development", WIDX_LAST_DEVELOPMENT_BUTTON, WINDOW_RESEARCH_PAGE_DEVELOPMENT },
 +        };
 +        return kKeys;
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/Ride.cpp b/src/openrct2-ui/windows/Ride.cpp
-index 7d92d3e..cd9d6e5 100644
+index 7d92d3e..d45752e 100644
 --- a/src/openrct2-ui/windows/Ride.cpp
 +++ b/src/openrct2-ui/windows/Ride.cpp
 @@ -17,6 +17,7 @@
@@ -1442,7 +2872,7 @@ index 7d92d3e..cd9d6e5 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Cheats.h>
  #include <openrct2/Context.h>
-@@ -7492,4 +7493,38 @@ namespace OpenRCT2::Ui::Windows
+@@ -7492,4 +7493,117 @@ namespace OpenRCT2::Ui::Windows
              CancelScenerySelection();
          }
      }
@@ -1462,6 +2892,8 @@ index 7d92d3e..cd9d6e5 100644
 +            { "tab_8", WIDX_TAB_8, NeuroMotor::kAnyPage },
 +            { "tab_9", WIDX_TAB_9, NeuroMotor::kAnyPage },
 +            { "tab_10", WIDX_TAB_10, NeuroMotor::kAnyPage },
++            { "view", WIDX_VIEW, WINDOW_RIDE_PAGE_MAIN },
++            { "view_dropdown", WIDX_VIEW_DROPDOWN, WINDOW_RIDE_PAGE_MAIN },
 +            { "open", WIDX_OPEN, WINDOW_RIDE_PAGE_MAIN },
 +            { "construction", WIDX_CONSTRUCTION, WINDOW_RIDE_PAGE_MAIN },
 +            { "rename", WIDX_RENAME, WINDOW_RIDE_PAGE_MAIN },
@@ -1477,12 +2909,262 @@ index 7d92d3e..cd9d6e5 100644
 +            { "secondary_price", WIDX_SECONDARY_PRICE, WINDOW_RIDE_PAGE_INCOME },
 +            { "secondary_price_increase", WIDX_SECONDARY_PRICE_INCREASE, WINDOW_RIDE_PAGE_INCOME },
 +            { "secondary_price_decrease", WIDX_SECONDARY_PRICE_DECREASE, WINDOW_RIDE_PAGE_INCOME },
++            { "vehicle_type", WIDX_VEHICLE_TYPE, WINDOW_RIDE_PAGE_VEHICLE },
++            { "vehicle_type_dropdown", WIDX_VEHICLE_TYPE_DROPDOWN, WINDOW_RIDE_PAGE_VEHICLE },
++            { "reversed_trains", WIDX_VEHICLE_REVERSED_TRAINS_CHECKBOX, WINDOW_RIDE_PAGE_VEHICLE },
++            { "trains", WIDX_VEHICLE_TRAINS, WINDOW_RIDE_PAGE_VEHICLE },
++            { "trains_increase", WIDX_VEHICLE_TRAINS_INCREASE, WINDOW_RIDE_PAGE_VEHICLE },
++            { "trains_decrease", WIDX_VEHICLE_TRAINS_DECREASE, WINDOW_RIDE_PAGE_VEHICLE },
++            { "cars_per_train", WIDX_VEHICLE_CARS_PER_TRAIN, WINDOW_RIDE_PAGE_VEHICLE },
++            { "cars_per_train_increase", WIDX_VEHICLE_CARS_PER_TRAIN_INCREASE, WINDOW_RIDE_PAGE_VEHICLE },
++            { "cars_per_train_decrease", WIDX_VEHICLE_CARS_PER_TRAIN_DECREASE, WINDOW_RIDE_PAGE_VEHICLE },
++            { "mode", WIDX_MODE, WINDOW_RIDE_PAGE_OPERATING },
++            { "mode_dropdown", WIDX_MODE_DROPDOWN, WINDOW_RIDE_PAGE_OPERATING },
++            { "mode_tweak", WIDX_MODE_TWEAK, WINDOW_RIDE_PAGE_OPERATING },
++            { "mode_tweak_increase", WIDX_MODE_TWEAK_INCREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "mode_tweak_decrease", WIDX_MODE_TWEAK_DECREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "lift_hill_speed", WIDX_LIFT_HILL_SPEED, WINDOW_RIDE_PAGE_OPERATING },
++            { "lift_hill_speed_increase", WIDX_LIFT_HILL_SPEED_INCREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "lift_hill_speed_decrease", WIDX_LIFT_HILL_SPEED_DECREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "circuits", WIDX_OPERATE_NUMBER_OF_CIRCUITS, WINDOW_RIDE_PAGE_OPERATING },
++            { "circuits_increase", WIDX_OPERATE_NUMBER_OF_CIRCUITS_INCREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "circuits_decrease", WIDX_OPERATE_NUMBER_OF_CIRCUITS_DECREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "load_checkbox", WIDX_LOAD_CHECKBOX, WINDOW_RIDE_PAGE_OPERATING },
++            { "load", WIDX_LOAD, WINDOW_RIDE_PAGE_OPERATING },
++            { "load_dropdown", WIDX_LOAD_DROPDOWN, WINDOW_RIDE_PAGE_OPERATING },
++            { "leave_when_another_arrives", WIDX_LEAVE_WHEN_ANOTHER_ARRIVES_CHECKBOX, WINDOW_RIDE_PAGE_OPERATING },
++            { "minimum_length_checkbox", WIDX_MINIMUM_LENGTH_CHECKBOX, WINDOW_RIDE_PAGE_OPERATING },
++            { "minimum_length", WIDX_MINIMUM_LENGTH, WINDOW_RIDE_PAGE_OPERATING },
++            { "minimum_length_increase", WIDX_MINIMUM_LENGTH_INCREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "minimum_length_decrease", WIDX_MINIMUM_LENGTH_DECREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "maximum_length_checkbox", WIDX_MAXIMUM_LENGTH_CHECKBOX, WINDOW_RIDE_PAGE_OPERATING },
++            { "maximum_length", WIDX_MAXIMUM_LENGTH, WINDOW_RIDE_PAGE_OPERATING },
++            { "maximum_length_increase", WIDX_MAXIMUM_LENGTH_INCREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "maximum_length_decrease", WIDX_MAXIMUM_LENGTH_DECREASE, WINDOW_RIDE_PAGE_OPERATING },
++            { "synchronise", WIDX_SYNCHRONISE_WITH_ADJACENT_STATIONS_CHECKBOX, WINDOW_RIDE_PAGE_OPERATING },
++            { "ride_type", WIDX_RIDE_TYPE, WINDOW_RIDE_PAGE_OPERATING },
++            { "ride_type_dropdown", WIDX_RIDE_TYPE_DROPDOWN, WINDOW_RIDE_PAGE_OPERATING },
++            { "inspection_interval", WIDX_INSPECTION_INTERVAL, WINDOW_RIDE_PAGE_MAINTENANCE },
++            { "inspection_interval_dropdown", WIDX_INSPECTION_INTERVAL_DROPDOWN, WINDOW_RIDE_PAGE_MAINTENANCE },
++            { "locate_mechanic", WIDX_LOCATE_MECHANIC, WINDOW_RIDE_PAGE_MAINTENANCE },
++            { "refurbish", WIDX_REFURBISH_RIDE, WINDOW_RIDE_PAGE_MAINTENANCE },
++            { "force_breakdown", WIDX_FORCE_BREAKDOWN, WINDOW_RIDE_PAGE_MAINTENANCE },
++            { "colour_scheme", WIDX_TRACK_COLOUR_SCHEME, WINDOW_RIDE_PAGE_COLOUR },
++            { "colour_scheme_dropdown", WIDX_TRACK_COLOUR_SCHEME_DROPDOWN, WINDOW_RIDE_PAGE_COLOUR },
++            { "main_colour", WIDX_TRACK_MAIN_COLOUR, WINDOW_RIDE_PAGE_COLOUR },
++            { "additional_colour", WIDX_TRACK_ADDITIONAL_COLOUR, WINDOW_RIDE_PAGE_COLOUR },
++            { "support_colour", WIDX_TRACK_SUPPORT_COLOUR, WINDOW_RIDE_PAGE_COLOUR },
++            { "paint_individual_area", WIDX_PAINT_INDIVIDUAL_AREA, WINDOW_RIDE_PAGE_COLOUR },
++            { "random_item_colour", WIDX_SELL_ITEM_RANDOM_COLOUR_CHECKBOX, WINDOW_RIDE_PAGE_COLOUR },
++            { "maze_style", WIDX_MAZE_STYLE, WINDOW_RIDE_PAGE_COLOUR },
++            { "maze_style_dropdown", WIDX_MAZE_STYLE_DROPDOWN, WINDOW_RIDE_PAGE_COLOUR },
++            { "visibility_dropdown", WIDX_VISIBILITY_DROPDOWN, WINDOW_RIDE_PAGE_COLOUR },
++            { "entrance_style", WIDX_ENTRANCE_STYLE, WINDOW_RIDE_PAGE_COLOUR },
++            { "entrance_style_dropdown", WIDX_ENTRANCE_STYLE_DROPDOWN, WINDOW_RIDE_PAGE_COLOUR },
++            { "vehicle_colour_scheme", WIDX_VEHICLE_COLOUR_SCHEME, WINDOW_RIDE_PAGE_COLOUR },
++            { "vehicle_colour_scheme_dropdown", WIDX_VEHICLE_COLOUR_SCHEME_DROPDOWN, WINDOW_RIDE_PAGE_COLOUR },
++            { "vehicle_colour_index", WIDX_VEHICLE_COLOUR_INDEX, WINDOW_RIDE_PAGE_COLOUR },
++            { "vehicle_colour_index_dropdown", WIDX_VEHICLE_COLOUR_INDEX_DROPDOWN, WINDOW_RIDE_PAGE_COLOUR },
++            { "vehicle_body_colour", WIDX_VEHICLE_BODY_COLOUR, WINDOW_RIDE_PAGE_COLOUR },
++            { "vehicle_trim_colour", WIDX_VEHICLE_TRIM_COLOUR, WINDOW_RIDE_PAGE_COLOUR },
++            { "vehicle_tertiary_colour", WIDX_VEHICLE_TERTIARY_COLOUR, WINDOW_RIDE_PAGE_COLOUR },
++            { "randomise_vehicle_colours", WIDX_RANDOMISE_VEHICLE_COLOURS, WINDOW_RIDE_PAGE_COLOUR },
++            { "play_music", WIDX_PLAY_MUSIC, WINDOW_RIDE_PAGE_MUSIC },
++            { "music", WIDX_MUSIC, WINDOW_RIDE_PAGE_MUSIC },
++            { "music_dropdown", WIDX_MUSIC_DROPDOWN, WINDOW_RIDE_PAGE_MUSIC },
++            { "save_track_design", WIDX_SAVE_TRACK_DESIGN, WINDOW_RIDE_PAGE_MEASUREMENTS },
++            { "select_nearby_scenery", WIDX_SELECT_NEARBY_SCENERY, WINDOW_RIDE_PAGE_MEASUREMENTS },
++            { "reset_selection", WIDX_RESET_SELECTION, WINDOW_RIDE_PAGE_MEASUREMENTS },
++            { "save_design", WIDX_SAVE_DESIGN, WINDOW_RIDE_PAGE_MEASUREMENTS },
++            { "cancel_design", WIDX_CANCEL_DESIGN, WINDOW_RIDE_PAGE_MEASUREMENTS },
++            { "graph_velocity", WIDX_GRAPH_VELOCITY, WINDOW_RIDE_PAGE_GRAPHS },
++            { "graph_altitude", WIDX_GRAPH_ALTITUDE, WINDOW_RIDE_PAGE_GRAPHS },
++            { "graph_vertical", WIDX_GRAPH_VERTICAL, WINDOW_RIDE_PAGE_GRAPHS },
++            { "graph_lateral", WIDX_GRAPH_LATERAL, WINDOW_RIDE_PAGE_GRAPHS },
++            { "primary_price_same_throughout_park", WIDX_PRIMARY_PRICE_SAME_THROUGHOUT_PARK, WINDOW_RIDE_PAGE_INCOME },
++            { "secondary_price_same_throughout_park", WIDX_SECONDARY_PRICE_SAME_THROUGHOUT_PARK, WINDOW_RIDE_PAGE_INCOME },
++            { "show_guests_thoughts", WIDX_SHOW_GUESTS_THOUGHTS, WINDOW_RIDE_PAGE_CUSTOMER },
++            { "show_guests_on_ride", WIDX_SHOW_GUESTS_ON_RIDE, WINDOW_RIDE_PAGE_CUSTOMER },
++            { "show_guests_queuing", WIDX_SHOW_GUESTS_QUEUING, WINDOW_RIDE_PAGE_CUSTOMER },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/RideConstruction.cpp b/src/openrct2-ui/windows/RideConstruction.cpp
+index fd48c45..5403ff2 100644
+--- a/src/openrct2-ui/windows/RideConstruction.cpp
++++ b/src/openrct2-ui/windows/RideConstruction.cpp
+@@ -16,6 +16,7 @@
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
+ #include <openrct2-ui/ride/Construction.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Cheats.h>
+ #include <openrct2/Context.h>
+@@ -3017,6 +3018,16 @@ namespace OpenRCT2::Ui::Windows
+      */
+     static std::optional<CoordsXY> RideGetPlacePositionFromScreenPosition(ScreenCoordsXY screenCoords)
+     {
++        // neuro-coaster patch: a pinned height works like a held Ctrl, without the key.
++        if (const auto forcedZ = NeuroMotor::ForcedPlacementZ(); forcedZ.has_value())
++        {
++            const auto onPlane = ScreenGetMapXYWithZ(screenCoords, *forcedZ);
++            if (!onPlane.has_value())
++                return std::nullopt;
++            _trackPlaceZ = std::max<int32_t>(*forcedZ, 16);
++            return onPlane->toTileStart();
++        }
++
+         CoordsXY mapCoords;
+         auto& im = GetInputManager();
+ 
+@@ -5081,4 +5092,17 @@ namespace OpenRCT2::Ui::Windows
+             }
+         }
+     }
++
++    // neuro-coaster patch: stable widget names for scripted cursor choreography.
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRideConstructionWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "construct", WIDX_CONSTRUCT, NeuroMotor::kAnyPage },
++            { "entrance", WIDX_ENTRANCE, NeuroMotor::kAnyPage },
++            { "exit", WIDX_EXIT, NeuroMotor::kAnyPage },
++            { "rotate", WIDX_ROTATE, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/RideList.cpp b/src/openrct2-ui/windows/RideList.cpp
+index 80f24d3..a57fb3b 100644
+--- a/src/openrct2-ui/windows/RideList.cpp
++++ b/src/openrct2-ui/windows/RideList.cpp
+@@ -12,6 +12,7 @@
+ #include <openrct2-ui/interface/Theme.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -957,6 +958,45 @@ namespace OpenRCT2::Ui::Windows
+          *
+          *  rct2: 0x006B39A8
+          */
++    public:
++        // neuro-coaster patch
++        std::optional<NeuroMotor::ListItem> neuroMotorLocate(int32_t id, bool scrollIntoView)
++        {
++            NeuroMotor::ListItem result{};
++            result.page = static_cast<int16_t>(page);
++            int32_t row = -1;
++            int32_t shown = 0;
++            for (const auto& entry : _rideList)
++            {
++                if (!entry.Visible)
++                    continue;
++                if (static_cast<int32_t>(entry.Id.ToUnderlying()) == id)
++                    row = shown;
++                shown++;
++            }
++            if (row == -1)
++                return result;
++            result.index = row;
++
++            const auto& list = widgets[WIDX_LIST];
++            const int32_t itemTop = row * kScrollableRowHeight;
++            const int32_t viewHeight = list.bottom - list.top - 1;
++            auto& scroll = scrolls[0];
++            if (scrollIntoView
++                && (itemTop < scroll.contentOffsetY || itemTop + kScrollableRowHeight > scroll.contentOffsetY + viewHeight))
++            {
++                const int32_t maxOffset = std::max(0, onScrollGetSize(0).height - viewHeight);
++                scroll.contentOffsetY = std::clamp(itemTop - (viewHeight - kScrollableRowHeight) / 2, 0, maxOffset);
++                widgetScrollUpdateThumbs(*this, WIDX_LIST);
++                invalidate();
++            }
++            NeuroMotor::ClipListItem(
++                result, *this, list, windowPos.x + list.left + 1, windowPos.y + list.top + 1 + itemTop - scroll.contentOffsetY,
++                list.right - list.left - 1, kScrollableRowHeight);
++            return result;
++        }
++
++    private:
+         void RefreshList()
+         {
+             _rideList.clear();
+@@ -1172,4 +1212,32 @@ namespace OpenRCT2::Ui::Windows
+     {
+         dynamic_cast<RideListWindow*>(w)->RefreshListWrapper();
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRideListWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "open_close_all", WIDX_OPEN_CLOSE_ALL, NeuroMotor::kAnyPage },
++            { "tab_1", WIDX_TAB_1, NeuroMotor::kAnyPage },
++            { "tab_2", WIDX_TAB_2, NeuroMotor::kAnyPage },
++            { "tab_3", WIDX_TAB_3, NeuroMotor::kAnyPage },
++            { "search", WIDX_SEARCH_TEXT_BOX, NeuroMotor::kAnyPage },
++            { "search_clear", WIDX_SEARCH_CLEAR_BUTTON, NeuroMotor::kAnyPage },
++            { "header_name", WIDX_HEADER_NAME, NeuroMotor::kAnyPage },
++            { "header_other", WIDX_HEADER_OTHER, NeuroMotor::kAnyPage },
++            { "header_customise", WIDX_HEADER_CUSTOMISE, NeuroMotor::kAnyPage },
++            { "list", WIDX_LIST, NeuroMotor::kAnyPage },
++            { "close_light", WIDX_CLOSE_LIGHT, NeuroMotor::kAnyPage },
++            { "open_light", WIDX_OPEN_LIGHT, NeuroMotor::kAnyPage },
++            { "quick_demolish", WIDX_QUICK_DEMOLISH, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
++    // neuro-coaster patch
++    std::optional<NeuroMotor::ListItem> NeuroMotorRideListLocate(WindowBase& w, int32_t rideId, bool scrollIntoView)
++    {
++        if (w.classification != WindowClass::rideList)
++            return std::nullopt;
++        return static_cast<RideListWindow&>(w).neuroMotorLocate(rideId, scrollIntoView);
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Scenery.cpp b/src/openrct2-ui/windows/Scenery.cpp
+index 7cf1635..cf39a84 100644
+--- a/src/openrct2-ui/windows/Scenery.cpp
++++ b/src/openrct2-ui/windows/Scenery.cpp
+@@ -14,6 +14,7 @@
+ #include <openrct2-ui/interface/ViewportInteraction.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -3585,4 +3586,22 @@ namespace OpenRCT2::Ui::Windows
+             gInputFlags.set(InputFlag::allowRightMouseRemoval);
+         }
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorSceneryWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_SCENERY_CLOSE, NeuroMotor::kAnyPage },
++            { "list", WIDX_SCENERY_LIST, NeuroMotor::kAnyPage },
++            { "rotate", WIDX_SCENERY_ROTATE_OBJECTS_BUTTON, NeuroMotor::kAnyPage },
++            { "repaint", WIDX_SCENERY_REPAINT_SCENERY_BUTTON, NeuroMotor::kAnyPage },
++            { "primary_colour", WIDX_SCENERY_PRIMARY_COLOUR_BUTTON, NeuroMotor::kAnyPage },
++            { "secondary_colour", WIDX_SCENERY_SECONDARY_COLOUR_BUTTON, NeuroMotor::kAnyPage },
++            { "tertiary_colour", WIDX_SCENERY_TERTIARY_COLOUR_BUTTON, NeuroMotor::kAnyPage },
++            { "eyedropper", WIDX_SCENERY_EYEDROPPER_BUTTON, NeuroMotor::kAnyPage },
++            { "build_cluster", WIDX_SCENERY_BUILD_CLUSTER_BUTTON, NeuroMotor::kAnyPage },
++            { "filter", WIDX_FILTER_TEXT_BOX, NeuroMotor::kAnyPage },
++            { "filter_clear", WIDX_FILTER_CLEAR_BUTTON, NeuroMotor::kAnyPage },
 +        };
 +        return kKeys;
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/Staff.cpp b/src/openrct2-ui/windows/Staff.cpp
-index 3fdf76d..55a1e54 100644
+index 3fdf76d..e7da9f5 100644
 --- a/src/openrct2-ui/windows/Staff.cpp
 +++ b/src/openrct2-ui/windows/Staff.cpp
 @@ -12,6 +12,7 @@
@@ -1493,7 +3175,7 @@ index 3fdf76d..55a1e54 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Context.h>
  #include <openrct2/GameState.h>
-@@ -1244,4 +1245,25 @@ namespace OpenRCT2::Ui::Windows
+@@ -1244,4 +1245,27 @@ namespace OpenRCT2::Ui::Windows
  
          return w;
      }
@@ -1515,12 +3197,41 @@ index 3fdf76d..55a1e54 100644
 +            { "checkbox_2", WIDX_CHECKBOX_2, WINDOW_STAFF_OPTIONS },
 +            { "checkbox_3", WIDX_CHECKBOX_3, WINDOW_STAFF_OPTIONS },
 +            { "checkbox_4", WIDX_CHECKBOX_4, WINDOW_STAFF_OPTIONS },
++            { "costume", WIDX_COSTUME_BOX, WINDOW_STAFF_OPTIONS },
++            { "costume_dropdown", WIDX_COSTUME_BTN, WINDOW_STAFF_OPTIONS },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/StaffFirePrompt.cpp b/src/openrct2-ui/windows/StaffFirePrompt.cpp
+index bec0b69..95b3b1a 100644
+--- a/src/openrct2-ui/windows/StaffFirePrompt.cpp
++++ b/src/openrct2-ui/windows/StaffFirePrompt.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/GameState.h>
+ #include <openrct2/actions/GameActionRunner.h>
+@@ -100,4 +101,14 @@ namespace OpenRCT2::Ui::Windows
+         window->setWindowNumber(peep->id.ToUnderlying());
+         return window;
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorStaffFirePromptWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "confirm", WIDX_YES, NeuroMotor::kAnyPage },
++            { "cancel", WIDX_CANCEL, NeuroMotor::kAnyPage },
 +        };
 +        return kKeys;
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/StaffList.cpp b/src/openrct2-ui/windows/StaffList.cpp
-index 1696008..12c1175 100644
+index 1696008..77e3b64 100644
 --- a/src/openrct2-ui/windows/StaffList.cpp
 +++ b/src/openrct2-ui/windows/StaffList.cpp
 @@ -14,6 +14,7 @@
@@ -1531,7 +3242,57 @@ index 1696008..12c1175 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Context.h>
  #include <openrct2/GameState.h>
-@@ -746,4 +747,25 @@ namespace OpenRCT2::Ui::Windows
+@@ -483,6 +484,49 @@ namespace OpenRCT2::Ui::Windows
+             }
+         }
+ 
++        // neuro-coaster patch
++        std::optional<NeuroMotor::ListItem> neuroMotorLocate(int32_t id, bool scrollIntoView)
++        {
++            NeuroMotor::ListItem result{};
++            result.page = static_cast<int16_t>(_selectedTab);
++            int32_t row = -1;
++            for (size_t i = 0; i < _staffList.size(); i++)
++            {
++                if (static_cast<int32_t>(_staffList[i].Id.ToUnderlying()) == id)
++                    row = static_cast<int32_t>(i);
++            }
++            if (row == -1)
++                return result;
++            result.index = row;
++
++            const auto& list = widgets[WIDX_STAFF_LIST_LIST];
++            const int32_t itemTop = row * kScrollableRowHeight;
++            const int32_t viewHeight = list.bottom - list.top - 1;
++            auto& scroll = scrolls[0];
++            if (scrollIntoView
++                && (itemTop < scroll.contentOffsetY || itemTop + kScrollableRowHeight > scroll.contentOffsetY + viewHeight))
++            {
++                const int32_t maxOffset = std::max(0, onScrollGetSize(0).height - viewHeight);
++                scroll.contentOffsetY = std::clamp(itemTop - (viewHeight - kScrollableRowHeight) / 2, 0, maxOffset);
++                widgetScrollUpdateThumbs(*this, WIDX_STAFF_LIST_LIST);
++                invalidate();
++            }
++            NeuroMotor::ClipListItem(
++                result, *this, list, windowPos.x + list.left + 1, windowPos.y + list.top + 1 + itemTop - scroll.contentOffsetY,
++                list.right - list.left - 1, kScrollableRowHeight);
++            return result;
++        }
++
++        int32_t neuroMotorTab() const
++        {
++            return _selectedTab;
++        }
++
++        bool neuroMotorQuickFire() const
++        {
++            return _quickFireMode;
++        }
++
+         void RefreshList()
+         {
+             _staffList.clear();
+@@ -746,4 +790,41 @@ namespace OpenRCT2::Ui::Windows
              static_cast<StaffListWindow*>(window)->RefreshList();
          }
      }
@@ -1551,14 +3312,101 @@ index 1696008..12c1175 100644
 +            { "entertainers_tab", WIDX_STAFF_LIST_ENTERTAINERS_TAB, NeuroMotor::kAnyPage },
 +            { "list", WIDX_STAFF_LIST_LIST, NeuroMotor::kAnyPage },
 +            { "hire", WIDX_STAFF_LIST_HIRE_BUTTON, NeuroMotor::kAnyPage },
++            { "uniform_colour", WIDX_STAFF_LIST_UNIFORM_COLOUR_PICKER, NeuroMotor::kAnyPage },
++            { "quick_fire", WIDX_STAFF_LIST_QUICK_FIRE, NeuroMotor::kAnyPage },
 +            { "show_patrol_area", WIDX_STAFF_LIST_SHOW_PATROL_AREA_BUTTON, NeuroMotor::kAnyPage },
 +            { "map", WIDX_STAFF_LIST_MAP, NeuroMotor::kAnyPage },
 +        };
 +        return kKeys;
 +    }
++    // neuro-coaster patch
++    std::optional<NeuroMotor::ListItem> NeuroMotorStaffListLocate(WindowBase& w, int32_t staffId, bool scrollIntoView)
++    {
++        if (w.classification != WindowClass::staffList)
++            return std::nullopt;
++        return static_cast<StaffListWindow&>(w).neuroMotorLocate(staffId, scrollIntoView);
++    }
++
++    int32_t NeuroMotorStaffListTab(const WindowBase& w)
++    {
++        if (w.classification != WindowClass::staffList)
++            return -1;
++        return static_cast<int32_t>(static_cast<const StaffListWindow&>(w).neuroMotorTab());
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/TextInput.cpp b/src/openrct2-ui/windows/TextInput.cpp
+index d9e4ec4..b1ff92f 100644
+--- a/src/openrct2-ui/windows/TextInput.cpp
++++ b/src/openrct2-ui/windows/TextInput.cpp
+@@ -10,6 +10,7 @@
+ #include <SDL_keyboard.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/Input.h>
+@@ -118,6 +119,24 @@ namespace OpenRCT2::Ui::Windows
+             SetTexboxSession(ContextStartTextInput(_buffer, maxLength));
+         }
+ 
++        // neuro-coaster patch
++        const u8string& neuroMotorText() const
++        {
++            return _buffer;
++        }
++
++        size_t neuroMotorMaxLength() const
++        {
++            return _maxInputLength;
++        }
++
++        void neuroMotorSetText(std::string_view text)
++        {
++            setText(text, _maxInputLength);
++            _cursorBlink = 16;
++            invalidate();
++        }
++
+         void setCallback(std::function<void(std::string_view)> callback, std::function<void()> cancelCallback)
+         {
+             _callback = callback;
+@@ -433,4 +452,33 @@ namespace OpenRCT2::Ui::Windows
+         if (w != nullptr)
+             w->invalidate();
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorTextInputWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "cancel", WIDX_CANCEL, NeuroMotor::kAnyPage },
++            { "ok", WIDX_OKAY, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
++    // neuro-coaster patch
++    std::optional<NeuroMotorTextPrompt> NeuroMotorTextPromptState()
++    {
++        auto* w = GetWindowManager()->FindByClass(WindowClass::textinput);
++        if (w == nullptr)
++            return std::nullopt;
++        const auto& prompt = static_cast<const TextInputWindow&>(*w);
++        return NeuroMotorTextPrompt{ std::string(prompt.neuroMotorText().c_str()),
++                                     static_cast<int32_t>(prompt.neuroMotorMaxLength()) };
++    }
++
++    bool NeuroMotorTextPromptSet(std::string_view text)
++    {
++        auto* w = GetWindowManager()->FindByClass(WindowClass::textinput);
++        if (w == nullptr)
++            return false;
++        static_cast<TextInputWindow&>(*w).neuroMotorSetText(text);
++        return true;
++    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/TopToolbar.cpp b/src/openrct2-ui/windows/TopToolbar.cpp
-index cfa7da2..d8674d4 100644
+index cfa7da2..aaf835d 100644
 --- a/src/openrct2-ui/windows/TopToolbar.cpp
 +++ b/src/openrct2-ui/windows/TopToolbar.cpp
 @@ -10,6 +10,7 @@
@@ -1569,7 +3417,7 @@ index cfa7da2..d8674d4 100644
  
  #include <openrct2-ui/interface/Chat.h>
  #include <openrct2-ui/interface/Dropdown.h>
-@@ -1473,4 +1474,27 @@ namespace OpenRCT2::Ui::Windows
+@@ -1473,4 +1474,53 @@ namespace OpenRCT2::Ui::Windows
  
          return window;
      }
@@ -1583,6 +3431,7 @@ index cfa7da2..d8674d4 100644
 +            { "zoom_in", WIDX_ZOOM_IN, NeuroMotor::kAnyPage },
 +            { "rotate_anti_clockwise", WIDX_ROTATE_ANTI_CLOCKWISE, NeuroMotor::kAnyPage },
 +            { "rotate_clockwise", WIDX_ROTATE_CLOCKWISE, NeuroMotor::kAnyPage },
++            { "view_menu", WIDX_VIEW_MENU, NeuroMotor::kAnyPage },
 +            { "map", WIDX_MAP, NeuroMotor::kAnyPage },
 +            { "path", WIDX_PATH, NeuroMotor::kAnyPage },
 +            { "construct_ride", WIDX_CONSTRUCT_RIDE, NeuroMotor::kAnyPage },
@@ -1593,6 +3442,245 @@ index cfa7da2..d8674d4 100644
 +            { "finances", WIDX_FINANCES, NeuroMotor::kAnyPage },
 +            { "research", WIDX_RESEARCH, NeuroMotor::kAnyPage },
 +            { "news", WIDX_NEWS, NeuroMotor::kAnyPage },
++            { "file_menu", WIDX_FILE_MENU, NeuroMotor::kAnyPage },
++            { "mute", WIDX_MUTE, NeuroMotor::kAnyPage },
++            { "land", WIDX_LAND, NeuroMotor::kAnyPage },
++            { "water", WIDX_WATER, NeuroMotor::kAnyPage },
++            { "scenery", WIDX_SCENERY, NeuroMotor::kAnyPage },
++            { "clear_scenery", WIDX_CLEAR_SCENERY, NeuroMotor::kAnyPage },
++            { "fastforward", WIDX_FASTFORWARD, NeuroMotor::kAnyPage },
++            { "cheats", WIDX_CHEATS, NeuroMotor::kAnyPage },
++            { "debug", WIDX_DEBUG, NeuroMotor::kAnyPage },
++            { "network", WIDX_NETWORK, NeuroMotor::kAnyPage },
++            { "chat", WIDX_CHAT, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
++
++    int32_t NeuroMotorViewMenuIndex(std::string_view option)
++    {
++        static constexpr std::pair<std::string_view, int32_t> kOptions[] = {
++            { "rides", DDIDX_HIDE_RIDES },     { "vehicles", DDIDX_HIDE_VEHICLES }, { "vegetation", DDIDX_HIDE_VEGETATION },
++            { "scenery", DDIDX_HIDE_SCENERY }, { "paths", DDIDX_HIDE_PATHS },       { "supports", DDIDX_HIDE_SUPPORTS },
++        };
++        for (const auto& [name, index] : kOptions)
++        {
++            if (name == option)
++                return index;
++        }
++        return -1;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/TrackDesignPlace.cpp b/src/openrct2-ui/windows/TrackDesignPlace.cpp
+index 2cb47a2..556f542 100644
+--- a/src/openrct2-ui/windows/TrackDesignPlace.cpp
++++ b/src/openrct2-ui/windows/TrackDesignPlace.cpp
+@@ -12,6 +12,7 @@
+ #include <openrct2-ui/interface/ViewportInteraction.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Cheats.h>
+ #include <openrct2/Context.h>
+@@ -195,7 +196,7 @@ namespace OpenRCT2::Ui::Windows
+                 targetScreenCoords = _trackPlaceShiftStart;
+ 
+             // Get the tool map position
+-            CoordsXY mapCoords = ViewportInteractionGetTileStartAtCursor(targetScreenCoords);
++            CoordsXY mapCoords = neuroMotorTileAtCursor(targetScreenCoords);
+             if (mapCoords.isNull())
+             {
+                 clearProvisional();
+@@ -275,7 +276,7 @@ namespace OpenRCT2::Ui::Windows
+                 targetScreenCoords = _trackPlaceShiftStart;
+ 
+             // Get the tool map position
+-            CoordsXY mapCoords = ViewportInteractionGetTileStartAtCursor(targetScreenCoords);
++            CoordsXY mapCoords = neuroMotorTileAtCursor(targetScreenCoords);
+             if (mapCoords.isNull())
+             {
+                 clearProvisional();
+@@ -479,8 +480,31 @@ namespace OpenRCT2::Ui::Windows
+             }
+         }
+ 
++        // neuro-coaster patch: with a pinned height the tile is found on that plane.
++        static CoordsXY neuroMotorTileAtCursor(const ScreenCoordsXY& screenCoords)
++        {
++            if (const auto forcedZ = NeuroMotor::ForcedPlacementZ(); forcedZ.has_value())
++            {
++                const auto onPlane = ScreenGetMapXYWithZ(screenCoords, *forcedZ);
++                if (onPlane.has_value())
++                    return onPlane->toTileStart();
++                CoordsXY none{};
++                none.setNull();
++                return none;
++            }
++            return ViewportInteractionGetTileStartAtCursor(screenCoords);
++        }
++
+         std::optional<int32_t> getBaseZ([[maybe_unused]] const CoordsXY& loc, const ScreenCoordsXY& screenCoords)
+         {
++            if (const auto forcedZ = NeuroMotor::ForcedPlacementZ(); forcedZ.has_value())
++            {
++                if (MapGetSurfaceElementAt(loc) == nullptr)
++                    return std::nullopt;
++                _trackPlaceZ = *forcedZ;
++                return *forcedZ;
++            }
++
+             CoordsXY mapCoords = ViewportInteractionGetTileStartAtCursor(screenCoords);
+             auto surfaceElement = MapGetSurfaceElementAt(mapCoords);
+             if (surfaceElement == nullptr)
+@@ -818,4 +842,16 @@ namespace OpenRCT2::Ui::Windows
+             trackPlaceWnd->RestoreProvisional();
+         }
+     }
++
++    // neuro-coaster patch: stable widget names for scripted cursor choreography.
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorTrackPlaceWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "rotate", WIDX_ROTATE, NeuroMotor::kAnyPage },
++            { "mirror", WIDX_MIRROR, NeuroMotor::kAnyPage },
++            { "select_different_design", WIDX_SELECT_DIFFERENT_DESIGN, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/TrackList.cpp b/src/openrct2-ui/windows/TrackList.cpp
+index 6860690..e6d80d6 100644
+--- a/src/openrct2-ui/windows/TrackList.cpp
++++ b/src/openrct2-ui/windows/TrackList.cpp
+@@ -10,6 +10,7 @@
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
+ #include <openrct2-ui/ride/Construction.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -80,6 +81,21 @@ namespace OpenRCT2::Ui::Windows
+ 
+     RideSelection _window_track_list_item;
+ 
++
++    // neuro-coaster patch: the part of a list entry that is inside the list's view.
++    static void NeuroMotorClipListItem(
++        NeuroMotor::ListItem& item, const WindowBase& w, const Widget& list, int32_t left, int32_t top, int32_t width,
++        int32_t height)
++    {
++        const int32_t viewLeft = w.windowPos.x + list.left + 1;
++        const int32_t viewTop = w.windowPos.y + list.top + 1;
++        const int32_t viewRight = w.windowPos.x + list.right - 1 - kScrollBarWidth - 1;
++        const int32_t viewBottom = w.windowPos.y + list.bottom - 1;
++        item.rect = { std::max(left, viewLeft), std::max(top, viewTop), std::min(left + width - 1, viewRight),
++                      std::min(top + height - 1, viewBottom) };
++        item.visible = item.rect.right - item.rect.left >= 8 && item.rect.bottom - item.rect.top >= std::min(height, 12) - 2;
++    }
++
+     class TrackListWindow final : public Window
+     {
+     private:
+@@ -224,6 +240,47 @@ namespace OpenRCT2::Ui::Windows
+             _window_track_list_item = item;
+         }
+ 
++        // neuro-coaster patch
++        std::optional<NeuroMotor::ListItem> neuroMotorLocate(std::string_view name, bool scrollIntoView)
++        {
++            const int32_t customRows = gLegacyScene != LegacyScene::trackDesignsManager ? 1 : 0;
++            int32_t row = -1;
++            for (size_t i = 0; i < _filteredTrackIds.size(); i++)
++            {
++                if (String::iequals(_trackDesigns[_filteredTrackIds[i]].name, name))
++                {
++                    row = static_cast<int32_t>(i) + customRows;
++                    break;
++                }
++            }
++            if (row == -1)
++                return std::nullopt;
++
++            NeuroMotor::ListItem result{};
++            result.page = 0;
++            result.index = row;
++            // A click only places a design once hovering its row has loaded it.
++            result.ready = selectedListItem == row && _loadedTrackDesign != nullptr
++                && _loadedTrackDesignIndex == _filteredTrackIds[row - customRows];
++
++            const auto& list = widgets[WIDX_TRACK_LIST];
++            const int32_t itemTop = row * kScrollableRowHeight;
++            const int32_t viewHeight = list.bottom - list.top - 1;
++            auto& scroll = scrolls[0];
++            if (scrollIntoView
++                && (itemTop < scroll.contentOffsetY || itemTop + kScrollableRowHeight > scroll.contentOffsetY + viewHeight))
++            {
++                const int32_t maxOffset = std::max(0, onScrollGetSize(0).height - viewHeight);
++                scroll.contentOffsetY = std::clamp(itemTop - (viewHeight - kScrollableRowHeight) / 2, 0, maxOffset);
++                widgetScrollUpdateThumbs(*this, WIDX_TRACK_LIST);
++                invalidate();
++            }
++            NeuroMotorClipListItem(
++                result, *this, list, windowPos.x + list.left + 1, windowPos.y + list.top + 1 + itemTop - scroll.contentOffsetY,
++                list.right - list.left - 1, kScrollableRowHeight);
++            return result;
++        }
++
+         void onOpen() override
+         {
+             String::set(_filterString, sizeof(_filterString), "");
+@@ -788,4 +845,24 @@ namespace OpenRCT2::Ui::Windows
+             trackListWindow->setIsBeingUpdated(beingUpdated);
+         }
+     }
++
++    // neuro-coaster patch: stable widget names for scripted cursor choreography.
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorTrackListWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "back", WIDX_BACK, NeuroMotor::kAnyPage },
++            { "track_list", WIDX_TRACK_LIST, NeuroMotor::kAnyPage },
++            { "rotate", WIDX_ROTATE, NeuroMotor::kAnyPage },
++            { "toggle_scenery", WIDX_TOGGLE_SCENERY, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
++
++    std::optional<NeuroMotor::ListItem> NeuroMotorTrackListLocate(WindowBase& w, std::string_view name, bool scrollIntoView)
++    {
++        if (w.classification != WindowClass::trackDesignList)
++            return std::nullopt;
++        return static_cast<TrackListWindow&>(w).neuroMotorLocate(name, scrollIntoView);
++    }
+ } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/Water.cpp b/src/openrct2-ui/windows/Water.cpp
+index 8d6bf5d..324773f 100644
+--- a/src/openrct2-ui/windows/Water.cpp
++++ b/src/openrct2-ui/windows/Water.cpp
+@@ -11,6 +11,7 @@
+ #include <openrct2-ui/interface/LandTool.h>
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2-ui/windows/Windows.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+@@ -450,4 +451,15 @@ namespace OpenRCT2::Ui::Windows
+             gInputFlags.set(InputFlag::allowRightMouseRemoval);
+         }
+     }
++    // neuro-coaster patch
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorWaterWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "size", WIDX_PREVIEW, NeuroMotor::kAnyPage },
++            { "size_decrease", WIDX_DECREMENT, NeuroMotor::kAnyPage },
++            { "size_increase", WIDX_INCREMENT, NeuroMotor::kAnyPage },
 +        };
 +        return kKeys;
 +    }

@@ -1,8 +1,14 @@
-# Neuro-Coaster IPC Protocol (v2)
+# Neuro-Coaster IPC Protocol (v5)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
 The TypeScript source of truth is `packages/protocol/src/ipc.ts`: `IpcMethodMap` (method -> params/result) and `IpcEventMap` (event -> payload). The plugin's handler table and the orchestrator's `IpcClient.request` are both typed from those maps, so a method added there does not compile until both sides implement it. This document describes the same surface for readers.
+
+**Changes from v4:** what operating the management windows needs: `motor_type_text`; `motor_pick` can name the ride or person under a point; `motor_locate` finds staff-list and ride-list rows and dropdown entries by text or value; `motor_ui_state` lists the open dropdown's entries, the open text prompt and the game speed; more window kinds (§3.1).
+
+**Changes from v3:** pointer capture and the methods for building through the game's own windows: `motor_capture`, `motor_placement`, `motor_ui_state`, `motor_locate`, `motor_pick`, `motor_actions` (§3.1).
+
+**Changes from v2:** new `motor_*` methods and the `motor_done` event (§3.1).
 
 **Changes from v1:** `get_map_tiles` returns columnar arrays instead of one object per tile; new `set_highlight` method; new `map_dirty` event; `execute_batch` no longer takes `stepDelayMs`; `focus_camera` and `update_hud` no longer take `highlightTiles`. A plugin and orchestrator on different versions reject each other's messages; the session checks `ping.protocolVersion` on connect and says to rebuild the plugin.
 
@@ -14,21 +20,21 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":2,"type":"req","id":1,"method":"ping","params":{}}
+{"v":3,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
 ```json
-{"v":2,"type":"res","id":1,"ok":true,"result":{...}}
+{"v":3,"type":"res","id":1,"ok":true,"result":{...}}
 ```
 Or on error:
 ```json
-{"v":2,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":3,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":2,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":3,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
@@ -63,6 +69,32 @@ Or on error:
 
 UI methods return `{ applied: false, reason: "headless" }` when there is no `ui`.
 
+### 3.1 Motor Methods
+
+These drive the virtual cursor, camera glides and native windows of the patched GUI build (`globalThis.neuroMotor`, see [phase-1.5-plan.md](phase-1.5-plan.md) §3.4). Types are in `packages/protocol/src/motor.ts`. Screen positions are pixels; world positions are world units.
+
+| Method | Params | Result | Notes |
+|---|---|---|---|
+| `motor_capabilities` | `{}` | `{ available, reason?, version?, screen?, cursor? }` | `reason` is `headless` or `unpatched` when unavailable. |
+| `motor_cursor` | `{ id, path: MotorSegment[], visible?, cursor?, then?, holdMs?, sound? }` | `{ accepted, reason? }` | Plays the legs in order from wherever the cursor is, then optionally clicks, presses or releases. Replaces a path already playing. |
+| `motor_pan` | `{ id, x, y, z?, durationMs, easing? }` | `{ accepted, reason? }` | Glides the main view until the world position is centred. `z` defaults to the land height there. |
+| `motor_open_window` | `{ kind, id?, tab? }` | `{ window }` | Opens a native window or brings it forward. |
+| `motor_inspect_window` | `{ kind, number? }` | `{ window }` | Position, page and named widget rectangles; `null` if not open. |
+| `motor_click_widget` | `{ kind, number?, key, activate?, sound?, holdMs? }` | `{ clicked }` | Shows the widget pressed. Only with `activate` does it run the window's click handlers, and any game action behind them. |
+| `motor_close_window` | `{ kind, number? }` | `{ closed }` | Closes at once, with no cursor involved. |
+| `motor_world_to_screen` | `{ points: WorldXYZ[] }` | `{ points, screen? }` | Screen position and visibility of each point. |
+| `motor_idle` | `{ enabled, radius?, minPauseMs?, maxPauseMs? }` | `{ accepted, reason? }` | Lets the cursor wander on its own near where it is, with no further messages. |
+| `motor_cancel` | `{}` | `{ cancelled: number[], cursor? }` | Stops the running path, pan and idle wander where they are. |
+| `motor_capture` | `{ enabled }` | `{ captured }` | While captured the virtual cursor is the game's pointer: the real mouse is ignored and `motor_cursor` clicks are real clicks. Needs motor API 2. Lapses 5 s after the last request of any kind. |
+| `motor_placement` | `{ z: number \| null, pathSlope? }` | `{ captured }` | Pins the height the construction tools build at, so nothing in front of the tile can take the click. `pathSlope` (footpaths) is 0 for flat or 4 + the slope direction. `null` unpins. |
+| `motor_ui_state` | `{}` | `{ state: MotorUiState \| null }` | Active tool (with its window's number), ride being constructed, track-design placement direction, selected path type, the Footpaths window's mode with its piece-by-piece position, direction, slope and preview piece, the view's see-through options, the open dropdown with its entries (`text`, `value`, `checked`, `disabled`, `separator`), the open text prompt (`text`, `maxLength`), error bubble, view rotation, game speed. |
+| `motor_locate` | `{ kind, rideType?, rideObject?, name?, index?, id?, text?, value?, pathObject?, legacy?, viewOption?, scroll? }` | `{ item }` | Rectangle of a New Ride entry, a track-design row, a staff-list or ride-list row (`id`), or a dropdown entry (by position, by its text or value, by footpath object, or the view menu's see-through entry `rides` / `vehicles` / `vegetation` / `scenery` / `paths` / `supports`); `scroll` brings it into view first. |
+| `motor_pick` | `{ x, y, entities? }` | `{ type, x?, y?, z?, ghost?, overWorld, window?, windowNumber?, ride?, entity?, entityType? }` | What the main view shows at a pixel (see-through things excluded, preview pieces flagged `ghost`; with `entities`, the ride or the guest or staff member there), whether a click there reaches the world, and which known window covers it if not. |
+| `motor_type_text` | `{ text }` | `{ typed }` | Replaces the contents of the game's open text prompt, as typing would; `false` if none is open. The caller clicks **OK** itself. Needs motor API 3. |
+| `motor_actions` | `{ after }` | `{ seq, entries: MotorActionEntry[] }` | Game actions that really ran since sequence number `after` (construction, ride, staff, park, guest and game-speed actions; previews and ghosts are left out), each with its arguments, cost and error. This is how a click is confirmed. The plugin keeps the last 512. |
+
+`motor_cursor` and `motor_pan` return at once and are followed by exactly one `motor_done` event carrying their `id`, when the animation ends or is cancelled. Without a motor (stock build, `openrct2-cli`) they answer `accepted: false` and no event follows; the window methods answer `null` / `false`, `motor_capture` answers `captured: false`, and `motor_ui_state` / `motor_locate` answer `null`. Nothing here needs a special case in the caller.
+
 ---
 
 ## 4. Events
@@ -73,6 +105,7 @@ UI methods return `{ applied: false, reason: "headless" }` when there is no `ui`
 | `ride_breakdown` | `{ rideId, breakdownReason }` | A ride breaks down. |
 | `vehicle_crash` | `{ entityId, crashIntoType }` | A ride vehicle crashes. |
 | `map_dirty` | `{ full: boolean, rects: TileRect[] }` | Map tiles may have changed. |
+| `motor_done` | `{ id, cancelled, cursor? }` | A `motor_cursor` or `motor_pan` animation ended. |
 
 `map_dirty` comes from the plugin's `action.execute` hook, so it reports every executed `GameAction` **whoever issued it**: the orchestrator, a second AI player, or a human in the GUI or over multiplayer. Actions with a position dirty a small padded rectangle; ranged actions dirty their range; actions with no usable bounds (`ridedemolish`, `trackdesign`, map resize, loading a park) set `full`. Staff and guest actions are ignored. Pending dirt is flushed before every response and on every tick, so a response to `execute_batch` is always preceded by the dirt it caused.
 

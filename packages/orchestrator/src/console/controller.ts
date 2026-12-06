@@ -3,7 +3,7 @@ import type { ActionExecutionFeedback, PlacementMenu } from "../director/engine.
 import type { ActivityEntry, ParkDirector } from "../director/park-director.ts";
 import { formatDate, formatDollars, type DirectorWorldView } from "../director/presenter.ts";
 import type { NeuroClient } from "../neuro/client.ts";
-import type { SessionSettings, SettingsStore } from "../session/settings.ts";
+import { parseMotorSpeed, type SessionSettings, type SettingsStore } from "../session/settings.ts";
 
 export interface ConsoleStateSnapshot {
   neuroConnected: boolean;
@@ -160,6 +160,8 @@ export class SessionController {
       if (typeof value === "boolean") clean[key] = value;
     }
     if (isGameSpeed(patch.gameSpeed)) clean.gameSpeed = patch.gameSpeed;
+    const motorSpeed = parseMotorSpeed(patch.motorSpeed);
+    if (motorSpeed !== undefined) clean.motorSpeed = motorSpeed;
 
     await this.settings.update(clean);
     this.broadcastState();

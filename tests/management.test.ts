@@ -1,0 +1,470 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { MOTOR_WINDOW_KINDS, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
+import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
+import { PresenceDirector } from "../packages/orchestrator/src/director/presence-director.ts";
+import type { DirectorWorldView } from "../packages/orchestrator/src/director/presenter.ts";
+import { Choreographer } from "../packages/orchestrator/src/motor/choreographer.ts";
+import { findControl, renderWindowAudit, unexposedSettings, WINDOW_SPECS } from "../packages/orchestrator/src/motor/controls.ts";
+import { MotorEngine } from "../packages/orchestrator/src/motor/engine.ts";
+import { MotorStage } from "../packages/orchestrator/src/motor/motor-stage.ts";
+import { moneyText, UiManagement } from "../packages/orchestrator/src/motor/ui-management.ts";
+import { UiOperator } from "../packages/orchestrator/src/motor/ui-operator.ts";
+import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
+import { FakeGame } from "./helpers/fake-game.ts";
+
+const ROOT = path.join(import.meta.dirname, "..");
+
+/** A game, a motor on top of it at a brisk speed, and the management flows. */
+async function setup(speed = 40): Promise<{ game: FakeGame; engine: MotorEngine; management: UiManagement; notes: string[] }> {
+  const game = new FakeGame();
+  const engine = new MotorEngine({ client: game, getSpeed: () => speed, rng: () => 0.5 });
+  await engine.init();
+  const notes: string[] = [];
+  const management = new UiManagement(new UiOperator(engine, new Choreographer(engine, () => 0.5)), game, (m) => notes.push(m));
+  return { game, engine, management, notes };
+}
+
+function call(action: string, args: Record<string, unknown>): EngineActionCall {
+  return { action, args };
+}
+
+test("a ride is repriced by clicking it in the park and stepping the price arrows", async () => {
+  const { game, management, notes } = await setup();
+  game.rides.push({ id: 3, name: "Twister", price: [20, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
+
+  const res = await management.perform([call("ridesetprice", { ride: 3, price: 23, isPrimaryPrice: true })], false);
+  assert.deepEqual(res.results.map((r) => r.ok), [true]);
+  assert.equal(game.rides[0].price[0], 23);
+  // Three real clicks on the arrow, each one the game's own action; nothing went the direct way.
+  assert.deepEqual(game.logged(), ["ridesetprice", "ridesetprice", "ridesetprice"]);
+  assert.deepEqual(game.direct, []);
+  assert.deepEqual(game.clicks, ["ride.tab_9", "ride.primary_price_increase", "ride.primary_price_increase", "ride.primary_price_increase"]);
+  assert.equal(game.isOpen("ride_list"), false, "the ride was found in the park, not in the list");
+  assert.equal(game.captured, true);
+
+  // The window stays for the rest of the scene and is closed by its X at the end.
+  assert.equal(game.isOpen("ride", 3), true);
+  await management.settle();
+  assert.equal(game.isOpen("ride", 3), false);
+  assert.equal(game.clicks.at(-1), "ride.close");
+  assert.equal(game.captured, false);
+  assert.deepEqual(notes, []);
+});
+
+test("a big price change is typed into the prompt, and a ride that cannot be clicked is found in the list", async () => {
+  const { game, management } = await setup();
+  game.rides.push({ id: 1, name: "Carousel", price: [10, 0], status: 1, at: { x: 500, y: 200, z: 0 }, listPage: 0 });
+  game.rides.push({ id: 7, name: "Burger Bar", price: [15, 0], status: 1, at: null, listPage: 1 });
+
+  const res = await management.perform([call("ridesetprice", { ride: 7, price: 65, isPrimaryPrice: true })], false);
+  assert.equal(res.results[0]?.ok, true);
+  assert.equal(game.rides[1].price[0], 65);
+  assert.deepEqual(game.logged(), ["ridesetprice"]);
+  assert.deepEqual(game.clicks, [
+    "top_toolbar.rides",
+    "ride_list.tab_2",
+    "ride_list.row",
+    "ride.tab_9",
+    "ride.primary_price",
+    "text_input.ok",
+  ]);
+  // Typed a key at a time, after clearing what was there.
+  assert.deepEqual(game.typed, ["", "6", "6.", "6.5", "6.50"]);
+  assert.equal(moneyText(65), "6.50");
+
+  await management.settle();
+  assert.deepEqual(game.openKinds(), []);
+});
+
+test("status, rename and demolish go through the ride window and its prompts", async () => {
+  const { game, management } = await setup();
+  game.rides.push({ id: 2, name: "Old Name", price: [10, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
+
+  const res = await management.perform(
+    [call("ridesetname", { ride: 2, name: "Vedal's Folly" }), call("ridesetstatus", { ride: 2, status: 0 })],
+    false,
+  );
+  assert.deepEqual(res.results.map((r) => r.ok), [true, true]);
+  assert.equal(res.completedCount, 2);
+  assert.equal(game.rides[0].name, "Vedal's Folly");
+  assert.equal(game.rides[0].status, 0);
+  assert.deepEqual(game.clicks, ["ride.rename", "text_input.ok", "ride.close_light"]);
+  assert.equal(game.typed.at(-1), "Vedal's Folly");
+
+  const gone = await management.perform([call("ridedemolish", { ride: 2, modifyType: 0 })], true);
+  assert.equal(gone.results[0]?.ok, true);
+  assert.deepEqual(game.rides, []);
+  assert.deepEqual(game.clicks.slice(-2), ["ride.demolish", "ride_prompt.confirm"]);
+  assert.deepEqual(game.direct, []);
+  await management.settle();
+  assert.deepEqual(game.openKinds(), []);
+});
+
+test("hiring a handyman unticks mowing, and reassigned patrol zones are lit up for a moment", async () => {
+  const { game, management } = await setup();
+
+  const hired = await management.perform([call("staffhire", { autoPosition: true, staffType: 0, costumeIndex: 0, staffOrders: 7 })], true);
+  assert.equal(hired.results[0]?.ok, true);
+  assert.equal(hired.results[0]?.cost, 500);
+  const id = hired.results[0]?.data?.peep as number;
+  assert.equal(game.staff.length, 1);
+  assert.equal(game.staff[0].id, id);
+  // The game hired with its own default (mowing on); the Orders page was used to match the plan.
+  assert.equal(game.staff[0].orders, 7);
+  assert.deepEqual(game.clicks, ["top_toolbar.staff", "staff_list.hire", "staff.tab_2", "staff.checkbox_4"]);
+
+  // What the engine sends next: orders that already hold (no window needed) and patrol areas.
+  const zones = await management.perform(
+    [
+      call("staffsetorders", { id, staffOrders: 7 }),
+      call("staffsetpatrolarea", { id, x1: 32, y1: 32, x2: 32, y2: 32, mode: 2 }),
+      call("staffsetpatrolarea", { id, x1: 64, y1: 64, x2: 320, y2: 320, mode: 0 }),
+    ],
+    false,
+  );
+  assert.equal(zones.completedCount, 3);
+  assert.deepEqual(game.direct.map((c) => c.action), ["staffsetorders", "staffsetpatrolarea", "staffsetpatrolarea"]);
+  // Switched on, then off again, so its tool does not swallow a later click.
+  assert.deepEqual(game.clicks.slice(-2), ["staff_list.show_patrol_area", "staff_list.show_patrol_area"]);
+  assert.equal(game.clicks.filter((c) => c === "staff_list.show_patrol_area").length, 2);
+
+  await management.settle();
+  assert.deepEqual(game.openKinds(), []);
+});
+
+test("a mechanic is fired from their own window, found through the staff list", async () => {
+  const { game, management } = await setup();
+  game.staff.push({ id: 11, name: "Handyman 1", type: 0, orders: 7 }, { id: 12, name: "Mechanic 1", type: 1, orders: 3 });
+
+  const res = await management.perform([call("stafffire", { id: 12 })], true);
+  assert.equal(res.results[0]?.ok, true);
+  assert.deepEqual(game.staff.map((s) => s.id), [11]);
+  assert.deepEqual(game.clicks, ["top_toolbar.staff", "staff_list.tab_2", "staff_list.row", "staff.fire", "staff_fire_prompt.confirm"]);
+
+  // Orders that differ are changed on the Orders page, one checkbox per order.
+  const orders = await management.perform([call("staffsetorders", { id: 11, staffOrders: 0b1101 })], true);
+  assert.equal(orders.results[0]?.ok, true);
+  assert.equal(game.staff[0].orders, 0b1101);
+  assert.deepEqual(game.clicks.slice(-5), ["staff_list.tab_1", "staff_list.row", "staff.tab_2", "staff.checkbox_2", "staff.checkbox_4"]);
+  await management.settle();
+});
+
+test("loan, entrance fee, research and marketing are set in their windows", async () => {
+  const { game, management } = await setup();
+
+  const res = await management.perform(
+    [
+      call("parksetloan", { value: 130_000 }),
+      call("parksetentrancefee", { value: 120 }),
+      call("parksetresearchfunding", { priorities: 1 << 2, fundingAmount: 3 }),
+      call("parkmarketing", { type: 4, item: 0, duration: 4 }),
+    ],
+    false,
+  );
+  assert.deepEqual(res.results.map((r) => r.ok), [true, true, true, true]);
+  assert.equal(game.loan, 130_000);
+  assert.equal(game.entranceFee, 120);
+  assert.deepEqual(game.research, { funding: 3, priorities: 1 << 2 });
+  assert.deepEqual(game.campaigns, [{ type: 4, weeks: 4 }]);
+  assert.deepEqual(game.direct, []);
+
+  assert.deepEqual(game.clicks.slice(0, 4), ["top_toolbar.finances", "finances.loan_increase", "finances.loan_increase", "finances.loan_increase"]);
+  assert.ok(game.clicks.includes("dropdown.Maximum"), "the funding level is picked from its dropdown");
+  // Six of the seven priorities were ticked and are cleared, one stays.
+  assert.equal(game.clicks.filter((c) => c.startsWith("research.priority_")).length, 6);
+  assert.deepEqual(game.clicks.slice(-5), [
+    "finances.tab_5",
+    "finances.campaign_5",
+    "new_campaign.weeks_increase",
+    "new_campaign.weeks_increase",
+    "new_campaign.start",
+  ]);
+
+  await management.settle();
+  assert.deepEqual(game.openKinds(), []);
+});
+
+test("what the windows cannot do is done directly, and a refusal is reported as the game gave it", async () => {
+  const { game, management, notes } = await setup();
+  game.rides.push({ id: 4, name: "Free Ride", price: [0, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
+  game.ridePricesEditable = false;
+  game.campaigns.push({ type: 0, weeks: 2 });
+
+  const res = await management.perform(
+    [
+      // The price arrows are disabled: the planned action runs directly instead.
+      call("ridesetprice", { ride: 4, price: 5, isPrimaryPrice: true }),
+      // A campaign that is already running has no button.
+      call("parkmarketing", { type: 0, item: 0, duration: 2 }),
+      // No flow at all for this one.
+      call("parksetparameter", { parameter: 0, value: 0 }),
+      // The loan arrow works, and the game says no.
+      call("parksetloan", { value: 330_000 }),
+    ],
+    false,
+  );
+  assert.deepEqual(res.results.map((r) => r.ok), [true, false, true, false]);
+  assert.deepEqual(game.direct.map((c) => c.action), ["ridesetprice", "parkmarketing", "parksetparameter", "parksetloan"]);
+  assert.equal(game.rides[0].price[0], 5);
+  assert.deepEqual(notes, []);
+  await management.settle();
+
+  // 23 clicks would be needed and the loan has no prompt to type into: direct as well.
+  assert.equal(game.clicks.filter((c) => c === "finances.loan_increase").length, 0);
+});
+
+test("stopOnError ends the batch at the first refusal", async () => {
+  const { game, management } = await setup();
+  game.maxLoan = 110_000;
+  const res = await management.perform([call("parksetloan", { value: 120_000 }), call("parksetentrancefee", { value: 110 })], true);
+  // One click got the loan to the limit; the second was refused by the game.
+  assert.deepEqual(res.results.map((r) => r.ok), [false]);
+  assert.match(res.results[0]?.errorMessage ?? "", /refuses/);
+  assert.equal(game.entranceFee, 100);
+  await management.settle();
+});
+
+test("an abort in the middle of a flow leaves no window behind and gives the mouse back", async () => {
+  const { game, management } = await setup(1);
+  game.rides.push({ id: 3, name: "Twister", price: [20, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
+  const controller = new AbortController();
+  const running = management.perform([call("ridesetprice", { ride: 3, price: 31, isPrimaryPrice: true })], false, controller.signal);
+  // Let it get as far as the ride window, then pull the plug.
+  for (let i = 0; i < 200 && !game.isOpen("ride", 3); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(game.isOpen("ride", 3), true);
+  controller.abort(new Error("cancelled"));
+  await assert.rejects(running, /cancelled/);
+  assert.deepEqual(game.openKinds(), []);
+  assert.equal(game.captured, false);
+  assert.equal(game.rides[0].price[0], 20, "nothing was changed behind the viewer's back");
+});
+
+test("MotorStage clicks management actions through the windows, and bypasses them at speed 0 and on older builds", async () => {
+  const run = async (speed: number, version: number): Promise<FakeGame> => {
+    const game = new FakeGame();
+    game.version = version;
+    game.rides.push({ id: 3, name: "Twister", price: [20, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
+    const engine = new MotorEngine({ client: game, getSpeed: () => speed, rng: () => 0.5 });
+    await engine.init();
+    const client = { executeBatch: game.executeBatch.bind(game), setHighlight: async () => ({ ok: true }) } as unknown as IpcClient;
+    Object.assign(client, {
+      getRides: game.getRides.bind(game),
+      getStaff: game.getStaff.bind(game),
+      getSnapshot: game.getSnapshot.bind(game),
+      getResearch: game.getResearch.bind(game),
+      getGuestsSummary: game.getGuestsSummary.bind(game),
+    });
+    const stage = new MotorStage(client, engine, { rng: () => 0.5 });
+    assert.equal(stage.canIdle(), true);
+    const res = await stage.performActions([call("ridesetprice", { ride: 3, price: 22, isPrimaryPrice: true })], false);
+    assert.equal(res.results[0]?.ok, true);
+    assert.equal(game.rides[0].price[0], 22);
+    await stage.settle();
+    assert.equal(stage.canIdle(), true, "the hold is released");
+    assert.deepEqual(game.openKinds(), []);
+    return game;
+  };
+
+  const shown = await run(40, 3);
+  assert.deepEqual(shown.direct, []);
+  assert.equal(shown.clicks.filter((c) => c === "ride.primary_price_increase").length, 2);
+
+  // motorSpeed 0 (bench, headless-like): one direct action, not a single motor request.
+  const instant = await run(0, 3);
+  assert.deepEqual(instant.direct.map((c) => c.action), ["ridesetprice"]);
+  assert.equal(instant.count("motor_cursor"), 0);
+  assert.equal(instant.count("motor_capture"), 0);
+
+  // A build with the 1.5.2 patch only: no management windows, so direct as well.
+  const older = await run(40, 2);
+  assert.deepEqual(older.direct.map((c) => c.action), ["ridesetprice"]);
+  assert.equal(older.count("motor_cursor"), 0);
+
+  // A stage without the hook leaves the calls to the engine.
+  assert.equal((new HeadlessStage() as { performActions?: unknown }).performActions, undefined);
+});
+
+test("PresenceDirector drifts and glances only while the cursor is free, and yields at once to real work", async () => {
+  const game = new FakeGame();
+  let speed = 40;
+  const engine = new MotorEngine({ client: game, getSpeed: () => speed, rng: () => 0.5 });
+  await engine.init();
+  const stage = new HeadlessStage();
+  const world = {
+    rides: [{ id: 1, name: "Twister", status: "open", downtime: 0, stations: [{ x: 600, y: 300, z: 0 }] }],
+    guests: { heatCells: [] },
+  } as unknown as DirectorWorldView;
+  let now = 0;
+  let roll = 0.9;
+  const presence = new PresenceDirector({ stage, motor: engine, getWorld: () => world, rng: () => roll, now: () => now });
+
+  // Free: the drift is switched on once, not on every tick.
+  assert.equal(await presence.tick(), "drifting");
+  assert.equal(await presence.tick(), "drifting");
+  assert.equal(game.count("motor_idle"), 1);
+  assert.equal(game.idle.enabled, true);
+
+  // A menu waiting for Neuro's answer is thinking time: still allowed.
+  const releaseMenu = stage.hold("placement menu", "waiting");
+  assert.equal(await presence.tick(), "drifting");
+  // Something being carried out is not.
+  const releaseBuild = stage.hold("build");
+  assert.equal(await presence.tick(), "still");
+  releaseBuild();
+  releaseMenu();
+
+  // Work that came and went ended the drift inside the game; it is started again.
+  await engine.run((signal) => engine.moveCursor({ x: 300, y: 300 }, {}, signal));
+  assert.equal(game.idle.enabled, false);
+  assert.equal(await presence.tick(), "drifting");
+  assert.equal(game.idle.enabled, true);
+
+  // A glance moves the cursor over the ride and picks the drift up again there.
+  now = 60_000;
+  roll = 0;
+  assert.equal(await presence.tick(), "glanced");
+  assert.deepEqual(game.cursor, { x: 600, y: 300 });
+  assert.equal(game.idle.enabled, true);
+
+  // A glance in progress is dropped the moment a real task is queued.
+  let aborted = false;
+  const idle = engine.runIdle(async (signal) => {
+    await new Promise<void>((resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+        reject(signal.reason);
+      });
+      setTimeout(resolve, 2000);
+    });
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const startedAt = Date.now();
+  const real = engine.run(async () => "done");
+  assert.equal(await real, "done");
+  assert.equal(await idle, false);
+  assert.equal(aborted, true);
+  assert.ok(Date.now() - startedAt < 200, "real work did not wait for the idle task");
+  // One that has not started yet is dropped as well.
+  const late = engine.runIdle(async () => assert.fail("an idle task must not start once work is queued"));
+  await engine.run(async () => {});
+  assert.equal(await late, false);
+  // And while work is queued, no idle task starts at all.
+  const blocker = engine.run(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+  assert.equal(await engine.runIdle(async () => {}), false);
+  await blocker;
+
+  // Captured pointer or speed 0: nothing.
+  await engine.capture(true);
+  assert.equal(await presence.tick(), "still");
+  await engine.capture(false);
+  speed = 0;
+  assert.equal(await presence.tick(), "still");
+  presence.stop();
+});
+
+// --- The window audit --------------------------------------------------------
+
+/** Function name in the patch -> window kind. */
+const PATCH_TABLES: Record<string, MotorWindowKind> = {
+  TopToolbar: "top_toolbar",
+  Ride: "ride",
+  RideList: "ride_list",
+  RidePrompt: "ride_prompt",
+  StaffList: "staff_list",
+  Staff: "staff",
+  StaffFirePrompt: "staff_fire_prompt",
+  Finances: "finances",
+  NewCampaign: "new_campaign",
+  Research: "research",
+  Park: "park",
+  Guest: "guest",
+  GuestList: "guest_list",
+  TextInput: "text_input",
+  NewRide: "construct_ride",
+  TrackList: "track_list",
+  TrackPlace: "track_place",
+  RideConstruction: "ride_construction",
+  Footpath: "footpath",
+  Land: "land",
+  Water: "water",
+  ClearScenery: "clear_scenery",
+  Scenery: "scenery",
+  Map: "map",
+  News: "news",
+};
+
+/** Widget keys per window kind, read out of the patch's key tables. */
+function patchKeys(): Map<MotorWindowKind, Set<string>> {
+  const patch = fs.readFileSync(path.join(ROOT, "openrct2", "patches", "0001-neuro-motor.patch"), "utf8");
+  const tables = new Map<MotorWindowKind, Set<string>>();
+  let current: Set<string> | null = null;
+  for (const line of patch.split("\n")) {
+    const start = /^\+\s*std::span<const NeuroMotor::WidgetKey> NeuroMotor(\w+)Widgets\(\)$/.exec(line);
+    if (start) {
+      const kind = PATCH_TABLES[start[1]];
+      assert.ok(kind, `the patch has a key table for ${start[1]} that the audit does not know`);
+      current = new Set();
+      tables.set(kind, current);
+      continue;
+    }
+    if (!current) continue;
+    if (/^\+\s*return kKeys;/.test(line)) {
+      current = null;
+      continue;
+    }
+    const key = /^\+\s*\{ "([a-z0-9_]+)",/.exec(line);
+    if (key) current.add(key[1]);
+  }
+  return tables;
+}
+
+test("the control registry and the game patch name exactly the same widgets", () => {
+  const tables = patchKeys();
+  assert.equal(tables.size, Object.keys(PATCH_TABLES).length, "every key table of the patch was found");
+
+  for (const spec of WINDOW_SPECS) {
+    const inPatch = tables.get(spec.kind);
+    assert.ok(inPatch, `${spec.kind} has a key table in the patch`);
+    const inRegistry = new Set(spec.controls.map((c) => c.key));
+    assert.equal(inRegistry.size, spec.controls.length, `${spec.kind} lists no key twice`);
+    assert.deepEqual([...inRegistry].filter((k) => !inPatch.has(k)), [], `${spec.kind}: keys the patch does not have`);
+    assert.deepEqual([...inPatch].filter((k) => !inRegistry.has(k)), [], `${spec.kind}: keys the audit does not describe`);
+    for (const control of spec.controls) {
+      if (control.page !== undefined) {
+        assert.ok(spec.pages && control.page < spec.pages.length, `${spec.kind}.${control.key} is on a named page`);
+      }
+      if (control.partOf) assert.ok(inRegistry.has(control.partOf), `${spec.kind}.${control.key} belongs to a listed spinner`);
+    }
+  }
+  // Every keyed window is described, and each is a kind the protocol knows.
+  assert.deepEqual([...tables.keys()].filter((kind) => !WINDOW_SPECS.some((s) => s.kind === kind)), []);
+  for (const spec of WINDOW_SPECS) assert.ok(MOTOR_WINDOW_KINDS.includes(spec.kind));
+  // The only kinds without a table are the ones with nothing to name.
+  const keyless = MOTOR_WINDOW_KINDS.filter((kind) => !WINDOW_SPECS.some((s) => s.kind === kind));
+  assert.deepEqual([...keyless].sort(), ["dropdown", "error"]);
+});
+
+test("the audit says what Neuro can and cannot reach, and docs/window-audit.md is current", () => {
+  // What the SDK exposes today is marked on the controls the flows click.
+  assert.equal(findControl("ride", "primary_price")?.sdk, "update_ride.price_dollars");
+  assert.equal(findControl("staff_list", "hire")?.sdk, "manage_staff.action=hire_*");
+  assert.equal(findControl("finances", "loan")?.sdk, "manage_finances.loan_delta_dollars");
+  assert.equal(findControl("park", "price")?.sdk, "manage_finances.park_entry_fee_dollars");
+
+  const gaps = unexposedSettings();
+  const keysOf = (kind: MotorWindowKind): string[] => gaps.find((g) => g.window.kind === kind)?.controls.map((c) => c.key) ?? [];
+  // Coded in the motor, waiting for an action: a few that matter.
+  for (const key of ["mode_dropdown", "trains", "inspection_interval_dropdown", "main_colour", "play_music", "simulate_light"]) {
+    assert.ok(keysOf("ride").includes(key), `ride.${key} is listed as not exposed`);
+  }
+  assert.ok(keysOf("staff").includes("checkbox_4"));
+  assert.ok(keysOf("new_campaign").includes("weeks"));
+  assert.ok(!keysOf("ride").includes("rename"), "exposed settings are not listed as gaps");
+  assert.ok(!keysOf("ride").includes("trains_increase"), "a spinner is listed once, not three times");
+
+  const doc = fs.readFileSync(path.join(ROOT, "docs", "window-audit.md"), "utf8");
+  assert.equal(doc, renderWindowAudit() + "\n", "run `npm run audit:windows`");
+});

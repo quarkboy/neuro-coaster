@@ -124,6 +124,24 @@
     ];
   }
 
+  // Steps that click a widget for real: move the captured pointer onto it and click.
+  function realClick(motor, kind, getNumber, key) {
+    return [
+      function () {
+        var info = motor.inspectWindow(kind, getNumber ? getNumber() : undefined);
+        var widget = info && info.widgets[key];
+        check(kind + "." + key + " can be clicked", !!widget && widget.onPage && widget.isVisible && !widget.isDisabled, JSON.stringify(widget));
+        if (widget && widget.onPage) {
+          return moveAndWait(motor, centre(widget), "arrow");
+        }
+      },
+      function () {
+        motor.click({ holdMs: 80 });
+        return 350;
+      },
+    ];
+  }
+
   function main() {
     if (typeof ui === "undefined") {
       log("headless: neuroMotor is " + typeof globalThis.neuroMotor);
@@ -139,16 +157,26 @@
 
     var rideId = null;
     var staffId = null;
+    var staffBefore = [];
+    var hiredId = null;
+    var mowing = false;
+    var parkName = "";
     var target = null;
     var focus = null;
     var loan = 0;
     var stoppedAt = 0;
     var pendingSetup = 0;
+    var holdingCapture = false;
+    context.setInterval(function () {
+      if (holdingCapture) {
+        motor.capture(true);
+      }
+    }, 500);
 
     var steps = [
       // The cursor appears once, here; everything after moves it from where it is.
       function () {
-        check("version", motor.version === 1, "version=" + motor.version);
+        check("version", motor.version === 3, "version=" + motor.version);
         motor.setCursor({ visible: true, x: 200, y: 300, cursor: "arrow" });
         var state = motor.state();
         check("setCursor places the cursor", state.visible && state.x === 200 && state.y === 300, JSON.stringify(state));
@@ -374,6 +402,234 @@
       },
       function () {
         check("a cancelled pan stays where it stopped", ui.mainViewport.left === stoppedAt);
+      },
+
+      // API v2: pointer capture, where the cursor is the game's own pointer and clicks are real.
+      function () {
+        var state = motor.uiState();
+        check("uiState before capture", state.captured === false && state.tool === null && state.placement === null, JSON.stringify(state));
+        var centreOfScreen = { x: Math.round(ui.width / 2), y: Math.round(ui.height / 2) };
+        var picked = motor.pick(centreOfScreen);
+        check("pick sees the world at the centre of the screen", picked.overWorld === true && typeof picked.type === "string", JSON.stringify(picked));
+        var toolbar = motor.inspectWindow("top_toolbar");
+        target = centre(toolbar.widgets.construct_ride);
+        var overToolbar = motor.pick(target);
+        check("pick names a window that covers a point", overToolbar.overWorld === false && overToolbar.window === "top_toolbar", JSON.stringify(overToolbar));
+        check("toolbar exposes the view menu", toolbar.widgets.view_menu !== undefined && toolbar.widgets.view_menu.isVisible);
+        var looks = state.seeThrough;
+        check("uiState reports the see-through options", looks && looks.rides === false && looks.vegetation === false && looks.scenery === false, JSON.stringify(looks));
+        check("uiState reports no path tool while Footpaths is closed", state.path.mode === null && state.path.ghost === null, JSON.stringify(state.path));
+        check("capture turns on", motor.capture(true) === true && motor.uiState().captured === true);
+        // The game drops a capture nobody renews within two seconds, so keep renewing it as a plugin would.
+        holdingCapture = true;
+        return moveAndWait(motor, target, "arrow");
+      },
+      function () {
+        // No clickWidget here: the press and release below are the only thing that can open the window.
+        motor.click({ holdMs: 80 });
+        return function () {
+          return motor.inspectWindow("construct_ride") !== null;
+        };
+      },
+      function () {
+        var newRide = motor.inspectWindow("construct_ride");
+        check("a captured click opens New Ride by itself", newRide !== null && newRide.widgets.ride_list.isVisible, JSON.stringify(newRide && newRide.widgets.ride_list));
+        log("POSE captured-click-new-ride");
+        var rides = map.rides;
+        if (rides.length === 0 || newRide === null) {
+          skip("locate a New Ride entry", "no ride to look up");
+        } else {
+          check("locate with a ride type nobody has finds nothing", motor.locate("construct_ride", { rideType: 250, rideObject: 65000 }) === null);
+          check("locate rejects a query without a ride type", throws(function () { motor.locate("construct_ride", {}); }));
+        }
+        motor.setPlacement({ z: 112, pathSlope: 0 });
+        var pinned = motor.uiState().placement;
+        check("setPlacement pins the build height", pinned !== null && pinned.z === 112, JSON.stringify(pinned));
+        motor.setPlacement();
+        check("setPlacement with nothing unpins it", motor.uiState().placement === null);
+        target = centre(newRide.widgets.close);
+        return moveAndWait(motor, target, "arrow");
+      },
+      function () {
+        motor.click({ holdMs: 80 });
+        return function () {
+          return motor.inspectWindow("construct_ride") === null;
+        };
+      },
+      function () {
+        check("a captured click on X closes New Ride", motor.inspectWindow("construct_ride") === null);
+        // The view menu only stays open while the button is held: press, slide to the entry, let go.
+        target = centre(motor.inspectWindow("top_toolbar").widgets.view_menu);
+        return moveAndWait(motor, target, "arrow");
+      },
+      function () {
+        motor.press();
+        return function () {
+          return motor.uiState().dropdown !== null;
+        };
+      },
+      function () {
+        var entry = motor.locate("dropdown", { viewOption: "scenery" });
+        check("locate finds a see-through entry in the view menu", entry !== null && entry.right > entry.left, JSON.stringify(entry));
+        log("POSE view-menu");
+        target = entry === null ? target : centre(entry);
+        return moveAndWait(motor, target, "arrow");
+      },
+      function () {
+        motor.release();
+        return function () {
+          return motor.uiState().dropdown === null;
+        };
+      },
+      function () {
+        check("releasing on the entry switches see-through scenery on", motor.uiState().seeThrough.scenery === true, JSON.stringify(motor.uiState().seeThrough));
+        var path = motor.openWindow("footpath");
+        var state = motor.uiState();
+        check("Footpaths opens on its click-to-place tool", path !== null && state.path.mode === "land", JSON.stringify(state.path));
+        var widgets = motor.inspectWindow("footpath").widgets;
+        check(
+          "Footpaths exposes its direction, slope and build buttons",
+          ["direction_nw", "direction_ne", "direction_sw", "direction_se", "slope_down", "level", "slope_up", "construct", "remove"].every(function (key) {
+            return widgets[key] !== undefined;
+          }),
+        );
+        target = centre(widgets.construct_bridge_or_tunnel);
+        return moveAndWait(motor, target, "arrow");
+      },
+      function () {
+        motor.click({ holdMs: 80 });
+        return function () {
+          return motor.uiState().path.mode === "bridge_pick";
+        };
+      },
+      function () {
+        check("a click switches Footpaths to picking a bridge start", motor.uiState().path.mode === "bridge_pick");
+        // Closing a construction window puts the view back to normal; that is the game's doing.
+        motor.closeWindow("footpath");
+        return 200;
+      },
+      function () {
+        check("closing Footpaths clears see-through again", motor.uiState().seeThrough.scenery === false);
+      },
+
+      // --- API version 3: the management windows, with real clicks -------------
+
+      // Hire through the staff list, change an order, fire through the prompt.
+      ...realClick(motor, "top_toolbar", null, "staff"),
+      function () {
+        var list = motor.inspectWindow("staff_list");
+        check("a captured click opens the staff list on its first tab", list !== null && list.page === 0, JSON.stringify(list && list.page));
+        check("the staff list names its quick-fire and uniform controls", list !== null && !!list.widgets.quick_fire && !!list.widgets.uniform_colour);
+        staffBefore = map.getAllEntities("staff").map(function (s) { return s.id; });
+      },
+      ...realClick(motor, "staff_list", null, "hire"),
+      function () {
+        var hired = map.getAllEntities("staff").filter(function (s) { return staffBefore.indexOf(s.id) === -1; });
+        check("a click on Hire hires one handyman", hired.length === 1 && hired[0].staffType === "handyman", JSON.stringify(hired.map(function (s) { return s.id; })));
+        hiredId = hired.length === 1 ? hired[0].id : null;
+        if (hiredId === null) return;
+        check("the game opens the new member's window", motor.inspectWindow("staff", hiredId) !== null);
+        var row = motor.locate("staff_list", { id: hiredId, scroll: true });
+        check("locate finds them in the staff list", row !== null && row.index >= 0 && row.page === 0, JSON.stringify(row));
+        check("locate reports nobody for an id that is not staff", motor.locate("staff_list", { id: 65000 }).index === -1);
+        motor.openWindow("staff", { id: hiredId, tab: 1 });
+        mowing = motor.inspectWindow("staff", hiredId).widgets.checkbox_4.isPressed;
+        log("POSE staff-orders");
+      },
+      ...realClick(motor, "staff", function () { return hiredId; }, "checkbox_4"),
+      function () {
+        if (hiredId === null) return;
+        var box = motor.inspectWindow("staff", hiredId).widgets.checkbox_4;
+        check("a click on Mow grass flips the order", box.isPressed === !mowing, JSON.stringify(box));
+        motor.openWindow("staff", { id: hiredId, tab: 0 });
+      },
+      ...realClick(motor, "staff", function () { return hiredId; }, "fire"),
+      function () {
+        var prompt = motor.inspectWindow("staff_fire_prompt");
+        check("Fire asks first", prompt !== null && !!prompt.widgets.confirm && !!prompt.widgets.cancel, JSON.stringify(prompt));
+      },
+      ...realClick(motor, "staff_fire_prompt", null, "confirm"),
+      function () {
+        check("confirming fires them", hiredId !== null && map.getAllEntities("staff").every(function (s) { return s.id !== hiredId; }));
+        motor.closeWindow("staff_list");
+      },
+
+      // The dropdown's entries, and finding one by its text.
+      function () {
+        var research = motor.openWindow("research", { tab: 1 });
+        check("research opens on its funding page", research !== null && research.page === 1, JSON.stringify(research));
+        var widgets = motor.inspectWindow("research").widgets;
+        check("research names its priority checkboxes", !!widgets.priority_thrill && !!widgets.priority_scenery && widgets.priority_thrill.onPage);
+        target = centre(widgets.research_funding_dropdown);
+        return moveAndWait(motor, target, "arrow");
+      },
+      function () {
+        motor.press();
+        return function () {
+          return motor.uiState().dropdown !== null;
+        };
+      },
+      function () {
+        var dropdown = motor.uiState().dropdown;
+        var items = dropdown ? dropdown.items : [];
+        check("uiState lists the dropdown's entries", items.length === 4 && items.every(function (item) { return typeof item.text === "string" && item.text.length > 0; }), JSON.stringify(items));
+        var current = park.research.funding;
+        var byText = items.length === 4 ? motor.locate("dropdown", { text: items[current].text.toUpperCase() }) : null;
+        check("locate finds a dropdown entry by its text", byText !== null && byText.index === current, JSON.stringify(byText));
+        check("locate finds nothing for a text that is not offered", motor.locate("dropdown", { text: "no such entry" }) === null);
+        log("POSE research-dropdown");
+        // Letting go on the current level changes nothing.
+        target = byText === null ? target : centre(byText);
+        return moveAndWait(motor, target, "arrow");
+      },
+      function () {
+        motor.release();
+        return function () {
+          return motor.uiState().dropdown === null;
+        };
+      },
+      function () {
+        motor.closeWindow("research");
+        var opened = motor.openWindow("park");
+        check("the park window names its controls", opened !== null && !!motor.inspectWindow("park").widgets.rename && !!motor.inspectWindow("park").widgets.price_increase);
+        parkName = park.name;
+      },
+
+      // The text prompt: open it with Rename, type, confirm.
+      ...realClick(motor, "park", null, "rename"),
+      function () {
+        var prompt = motor.uiState().textInput;
+        check("Rename opens the text prompt", prompt !== null && prompt.text === parkName && prompt.maxLength > 0, JSON.stringify(prompt));
+        check("typeText replaces what the prompt holds", motor.typeText("Selftest Park") === true && motor.uiState().textInput.text === "Selftest Park");
+        log("POSE text-prompt");
+      },
+      ...realClick(motor, "text_input", null, "ok"),
+      function () {
+        check("OK renames the park", park.name === "Selftest Park" && motor.uiState().textInput === null, park.name);
+        check("typeText without a prompt reports false", motor.typeText("x") === false);
+        park.name = parkName;
+        motor.closeWindow("park");
+
+        // Windows that keep their tab to themselves still report it.
+        var rides = motor.openWindow("ride_list");
+        check("the rides list opens and has no row for an unknown ride", rides !== null && motor.locate("ride_list", { id: 9999 }).index === -1);
+        motor.closeWindow("ride_list");
+        motor.openWindow("guest_list");
+        motor.clickWidget("guest_list", undefined, "tab_2", { activate: true, sound: false, holdMs: 20 });
+        return 200;
+      },
+      function () {
+        var guests = motor.inspectWindow("guest_list");
+        check("the guests list reports its second tab", guests !== null && guests.page === 1, JSON.stringify(guests && guests.page));
+        motor.closeWindow("guest_list");
+        var land = motor.openWindow("land");
+        check("the land tool window opens with its tool", land !== null && motor.uiState().tool !== null && motor.uiState().tool.window === "land", JSON.stringify(motor.uiState().tool));
+        motor.closeWindow("land");
+        check("uiState reports the game speed", typeof motor.uiState().speed === "number");
+        var people = motor.pick({ x: Math.round(ui.width / 2), y: Math.round(ui.height / 2), entities: true });
+        check("pick takes the entities option", typeof people.type === "string", JSON.stringify(people));
+        holdingCapture = false;
+        check("capture turns off", motor.capture(false) === false && motor.uiState().captured === false);
         motor.setCursor({ cursor: "arrow" });
         log("DONE passed=" + passed + " failed=" + failed + " skipped=" + skipped);
       },

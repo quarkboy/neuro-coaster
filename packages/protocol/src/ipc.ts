@@ -18,6 +18,35 @@ import type {
   SetHighlightResult,
 } from "./actions.ts";
 import type {
+  MotorActionsParams,
+  MotorActionsResult,
+  MotorCancelResult,
+  MotorCapabilitiesResult,
+  MotorCaptureParams,
+  MotorCaptureResult,
+  MotorClickWidgetParams,
+  MotorClickWidgetResult,
+  MotorCloseWindowResult,
+  MotorCursorParams,
+  MotorDonePayload,
+  MotorIdleParams,
+  MotorLocateParams,
+  MotorLocateResult,
+  MotorOpenWindowParams,
+  MotorPanParams,
+  MotorPickParams,
+  MotorPickResult,
+  MotorPlacementParams,
+  MotorStartResult,
+  MotorTypeTextParams,
+  MotorTypeTextResult,
+  MotorUiStateResult,
+  MotorWindowRefParams,
+  MotorWindowResult,
+  MotorWorldToScreenParams,
+  MotorWorldToScreenResult,
+} from "./motor.ts";
+import type {
   GuestsSummary,
   ParkSnapshot,
   PingResult,
@@ -29,8 +58,15 @@ import type {
 /**
  * v2: columnar `get_map_tiles`, `set_highlight`, `map_dirty` events; removed
  * `execute_batch.stepDelayMs` and the `highlightTiles` side channels.
+ * v3: `motor_*` methods and the `motor_done` event.
+ * v4: pointer capture and the calls that drive the game's own construction
+ * windows (`motor_capture`, `motor_placement`, `motor_ui_state`,
+ * `motor_locate`, `motor_pick`, `motor_actions`).
+ * v5: the management windows: more window kinds, list and dropdown entries by
+ * id, text or value, dropdown contents and the text prompt in
+ * `motor_ui_state`, `motor_type_text`, rides and people in `motor_pick`.
  */
-export const PROTOCOL_VERSION = 2 as const;
+export const PROTOCOL_VERSION = 5 as const;
 
 type NoParams = Record<string, never>;
 
@@ -61,6 +97,23 @@ export interface IpcMethodMap {
   focus_camera: { params: CameraFocusParams; result: CameraFocusResult };
   set_highlight: { params: SetHighlightParams; result: SetHighlightResult };
   update_hud: { params: HudStateParams; result: HudStateResult };
+  motor_capabilities: { params: NoParams; result: MotorCapabilitiesResult };
+  motor_cursor: { params: MotorCursorParams; result: MotorStartResult };
+  motor_pan: { params: MotorPanParams; result: MotorStartResult };
+  motor_open_window: { params: MotorOpenWindowParams; result: MotorWindowResult };
+  motor_inspect_window: { params: MotorWindowRefParams; result: MotorWindowResult };
+  motor_click_widget: { params: MotorClickWidgetParams; result: MotorClickWidgetResult };
+  motor_close_window: { params: MotorWindowRefParams; result: MotorCloseWindowResult };
+  motor_world_to_screen: { params: MotorWorldToScreenParams; result: MotorWorldToScreenResult };
+  motor_idle: { params: MotorIdleParams; result: MotorStartResult };
+  motor_cancel: { params: NoParams; result: MotorCancelResult };
+  motor_capture: { params: MotorCaptureParams; result: MotorCaptureResult };
+  motor_placement: { params: MotorPlacementParams; result: MotorCaptureResult };
+  motor_ui_state: { params: NoParams; result: MotorUiStateResult };
+  motor_locate: { params: MotorLocateParams; result: MotorLocateResult };
+  motor_pick: { params: MotorPickParams; result: MotorPickResult };
+  motor_type_text: { params: MotorTypeTextParams; result: MotorTypeTextResult };
+  motor_actions: { params: MotorActionsParams; result: MotorActionsResult };
 }
 
 export type IpcMethod = keyof IpcMethodMap;
@@ -73,6 +126,7 @@ export interface IpcEventMap {
   ride_breakdown: { rideId: number; breakdownReason: string };
   vehicle_crash: { entityId: number; crashIntoType: string };
   map_dirty: MapDirtyPayload;
+  motor_done: MotorDonePayload;
 }
 
 export type IpcEventName = keyof IpcEventMap;

@@ -45,6 +45,8 @@ export class OpenRct2Launcher {
       `game_path = "${this.config.rct2DataPath}"`,
       // The streamer's real mouse must not drag the view around; arrow keys still scroll.
       "edge_scrolling = false",
+      // Hiring through the staff window should put the new member in the park, not in the cursor's hand.
+      "auto_staff = true",
       "",
       "[network]",
       "advertise = false",

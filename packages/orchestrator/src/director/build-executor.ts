@@ -6,7 +6,7 @@ import {
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import { bindStep, type BuildPlan } from "../solver/build-plan.ts";
-import type { Stage } from "../stage/stage.ts";
+import type { Stage, StagedBuild } from "../stage/stage.ts";
 import { formatDollars } from "./presenter.ts";
 
 /** Why a build did not complete. */
@@ -48,13 +48,17 @@ function fail(plan: BuildPlan, failure: BuildFailure, error: string): BuildResul
 /**
  * Runs one build plan against the live game.
  *
- * 1. Creates the ride (if the plan has one).
- * 2. Dry-runs every track and footpath placement with `queryAction`, so a map
- *    that changed since planning (another player, a human) or an unaffordable
- *    build is caught before anything is placed.
- * 3. Executes the steps: in one batch on an instant stage, otherwise one at a
- *    time with the stage presenting each step first.
- * 4. On any failure takes back what it placed, including the ride.
+ * 1. Offers the build to the stage. One that can drive the game's own windows
+ *    takes it on (`StagedBuild`) and may already create the ride, or place a
+ *    whole track design, by clicking through them.
+ * 2. Creates the ride itself if the plan has one and the stage did not.
+ * 3. Dry-runs every remaining track and footpath placement with `queryAction`,
+ *    so a map that changed since planning (another player, a human) or an
+ *    unaffordable build is caught before anything more is placed.
+ * 4. Executes the steps: in one batch on an instant stage, otherwise one at a
+ *    time. Each is first offered to the staged build; a step it does not take
+ *    is presented by the stage and run here.
+ * 5. On any failure takes back what was placed, including the ride.
  *
  * It never substitutes a different site; choosing what to do next is the caller's job.
  */
@@ -64,10 +68,28 @@ export async function executeBuildPlan(
   stage: Stage,
   options: ExecuteBuildOptions = {},
 ): Promise<BuildResult> {
+  const staged = stage.instant ? null : ((await stage.beginBuild?.(plan, options.signal)) ?? null);
+  try {
+    return await runBuildPlan(client, plan, stage, options, staged);
+  } finally {
+    await staged?.end().catch(() => {});
+  }
+}
+
+async function runBuildPlan(
+  client: IpcClient,
+  plan: BuildPlan,
+  stage: Stage,
+  options: ExecuteBuildOptions,
+  staged: StagedBuild | null,
+): Promise<BuildResult> {
   let rideId: number | undefined;
   let cost = 0;
 
-  if (plan.ride) {
+  if (staged?.rideId !== undefined) {
+    rideId = staged.rideId;
+    cost += staged.cost;
+  } else if (plan.ride) {
     const created = await client.executeBatch([
       {
         action: "ridecreate",
@@ -101,7 +123,9 @@ export async function executeBuildPlan(
   };
 
   // Entrances need their station in place, so only track and footpaths can be queried ahead.
-  const dryCalls = calls.filter((c) => c.action === "trackplace" || c.action === "footpathplace");
+  const dryCalls = calls.filter(
+    (c, i) => !staged?.done.has(i) && (c.action === "trackplace" || c.action === "footpathplace"),
+  );
   if (dryCalls.length > 0) {
     const dry = await client.queryBatch(dryCalls);
     if (!dry.results.every((r) => r.ok)) {
@@ -129,10 +153,18 @@ export async function executeBuildPlan(
   } else {
     try {
       for (let i = 0; i < calls.length; i++) {
-        await stage.presentBuildStep(plan.steps[i], { index: i, total: calls.length, signal: options.signal });
-        const exec = await client.executeBatch([calls[i]], true);
-        results.push(...exec.results);
-        if (!exec.results[0]?.ok) {
+        if (staged?.done.has(i)) {
+          results.push({ ok: true, error: 0, cost: 0 });
+          continue;
+        }
+        const ctx = { index: i, total: calls.length, signal: options.signal };
+        let result = (await staged?.step(i, calls[i], ctx)) ?? null;
+        if (!result) {
+          await stage.presentBuildStep(plan.steps[i], ctx);
+          result = (await client.executeBatch([calls[i]], true)).results[0] ?? { ok: false, error: 1, cost: 0 };
+        }
+        results.push(result);
+        if (!result.ok) {
           failure = "engine";
           break;
         }
