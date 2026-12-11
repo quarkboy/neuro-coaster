@@ -25,13 +25,16 @@ const NO_DRAFT: CoasterDraftFeedback = { ok: false, message: buildMessages.noDra
 export class CoasterDrafts {
   private readonly ctx: LiveContext;
   private readonly savedTracksDir: string | undefined;
+  private readonly draftReservationId: string;
   private draft: CoasterDraftSession | null = null;
+  private hasDraftReservation = false;
   /** Keeps the auto-camera off the draft for as long as it is open. */
   private releaseHold: (() => void) | null = null;
 
   constructor(ctx: LiveContext, savedTracksDir?: string) {
     this.ctx = ctx;
     this.savedTracksDir = savedTracksDir;
+    this.draftReservationId = `draft:${ctx.agentId ?? "default"}`;
   }
 
   /** Places the station of a chosen site and opens a draft on it. */
@@ -71,14 +74,32 @@ export class CoasterDrafts {
       if (!started.ok) {
         return {
           ok: false,
-          message: await stationPlacementFailure(ctx, menu, proposal, current.site, started.error),
+          message: await stationPlacementFailure(ctx, menu, proposal, payload, current.site, started.error),
         };
       }
 
       this.draft = started.session;
       this.releaseHold ??= ctx.stage.hold("coaster builder", "waiting");
+      if (typeof ctx.client.reserveSite === "function") {
+        this.hasDraftReservation = true;
+        await ctx.client
+          .reserveSite({
+            reservationId: this.draftReservationId,
+            tiles: [
+              ...current.site.stationTiles,
+              current.site.entrance,
+              current.site.exit,
+              ...current.site.queue,
+              ...current.site.exitPath,
+            ],
+            label: `coaster draft: ${started.view.rideName}`,
+            ttlMs: 180_000,
+          })
+          .catch(() => {});
+      }
       return {
         ok: true,
+        rideId: started.view.rideId,
         message: buildMessages.stationPlaced(started.view.rideName, started.view.rideId),
         coasterDraft: started.view,
       };
@@ -153,5 +174,11 @@ export class CoasterDrafts {
     this.draft = null;
     this.releaseHold?.();
     this.releaseHold = null;
+    if (this.hasDraftReservation) {
+      this.hasDraftReservation = false;
+      if (typeof this.ctx.client.releaseSite === "function") {
+        void this.ctx.client.releaseSite(this.draftReservationId).catch(() => {});
+      }
+    }
   }
 }

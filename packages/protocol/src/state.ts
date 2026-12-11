@@ -1,3 +1,5 @@
+import type { EditActor } from "./actions.ts";
+
 export interface ParkDate {
   year: number;
   /** 0-based month index within RCT2's 8-month year (0 = March .. 7 = October). */
@@ -33,6 +35,8 @@ export interface PingResult {
   gameSpeed: number;
   paused: boolean;
   parkName: string;
+  networkMode?: "none" | "server" | "client";
+  players?: Array<{ id: number; name: string }>;
 }
 
 export interface ParkSnapshot {
@@ -72,6 +76,8 @@ export interface RideSummary {
   totalProfit: number;
   totalCustomers: number;
   downtime: number;
+  crashed?: boolean;
+  owner?: EditActor;
   colourScheme?: {
     main: number;
     additional: number;

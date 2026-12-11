@@ -20,6 +20,12 @@ const BUILT_KINDS: Partial<Record<BuildPlanKind, BuiltKind>> = {
   transport_ride: "transport ride",
 };
 
+function describeExternalActors(ctx: LiveContext, revision: number, rect: TileRect): string | undefined {
+  if (typeof ctx.world.actorsSince !== "function") return undefined;
+  const actors = ctx.world.actorsSince(revision, rect, ctx.agentId);
+  return actors.length > 0 ? actors.map((a) => a.name).join(", ") : undefined;
+}
+
 /** Builds the plan of a proposal, replanning in place when the site changed. */
 export async function commitBuildPlan(
   ctx: LiveContext,
@@ -29,16 +35,31 @@ export async function commitBuildPlan(
   opts: CommitSiteOptions,
 ): Promise<CommitSiteFeedback> {
   const release = ctx.stage.hold("build");
+  const buildReservationId = `build:${ctx.agentId ?? "default"}`;
+  let reservedBuild = false;
   try {
+    if (typeof ctx.client.reserveSite === "function" && proposal.tiles.length > 0) {
+      reservedBuild = true;
+      await ctx.client
+        .reserveSite({
+          reservationId: buildReservationId,
+          tiles: proposal.tiles,
+          label: `building ${menu.itemName}`,
+          ttlMs: 90_000,
+        })
+        .catch(() => {});
+    }
     await ctx.stage.setHighlight([]);
     await ctx.stage.focus(proposal.focus);
 
     // Another player or a human may have built here since the menu was shown.
     let plan = payload.plan;
-    if (ctx.world.changedSince(payload.revision, planBounds(plan))) {
+    const bounds = planBounds(plan);
+    if (ctx.world.changedSince(payload.revision, bounds)) {
       const current = payload.replan(await ctx.world.getGrid());
       if (!current) {
-        return { ok: false, message: buildMessages.siteGone("build", menu.itemName, proposal.choice) };
+        const editedBy = describeExternalActors(ctx, payload.revision, bounds);
+        return { ok: false, message: buildMessages.siteGone("build", menu.itemName, proposal.choice, editedBy) };
       }
       plan = current;
     }
@@ -78,6 +99,7 @@ export async function commitBuildPlan(
     }
     return {
       ok: true,
+      ...(result.rideId !== undefined ? { rideId: result.rideId } : {}),
       message: buildMessages.built({
         kind: BUILT_KINDS[plan.kind] ?? "attraction",
         name: result.name,
@@ -87,6 +109,9 @@ export async function commitBuildPlan(
       }),
     };
   } finally {
+    if (reservedBuild && typeof ctx.client.releaseSite === "function") {
+      await ctx.client.releaseSite(buildReservationId).catch(() => {});
+    }
     release();
   }
 }
@@ -102,11 +127,15 @@ export async function currentStationSite(
   payload: CoasterStationPayload,
 ): Promise<{ ok: true; site: CustomCoasterStationSite } | { ok: false; message: string }> {
   const site = payload.stationSite;
-  if (!ctx.world.changedSince(payload.revision, stationSiteBounds(site))) return { ok: true, site };
+  const bounds = stationSiteBounds(site);
+  if (!ctx.world.changedSince(payload.revision, bounds)) return { ok: true, site };
   const current = await replanStationSite(ctx, site);
-  return current
-    ? { ok: true, site: current }
-    : { ok: false, message: buildMessages.siteGone("place custom coaster station for", menu.itemName, proposal.choice) };
+  if (current) return { ok: true, site: current };
+  const editedBy = describeExternalActors(ctx, payload.revision, bounds);
+  return {
+    ok: false,
+    message: buildMessages.siteGone("place custom coaster station for", menu.itemName, proposal.choice, editedBy),
+  };
 }
 
 /**
@@ -118,12 +147,15 @@ export async function stationPlacementFailure(
   ctx: LiveContext,
   menu: PlacementMenu,
   proposal: SiteProposal,
+  payload: CoasterStationPayload,
   site: CustomCoasterStationSite,
   engineError: string,
 ): Promise<string> {
-  return (await replanStationSite(ctx, site))
-    ? buildMessages.stationFailed(menu.itemName, engineError)
-    : buildMessages.siteGone("place custom coaster station for", menu.itemName, proposal.choice);
+  if (await replanStationSite(ctx, site)) {
+    return buildMessages.stationFailed(menu.itemName, engineError);
+  }
+  const editedBy = describeExternalActors(ctx, payload.revision, stationSiteBounds(site));
+  return buildMessages.siteGone("place custom coaster station for", menu.itemName, proposal.choice, editedBy);
 }
 
 async function replanStationSite(ctx: LiveContext, site: CustomCoasterStationSite): Promise<CustomCoasterStationSite | null> {

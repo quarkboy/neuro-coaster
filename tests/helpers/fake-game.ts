@@ -116,6 +116,8 @@ export class FakeGame implements MotorLink, ManagementLink {
   readonly typed: string[] = [];
   readonly log: MotorActionEntry[] = [];
   idle: { enabled: boolean } = { enabled: false };
+  private agentIdentity: { agentId: string; agentName: string } = { agentId: "fake", agentName: "FakeAgent" };
+  private reservations = new Map<string, { reservationId: string; agentId: string; agentName: string; tiles: Array<{ x: number; y: number }>; label?: string; expiresAt: number }>();
 
   private readonly listeners = new Set<(evt: IpcEvent) => void>();
   /** Bottom to top. */
@@ -240,6 +242,42 @@ export class FakeGame implements MotorLink, ManagementLink {
       case "motor_actions": {
         const after = (params as IpcParams<"motor_actions">).after;
         return { seq: this.seq, entries: this.log.filter((e) => e.seq > after) };
+      }
+      case "register_agent": {
+        const p = params as IpcParams<"register_agent">;
+        this.agentIdentity = { agentId: p.agentId, agentName: p.agentName };
+        return { ...this.agentIdentity, connectedAgents: [this.agentIdentity] };
+      }
+      case "reserve_site": {
+        const p = params as IpcParams<"reserve_site">;
+        const expiresAt = Date.now() + (p.ttlMs ?? 60_000);
+        this.reservations.set(p.reservationId, {
+          reservationId: p.reservationId,
+          agentId: this.agentIdentity.agentId,
+          agentName: this.agentIdentity.agentName,
+          tiles: p.tiles,
+          ...(p.label ? { label: p.label } : {}),
+          expiresAt,
+        });
+        return { reserved: true, reservationId: p.reservationId, expiresAt, conflicts: [] };
+      }
+      case "release_site": {
+        const p = params as IpcParams<"release_site">;
+        if (p.reservationId) {
+          const existed = this.reservations.delete(p.reservationId);
+          return { released: existed ? 1 : 0 };
+        }
+        const count = this.reservations.size;
+        this.reservations.clear();
+        return { released: count };
+      }
+      case "list_reservations": {
+        const p = params as IpcParams<"list_reservations">;
+        const now = Date.now();
+        const out = [...this.reservations.values()].filter(
+          (r) => r.expiresAt > now && (!p.excludeSelf || r.agentId !== this.agentIdentity.agentId),
+        );
+        return { reservations: out };
       }
       default:
         throw new Error(`FakeGame does not answer ${method}`);

@@ -620,7 +620,8 @@ export class UiManagement {
     const op = this.operator;
     const type = num(call.args.type);
     const weeks = num(call.args.duration);
-    if (type === undefined || type < 0 || type > 5 || weeks === undefined) return null;
+    // Ride-targeted campaigns (ride_voucher=1, ride_ads=5) need `ride_dropdown`; fall back to direct execution.
+    if (type === undefined || type < 0 || type > 5 || type === 1 || type === 5 || weeks === undefined) return null;
     await op.openFromToolbar("finances", "finances", signal);
     await op.selectTab("finances", undefined, FINANCES_PAGE_MARKETING, signal);
     const button = `campaign_${type + 1}`;

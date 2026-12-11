@@ -177,10 +177,11 @@ export function planDecorateArea(
     targetId?: number;
     style: string;
     density: DecorateDensity;
+    rideTrackTiles?: readonly TileXY[];
   },
 ): DecoratePlan {
   const availableStyles = listAvailableSceneryStyles(smallScenery, sceneryGroups);
-  const scope = resolveAreaScope(opts.targetType, opts.targetId, world, grid);
+  const scope = resolveAreaScope(opts.targetType, opts.targetId, world, grid, opts.rideTrackTiles);
   if (!scope) {
     return {
       ...emptyAreaPlan(opts.targetType, mapCentre(grid), targetNotFound(opts.targetType, opts.targetId)),
@@ -201,10 +202,25 @@ export function planDecorateArea(
   const { maxItems, minSpacing } = DENSITY_LIMITS[opts.density];
 
   const anchors = scope.rideTiles.length > 0 ? scope.rideTiles : [scope.center];
+  const trackHugging = opts.targetType === "ride" && anchors.length > 1;
+  const maxAnchorDist = trackHugging ? 4 : scope.radius;
+  const minX = trackHugging
+    ? Math.max(1, Math.min(...anchors.map((a) => a.x)) - maxAnchorDist)
+    : Math.max(1, scope.center.x - scope.radius);
+  const maxX = trackHugging
+    ? Math.min(grid.width - 2, Math.max(...anchors.map((a) => a.x)) + maxAnchorDist)
+    : Math.min(grid.width - 2, scope.center.x + scope.radius);
+  const minY = trackHugging
+    ? Math.max(1, Math.min(...anchors.map((a) => a.y)) - maxAnchorDist)
+    : Math.max(1, scope.center.y - scope.radius);
+  const maxY = trackHugging
+    ? Math.min(grid.height - 2, Math.max(...anchors.map((a) => a.y)) + maxAnchorDist)
+    : Math.min(grid.height - 2, scope.center.y + scope.radius);
+
   const candidates: Array<{ tile: TileSummary; dist: number }> = [];
 
-  for (let y = Math.max(1, scope.center.y - scope.radius); y <= Math.min(grid.height - 2, scope.center.y + scope.radius); y++) {
-    for (let x = Math.max(1, scope.center.x - scope.radius); x <= Math.min(grid.width - 2, scope.center.x + scope.radius); x++) {
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
       const t = grid.get(x, y);
       if (!t || !grid.isClearForBuilding(x, y, false)) continue;
       if (t.isParkEntrance) continue;
@@ -215,7 +231,7 @@ export function planDecorateArea(
         const d = manhattan(t, a);
         if (d < best) best = d;
       }
-      if (best === 0 || best > scope.radius) continue;
+      if (best === 0 || best > maxAnchorDist) continue;
       candidates.push({ tile: t, dist: best });
     }
   }

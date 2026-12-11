@@ -122,6 +122,43 @@ export function renderConsoleHtml(): string {
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
   th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border); }
   .muted { color: var(--muted); }
+  .agents-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .agent-card {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 10px;
+  }
+  .agent-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .agent-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin: 8px 0;
+    font-size: 12px;
+  }
+  .agent-stats > div {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 6px;
+  }
+  button.active {
+    border-color: var(--accent);
+    background: #3b1931;
+  }
 </style>
 </head>
 <body>
@@ -137,6 +174,15 @@ export function renderConsoleHtml(): string {
     <span id="b-date" class="badge">--</span>
   </div>
 </header>
+
+<section id="versus-panel" class="card" style="display:none; margin-bottom: 14px;">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+    <h2 style="margin:0;">Versus Agent Deck &amp; Scoreboard</h2>
+    <div id="focus-controls" class="row" style="margin-top:0;"></div>
+  </div>
+  <div id="agents-grid" class="agents-grid"></div>
+  <div id="reservations-hint" class="hint"></div>
+</section>
 
 <div class="grid">
   <section class="card">
@@ -187,6 +233,7 @@ export function renderConsoleHtml(): string {
   <section class="card">
     <h2>Nudge & Active Menu</h2>
     <form class="row" onsubmit="sendNudge(event)">
+      <select id="nudge-agent" style="display:none;"></select>
       <input id="nudge-input" type="text" placeholder="Send stream hint / nudge to Neuro..." />
       <button class="primary" type="submit">Send</button>
     </form>
@@ -194,14 +241,17 @@ export function renderConsoleHtml(): string {
   </section>
 
   <section class="card">
-    <h2>Prompt & Action Feed</h2>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+      <h2 style="margin:0;">Prompt & Action Feed</h2>
+      <select id="feed-filter" style="display:none;" onchange="if (currentState) render(currentState)"></select>
+    </div>
     <ul id="feed" class="feed"></ul>
   </section>
 
   <section class="card" style="grid-column: 1 / -1;">
     <h2>Rides & Stalls</h2>
     <table>
-      <thead><tr><th>ID</th><th>Name</th><th>Type</th><th>Status</th><th>Customers</th><th>Profit</th><th>Controls</th></tr></thead>
+      <thead><tr><th>ID</th><th>Name</th><th>Owner</th><th>Type</th><th>Status</th><th>Customers</th><th>Profit</th><th>Controls</th></tr></thead>
       <tbody id="rides-body"></tbody>
     </table>
   </section>
@@ -253,12 +303,98 @@ function renderMotor(motor, speed) {
   }
 }
 
+function syncAgentSelects(agents) {
+  const nudgeSel = document.getElementById('nudge-agent');
+  const feedSel = document.getElementById('feed-filter');
+  const multi = agents.length > 1;
+  nudgeSel.style.display = multi ? '' : 'none';
+  feedSel.style.display = multi ? '' : 'none';
+  if (!multi) return;
+
+  const prevNudge = nudgeSel.value;
+  nudgeSel.innerHTML =
+    agents.map(a => '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>').join('') +
+    '<option value="all">Both Agents</option>';
+  if ([...nudgeSel.options].some(o => o.value === prevNudge)) {
+    nudgeSel.value = prevNudge;
+  }
+
+  const prevFeed = feedSel.value || 'all';
+  feedSel.innerHTML =
+    '<option value="all">All Agents</option>' +
+    agents.map(a => '<option value="' + esc(a.id) + '">' + esc(a.name) + ' only</option>').join('');
+  if ([...feedSel.options].some(o => o.value === prevFeed)) {
+    feedSel.value = prevFeed;
+  }
+}
+
+function renderVersusPanel(state) {
+  const panel = document.getElementById('versus-panel');
+  const agents = state.agents || [];
+  if (!state.multiAgent) {
+    panel.style.display = 'none';
+    return;
+  }
+  panel.style.display = '';
+
+  const focusEl = document.getElementById('focus-controls');
+  const focus = state.cameraFocus || 'auto';
+  focusEl.innerHTML =
+    '<span class="muted">Camera Spotlight:</span>' +
+    '<button class="' + (focus === 'auto' ? 'active' : '') + '" onclick="override({type:\\'focus_agent\\',agentId:\\'auto\\'})">Auto</button>' +
+    agents.map(a =>
+      '<button class="' + (focus === a.id ? 'active' : '') + '" onclick="override({type:\\'focus_agent\\',agentId:\\'' + esc(a.id) + '\\'})">' + esc(a.name) + '</button>'
+    ).join('');
+
+  document.getElementById('agents-grid').innerHTML = agents.map(a => {
+    const actionBtn = a.activeCoasterDraft
+      ? '<button onclick="override({type:\\'scrap_coaster\\',agentId:\\'' + esc(a.id) + '\\'})">Scrap Draft</button>'
+      : a.activeMenu
+        ? '<button onclick="override({type:\\'cancel_build\\',agentId:\\'' + esc(a.id) + '\\'})">Cancel Menu</button>'
+        : '';
+    return '<div class="agent-card" style="border-top-color:' + esc(a.accent) + '">' +
+      '<div class="agent-hdr">' +
+        '<strong>' + esc(a.name) + '</strong>' +
+        '<span class="badge ' + (a.connected ? 'ok' : 'warn') + '">' + (a.connected ? a.mode : 'offline') + '</span>' +
+      '</div>' +
+      '<div class="agent-stats">' +
+        '<div><div class="muted">Rides</div><strong>' + a.ridesOwned + '</strong></div>' +
+        '<div><div class="muted">Riders</div><strong>' + a.totalCustomers + '</strong></div>' +
+        '<div><div class="muted">Profit</div><strong>' + esc(a.totalProfitFormatted) + '</strong></div>' +
+      '</div>' +
+      '<div class="row">' +
+        '<label class="toggle" style="flex:1; padding:4px 8px;"><span>Chaos</span><input type="checkbox" ' + (a.chaosEnabled ? 'checked' : '') + ' onchange="saveAgentChaos(\\'' + esc(a.id) + '\\', this.checked)" /></label>' +
+        actionBtn +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  const resList = state.reservations || [];
+  const players = state.players || [];
+  const resText = resList.length > 0
+    ? 'Active soft site reservations: ' + resList.map(r => r.agentName + ' (' + (r.label || r.reservationId) + ', ' + r.tileCount + ' tiles)').join('; ')
+    : 'No active soft site reservations.';
+  const playersText = players.length > 0
+    ? ' · Multiplayer players: ' + players.map(p => p.name).join(', ')
+    : '';
+  document.getElementById('reservations-hint').textContent = resText + playersText;
+}
+
 function render(state) {
   currentState = state;
+  const agents = state.agents || [];
+  syncAgentSelects(agents);
+  renderVersusPanel(state);
   renderMotor(state.motor || { state: 'off' }, state.settings.motorSpeed);
   const bNeuro = document.getElementById('b-neuro');
-  bNeuro.textContent = state.neuroConnected ? 'Neuro: connected' : 'Neuro: disconnected';
-  bNeuro.className = 'badge ' + (state.neuroConnected ? 'ok' : 'warn');
+  if (state.multiAgent) {
+    const up = agents.filter(a => a.connected).length;
+    bNeuro.textContent = 'Agents: ' + up + '/' + agents.length + ' connected';
+    bNeuro.className = 'badge ' + (up === agents.length ? 'ok' : 'warn');
+  } else {
+    bNeuro.textContent = state.neuroConnected ? 'Neuro: connected' : 'Neuro: disconnected';
+    bNeuro.className = 'badge ' + (state.neuroConnected ? 'ok' : 'warn');
+  }
   document.getElementById('b-mode').textContent = 'Mode: ' + state.mode;
   document.getElementById('b-date').textContent = state.park ? state.park.date : '--';
 
@@ -300,15 +436,27 @@ function render(state) {
     menuEl.innerHTML = '<span class="muted">No active placement menu.</span>';
   }
 
-  document.getElementById('feed').innerHTML = (state.activity || []).slice(0, 25).map(a =>
-    '<li><span class="muted">[' + esc(a.source) + ']</span> ' + esc(a.summary) + '</li>'
-  ).join('');
+  const filterVal = state.multiAgent ? (document.getElementById('feed-filter').value || 'all') : 'all';
+  const filteredActivity = (state.activity || []).filter(a => filterVal === 'all' || a.agentId === filterVal);
+  document.getElementById('feed').innerHTML = filteredActivity.slice(0, 30).map(a => {
+    const agentTag = state.multiAgent && a.agentName ? '[' + esc(a.agentName) + '] ' : '';
+    return '<li><span class="muted">' + agentTag + '[' + esc(a.source) + ']</span> ' + esc(a.summary) + '</li>';
+  }).join('');
 
   document.getElementById('rides-body').innerHTML = (state.rides || []).map(r =>
-    '<tr><td>#' + r.id + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.classification) + '</td><td>' + esc(r.status) + '</td><td>' + r.customers + '</td><td>' + esc(r.profitFormatted) + '</td>' +
+    '<tr><td>#' + r.id + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.owner || '—') + '</td><td>' + esc(r.classification) + '</td><td>' + esc(r.status) + '</td><td>' + r.customers + '</td><td>' + esc(r.profitFormatted) + '</td>' +
     '<td><button onclick="override({type:\\'focus_ride\\',rideId:' + r.id + '})">Cam</button> ' +
     '<button onclick="override({type:\\'toggle_ride_status\\',rideId:' + r.id + ',status:\\'' + (r.status === 'open' ? 'close' : 'open') + '\\'})">' + (r.status === 'open' ? 'Close' : 'Open') + '</button></td></tr>'
   ).join('');
+}
+
+async function saveAgentChaos(agentId, checked) {
+  const res = await fetch('/api/settings', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ agentId, chaosEnabled: checked }),
+  });
+  render(await res.json());
 }
 
 // The slider's value is sent only when the slider itself was moved: a speed set from the
@@ -335,10 +483,12 @@ async function sendNudge(e) {
   e.preventDefault();
   const inp = document.getElementById('nudge-input');
   if (!inp.value.trim()) return;
+  const sel = document.getElementById('nudge-agent');
+  const agentId = currentState && currentState.multiAgent ? sel.value : undefined;
   await fetch('/api/nudge', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ message: inp.value }),
+    body: JSON.stringify({ message: inp.value, ...(agentId ? { agentId } : {}) }),
   });
   inp.value = '';
 }
@@ -398,10 +548,16 @@ export function renderOverlayHtml(): string {
 </div>
 <script>
 function render(s) {
-  document.getElementById('ov-title').textContent = 'Neuro-Coaster · ' + s.mode;
-  if (s.park) {
-    document.getElementById('ov-kpis').textContent =
-      s.park.name + ' | ' + s.park.cashFormatted + ' | Guests: ' + s.park.guests + ' | Rating: ' + s.park.rating;
+  if (s.multiAgent && Array.isArray(s.agents) && s.agents.length > 0) {
+    document.getElementById('ov-title').textContent = s.agents.map(a => a.name + ' (' + a.mode + ')').join(' vs ');
+    const score = s.agents.map(a => a.name + ': ' + a.ridesOwned + ' rides · ' + a.totalProfitFormatted).join(' | ');
+    document.getElementById('ov-kpis').textContent = (s.park ? s.park.cashFormatted + ' | G:' + s.park.guests + ' · ' : '') + score;
+  } else {
+    document.getElementById('ov-title').textContent = 'Neuro-Coaster · ' + s.mode;
+    if (s.park) {
+      document.getElementById('ov-kpis').textContent =
+        s.park.name + ' | ' + s.park.cashFormatted + ' | Guests: ' + s.park.guests + ' | Rating: ' + s.park.rating;
+    }
   }
   const lines = s.activeCoasterDraft
     ? [

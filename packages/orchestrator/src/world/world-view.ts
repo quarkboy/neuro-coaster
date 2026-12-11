@@ -19,4 +19,6 @@ export interface DirectorWorldView {
   staff: StaffSummary[];
   research: ResearchSummary;
   analysis: ParkAnalysis;
+  /** Scenario-unlocked scenery style keys accepted by `decorate_area` (sorted, `"auto"` first). */
+  availableSceneryStyles?: string[];
 }

@@ -5,6 +5,7 @@ import { loadConfig, parseMotorSpeedText } from "./config.ts";
 import { ConsoleServer } from "./console/server.ts";
 import { errorText } from "./errors.ts";
 import { MockDirector } from "./director/mock.ts";
+import { createMultiAgentSession } from "./session/multi-session.ts";
 import { createSession } from "./session/session.ts";
 
 const HELP = `neuro-coaster CLI
@@ -21,7 +22,14 @@ Commands:
 Options:
   --scenario=<path>       Path to .SC6/.park scenario file
   --sdk=<ws://...>        Neuro SDK WebSocket URL (default ws://127.0.0.1:8000)
+  --evil-sdk=<ws://...>   Evil Neuro SDK WebSocket URL (implies --versus; default ws://127.0.0.1:8001)
+  --versus                Enable Twin-Neuro ("Neuro vs. Evil") concurrent play in the same park
   --mock                  Use built-in deterministic MockDirector instead of external Neuro SDK
+  --mock-evil             Use built-in MockDirector for Evil Neuro (implies --versus)
+  --agent-id=<id>         Agent ID when running single/attached instance (default "neuro")
+  --agent-name=<name>     Agent display name (default "Neuro")
+  --attach                Connect to an already-running OpenRCT2 plugin instead of launching OpenRCT2
+  --ipc-port=<port>       Plugin TCP IPC port (default 11753)
   --think-ms=<ms>         Simulated decision delay for MockDirector (default 0 in bench, 2200 in watch)
   --console-port=<port>   Streamer web console port (default 4185)
   --chaos                 Enable optional chaos guest_action
@@ -43,7 +51,14 @@ Bench options:
 const FLAGS = {
   scenario: { type: "string" },
   sdk: { type: "string" },
+  "evil-sdk": { type: "string" },
+  versus: { type: "boolean" },
   mock: { type: "boolean" },
+  "mock-evil": { type: "boolean" },
+  "agent-id": { type: "string" },
+  "agent-name": { type: "string" },
+  attach: { type: "boolean" },
+  "ipc-port": { type: "string" },
   "think-ms": { type: "string" },
   "console-port": { type: "string" },
   chaos: { type: "boolean" },
@@ -64,7 +79,10 @@ function parseFlags(args: string[]) {
   return parseArgs({ args, options: FLAGS, strict: true, allowPositionals: false }).values;
 }
 
-function intFlag(flags: Flags, name: "think-ms" | "console-port" | "days" | "ticks" | "speed" | "max-wall-ms"): number | undefined {
+function intFlag(
+  flags: Flags,
+  name: "think-ms" | "console-port" | "ipc-port" | "days" | "ticks" | "speed" | "max-wall-ms",
+): number | undefined {
   const raw = flags[name];
   if (raw === undefined) return undefined;
   const n = Number(raw);
@@ -76,56 +94,94 @@ function intFlag(flags: Flags, name: "think-ms" | "console-port" | "days" | "tic
 
 async function runSession(headless: boolean, flags: Flags): Promise<void> {
   const consolePort = intFlag(flags, "console-port");
+  const ipcPort = intFlag(flags, "ipc-port");
   const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
+  const attachOnly = flags.attach ?? false;
+  const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
   const config = loadConfig({
     ...(flags.scenario ? { defaultScenario: flags.scenario } : {}),
     ...(flags.sdk ? { neuroSdkWsUrl: flags.sdk } : {}),
     ...(consolePort ? { consolePort } : {}),
+    ...(ipcPort ? { ipcPort } : {}),
     ...(flags["motor-speed"] !== undefined
       ? { motorSpeed: parseMotorSpeedText(flags["motor-speed"], "--motor-speed") }
       : {}),
   });
 
-  let mock: MockDirector | null = null;
+  const mocks: MockDirector[] = [];
+  let neuroMock: MockDirector | null = null;
+  let evilMock: MockDirector | null = null;
   if (flags.mock) {
-    mock = new MockDirector({ port: 0, thinkMs, stepIntervalMs: headless ? 400 : 2400, loop: true });
-    await mock.start();
+    neuroMock = new MockDirector({ port: 0, thinkMs, stepIntervalMs: headless ? 400 : 2400, loop: true });
+    await neuroMock.start();
+    mocks.push(neuroMock);
   }
-  const neuroWsUrl = mock?.getWsUrl() ?? config.neuroSdkWsUrl;
+  if (versus && (flags["mock-evil"] || (flags.mock && !flags["evil-sdk"]))) {
+    evilMock = new MockDirector({ port: 0, thinkMs, stepIntervalMs: headless ? 500 : 2700, loop: true });
+    await evilMock.start();
+    mocks.push(evilMock);
+  }
 
-  let shuttingDown = false;
-  const shutdown = async (exitCode: number): Promise<never> => {
-    if (!shuttingDown) {
-      shuttingDown = true;
-      await consoleServer.close().catch(() => {});
-      await session.close().catch(() => {});
-      await mock?.close().catch(() => {});
-    }
-    process.exit(exitCode);
+  const neuroWsUrl = neuroMock?.getWsUrl() ?? config.neuroSdkWsUrl;
+  const evilWsUrl = evilMock?.getWsUrl() ?? flags["evil-sdk"] ?? "ws://127.0.0.1:8001";
+
+  const baseSettings = {
+    chaosEnabled: flags.chaos ?? false,
+    hudVisible: !flags["no-hud"],
+    autoCamera: !flags["no-auto-camera"],
+    autoPauseOnModal: flags["auto-pause"] ?? false,
+    motorSpeed: config.motorSpeed,
   };
 
-  const session = createSession({
-    config,
-    headless,
-    neuroWsUrl,
-    settings: {
-      chaosEnabled: flags.chaos ?? false,
-      hudVisible: !flags["no-hud"],
-      autoCamera: !flags["no-auto-camera"],
-      autoPauseOnModal: flags["auto-pause"] ?? false,
-      motorSpeed: config.motorSpeed,
-    },
-    onLog: (scope, message) => console.log(`[${scope}] ${message}`),
-    onShutdownRequested: () => {
-      console.log("Neuro requested a graceful shutdown.");
-      void shutdown(0);
-    },
-  });
+  let shuttingDown = false;
+  const closeAllMocks = async (): Promise<void> => {
+    await Promise.all(mocks.map((m) => m.close().catch(() => {})));
+  };
+
+  const session = versus
+    ? createMultiAgentSession({
+        config,
+        headless,
+        attachOnly,
+        settings: baseSettings,
+        agents: [
+          { id: "neuro", name: "Neuro", accent: "#ff5ca8", neuroWsUrl },
+          { id: "evil", name: "Evil", accent: "#a855f7", neuroWsUrl: evilWsUrl },
+        ],
+        onLog: (scope, agentId, message) => console.log(`[${agentId}:${scope}] ${message}`),
+      })
+    : createSession({
+        config,
+        headless,
+        neuroWsUrl,
+        attachOnly,
+        agent: {
+          id: flags["agent-id"]?.trim() || "neuro",
+          name: flags["agent-name"]?.trim() || "Neuro",
+        },
+        settings: baseSettings,
+        onLog: (scope, message) => console.log(`[${scope}] ${message}`),
+        onShutdownRequested: () => {
+          console.log("Neuro requested a graceful shutdown.");
+          void shutdown(0);
+        },
+      });
+
   const consoleServer = new ConsoleServer({
     host: "127.0.0.1",
     port: config.consolePort,
     controller: session.controller,
   });
+
+  const shutdown = async (exitCode: number): Promise<never> => {
+    if (!shuttingDown) {
+      shuttingDown = true;
+      await consoleServer.close().catch(() => {});
+      await session.close().catch(() => {});
+      await closeAllMocks();
+    }
+    process.exit(exitCode);
+  };
 
   process.on("SIGINT", () => void shutdown(0));
   process.on("SIGTERM", () => void shutdown(0));
@@ -133,13 +189,15 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
   let ping: PingResult;
   try {
     const connecting = session.connect();
-    session.launcher.onExit((code) => {
-      if (shuttingDown) return;
-      if (code !== null && code !== 0) {
-        console.error(`OpenRCT2 exited with code ${code}`);
-      }
-      void shutdown(code ?? 0);
-    });
+    if (!attachOnly) {
+      session.launcher.onExit((code) => {
+        if (shuttingDown) return;
+        if (code !== null && code !== 0) {
+          console.error(`OpenRCT2 exited with code ${code}`);
+        }
+        void shutdown(code ?? 0);
+      });
+    }
     ping = await connecting;
   } catch (err) {
     const logs = session.launcher.getRecentLogs();
@@ -154,9 +212,13 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
   await consoleServer.start();
   console.log(`Stream console: ${consoleServer.getUrl()}`);
   console.log(`Optional OBS overlay: ${consoleServer.getUrl()}overlay`);
-  console.log(mock ? `Director: built-in MockDirector (thinkMs=${thinkMs})` : `Neuro SDK target: ${neuroWsUrl}`);
+  if (versus) {
+    console.log(`Versus mode active: Neuro (${neuroWsUrl}) vs Evil (${evilWsUrl})`);
+  } else {
+    console.log(neuroMock ? `Director: built-in MockDirector (thinkMs=${thinkMs})` : `Neuro SDK target: ${neuroWsUrl}`);
+  }
 
-  await session.startDirector({ waitForNeuro: mock !== null });
+  await session.startDirector({ waitForNeuro: mocks.length > 0 });
   console.log(
     headless
       ? "Headless session running. Press Ctrl+C to stop."

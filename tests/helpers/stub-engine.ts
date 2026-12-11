@@ -187,6 +187,15 @@ export class StubDirectorEngine implements DirectorEngine {
   previews: number[] = [];
   placementsEnded = 0;
   staffActions: string[] = [];
+  staffCalls: Array<{ action: string; staffId?: number; zoneId?: number }> = [];
+  financeCalls: Array<{
+    loanDeltaTenths?: number;
+    parkEntryFeeTenths?: number;
+    researchFocus?: string;
+    adCampaign?: string;
+    rideId?: number;
+  }> = [];
+  guestActions: Array<{ guestId: number; action: string; name?: string; zoneId?: number }> = [];
   cameraFocuses: Array<{ targetType: string; targetId?: number }> = [];
   crisisResolutions: Array<{ kind: string; choice: number }> = [];
   hudUpdates: HudStateParams[] = [];
@@ -200,6 +209,22 @@ export class StubDirectorEngine implements DirectorEngine {
     }
     if (category === "transport_ride") {
       return [{ number: 1, label: "Monorail (2-station transport loop)" }];
+    }
+    if (category === "facilities") {
+      return [
+        {
+          number: 1,
+          label: "Restroom",
+          rideItem: {
+            category: "shop",
+            rideType: 36,
+            objectIndex: 1,
+            identifier: "rct2.ride.toil1",
+            legacyIdentifier: "TOIL1",
+            name: "Restroom",
+          },
+        },
+      ];
     }
     return [{ number: 1, label: "Merry-Go-Round", rideItem: this.world.research.inventedRides[0] }];
   }
@@ -327,11 +352,22 @@ export class StubDirectorEngine implements DirectorEngine {
   async demolishRide(): Promise<ActionExecutionFeedback> {
     return { ok: true, message: "Demolished ride." };
   }
-  async manageStaff(opts: { action: string }): Promise<ActionExecutionFeedback> {
+  async manageStaff(opts: { action: string; staffId?: number; zoneId?: number }): Promise<ActionExecutionFeedback> {
     this.staffActions.push(opts.action);
-    return { ok: true, message: "Staff updated." };
+    this.staffCalls.push({ action: opts.action, staffId: opts.staffId, zoneId: opts.zoneId });
+    return {
+      ok: true,
+      message: opts.zoneId !== undefined ? `Staff updated in zone #${opts.zoneId}.` : "Staff updated.",
+    };
   }
-  async manageFinances(): Promise<ActionExecutionFeedback> {
+  async manageFinances(opts: {
+    loanDeltaTenths?: number;
+    parkEntryFeeTenths?: number;
+    researchFocus?: string;
+    adCampaign?: string;
+    rideId?: number;
+  }): Promise<ActionExecutionFeedback> {
+    this.financeCalls.push(opts);
     return { ok: true, message: "Finances updated." };
   }
   async furnishArea(opts: {
@@ -359,7 +395,13 @@ export class StubDirectorEngine implements DirectorEngine {
     this.cameraFocuses.push({ targetType: opts.targetType, targetId: opts.targetId });
     return { ok: true, message: "Camera focused." };
   }
-  async guestAction(): Promise<ActionExecutionFeedback> {
+  async guestAction(opts: {
+    guestId: number;
+    action: string;
+    name?: string;
+    zoneId?: number;
+  }): Promise<ActionExecutionFeedback> {
+    this.guestActions.push({ guestId: opts.guestId, action: opts.action, name: opts.name, zoneId: opts.zoneId });
     return { ok: true, message: "Guest action applied." };
   }
   async resolveCrisis(crisis: CrisisEvent, choice: number): Promise<ActionExecutionFeedback> {

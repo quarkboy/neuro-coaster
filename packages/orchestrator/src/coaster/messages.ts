@@ -50,6 +50,8 @@ export const optionMessages = {
   /** Shown for the closing route when the simulation gives no ratings. */
   closePreviewFallback: (completedCircuit: boolean, exitSpeedMph: number) =>
     completedCircuit ? "circuit complete" : `exit ${Math.round(exitSpeedMph)} mph`,
+  twinCircuit: (mode: "mirrored" | "offset", partnerName: string, pieces: number) =>
+    `★ ${mode === "mirrored" ? "Mirrored" : "Offset"} twin of "${partnerName}" (full circuit, +${pieces} pcs)`,
 };
 
 /** One setting changed by `tune`, as it appears in the confirmation. */

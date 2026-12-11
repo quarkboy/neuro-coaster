@@ -14,7 +14,14 @@ import {
 } from "@neuro-coaster/protocol";
 import { advanceHead, walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
-import { buildOccupiedSpans, isTrackFootprintClear, maxTrackHeightZ } from "./catalog.ts";
+import {
+  addOccupiedSpans,
+  buildOccupiedSpans,
+  isTrackFootprintClear,
+  maxTrackHeightZ,
+  type OccupiedTrackSpans,
+  type TrackClearanceOptions,
+} from "./catalog.ts";
 import { canCloseCircuit } from "./router.ts";
 import {
   CUSTOM_STATION_TYPES,
@@ -158,10 +165,11 @@ export function computePieceTimeline(
     const elemCount = Math.max(1, seg?.elements.length ?? 1);
     const dzMeters = Math.abs((seg?.endZ ?? 0) - (seg?.beginZ ?? 0)) * 0.15;
     const lengthMeters = elemCount * SEGMENT_BASE_LEN_M + dzMeters;
+    const exactSeconds = stat.entryTick !== undefined && stat.entryTick >= 0 ? stat.entryTick / 40 : tSec;
 
     timeline.push({
       pieceIndex: i,
-      tSeconds: tSec,
+      tSeconds: exactSeconds,
       x: pc.x,
       y: pc.y,
       z: pc.z,
@@ -173,6 +181,103 @@ export function computePieceTimeline(
   }
 
   return timeline;
+}
+
+const MIRROR_TRACK_PAIR: ReadonlyArray<readonly [number, number]> = [
+  [TrackElemType.LEFT_QUARTER_TURN_3_TILES, TrackElemType.RIGHT_QUARTER_TURN_3_TILES],
+  [TrackElemType.LEFT_QUARTER_TURN_5_TILES, TrackElemType.RIGHT_QUARTER_TURN_5_TILES],
+  [TrackElemType.LEFT_QUARTER_TURN_1_TILE, TrackElemType.RIGHT_QUARTER_TURN_1_TILE],
+  [TrackElemType.FLAT_TO_LEFT_BANK, TrackElemType.FLAT_TO_RIGHT_BANK],
+  [TrackElemType.LEFT_BANK_TO_FLAT, TrackElemType.RIGHT_BANK_TO_FLAT],
+  [TrackElemType.LEFT_BANK, TrackElemType.RIGHT_BANK],
+  [TrackElemType.LEFT_BANKED_QUARTER_TURN_3_TILES, TrackElemType.RIGHT_BANKED_QUARTER_TURN_3_TILES],
+  [TrackElemType.BANKED_LEFT_QUARTER_TURN_5_TILES, TrackElemType.BANKED_RIGHT_QUARTER_TURN_5_TILES],
+  [TrackElemType.S_BEND_LEFT, TrackElemType.S_BEND_RIGHT],
+  [TrackElemType.LEFT_VERTICAL_LOOP, TrackElemType.RIGHT_VERTICAL_LOOP],
+  [TrackElemType.LEFT_CORKSCREW_UP, TrackElemType.RIGHT_CORKSCREW_UP],
+  [TrackElemType.LEFT_CORKSCREW_DOWN, TrackElemType.RIGHT_CORKSCREW_DOWN],
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_SMALL, TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_SMALL],
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_SMALL, TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL],
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_LARGE, TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_LARGE],
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_LARGE, TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_LARGE],
+];
+
+const MIRROR_MAP = new Map<number, number>(
+  MIRROR_TRACK_PAIR.flatMap(([l, r]) => [
+    [l, r],
+    [r, l],
+  ]),
+);
+
+/** Swaps left <-> right `TrackElemType` pieces for symmetrical mirrored twin coasters. */
+export function mirrorTrackPieceType(type: number): number {
+  return MIRROR_MAP.get(type) ?? type;
+}
+
+/**
+ * Plans a complete closed circuit cloning (`"offset"`) or mirroring (`"mirrored"`)
+ * `partnerPieces` starting from `twinStationEnd` and returning to `twinOrigin`.
+ */
+export function planTwinCoasterTrack(
+  grid: TileGrid,
+  partnerPieces: readonly CoasterSimPieceInput[],
+  twinStationEnd: TrackHead,
+  twinOrigin: TrackHead,
+  spec: CoasterRideSpec,
+  segmentsByType: Map<number, TrackSegmentInfo>,
+  occupiedSpans: OccupiedTrackSpans,
+  mode: "mirrored" | "offset",
+  clearanceOpts: TrackClearanceOptions = {},
+): { pieces: CoasterSimPieceInput[]; tiles: PieceTile[]; next: TrackHead } | null {
+  const isStationPiece = (t: number) =>
+    t === TrackElemType.BEGIN_STATION || t === TrackElemType.MIDDLE_STATION || t === TrackElemType.END_STATION;
+  let firstCircuitIdx = 0;
+  while (firstCircuitIdx < partnerPieces.length && isStationPiece(partnerPieces[firstCircuitIdx]!.type)) {
+    firstCircuitIdx++;
+  }
+  const circuit = partnerPieces.slice(firstCircuitIdx);
+  if (circuit.length === 0) return null;
+
+  const supported = new Set(spec.supportedTrackTypes);
+  const mappedTypes = circuit.map((pc) => (mode === "mirrored" ? mirrorTrackPieceType(pc.type) : pc.type));
+  if (mappedTypes.some((t) => !supported.has(t))) return null;
+
+  const walked = walkTrack(mappedTypes, segmentsByType, twinStationEnd);
+  if (!walked) return null;
+  if (
+    walked.end.x !== twinOrigin.x ||
+    walked.end.y !== twinOrigin.y ||
+    walked.end.z !== twinOrigin.z ||
+    (walked.end.direction & 3) !== (twinOrigin.direction & 3)
+  ) {
+    return null;
+  }
+
+  const spans: OccupiedTrackSpans = new Map();
+  for (const [k, list] of occupiedSpans) {
+    spans.set(k, list.map((s) => ({ ...s })));
+  }
+
+  const pieces: CoasterSimPieceInput[] = [];
+  const tiles: PieceTile[] = [];
+  for (let i = 0; i < walked.pieces.length; i++) {
+    const wp = walked.pieces[i]!;
+    const src = circuit[i]!;
+    if (!isTrackFootprintClear(grid, wp.tiles, spans, clearanceOpts)) return null;
+    addOccupiedSpans(spans, wp.tiles);
+    tiles.push(...wp.tiles);
+    pieces.push({
+      type: mappedTypes[i]!,
+      x: wp.x,
+      y: wp.y,
+      z: wp.z,
+      direction: wp.direction,
+      ...(src.hasChain && spec.flags.chainLift ? { hasChain: true } : {}),
+      ...(src.brakeSpeed && src.brakeSpeed > 0 ? { brakeSpeed: src.brakeSpeed } : {}),
+    });
+  }
+
+  return { pieces, tiles, next: walked.end };
 }
 
 /**

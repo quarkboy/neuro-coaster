@@ -17,6 +17,19 @@ import { runExecuteBatch, runQueryBatch } from "./executor.ts";
 import { BadParamsError } from "./errors.ts";
 import { ensureHudWindow, tickHud, updateHud } from "./hud.ts";
 import {
+  clearAllReservations,
+  clearRideOwners,
+  getClientActor,
+  listReservations,
+  noteRideAction,
+  pruneExpiredReservations,
+  registerClientAgent,
+  releaseSite,
+  reserveSite,
+  resolveActionActor,
+  unregisterClient,
+} from "./multiplayer.ts";
+import {
   initMotor,
   motorActions,
   motorCancel,
@@ -63,6 +76,7 @@ const DEFAULT_IPC_PORT = 11753;
 type Handler<M extends IpcMethod> = (
   params: Partial<IpcParams<M>>,
   respond: (result: IpcResult<M>) => void,
+  clientId: number,
 ) => void;
 
 let pluginTicks = 0;
@@ -87,12 +101,39 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
   query_batch: (p, respond) => {
     runQueryBatch(Array.isArray(p.calls) ? p.calls : [], (results) => respond({ results }));
   },
-  execute_batch: (p, respond) => {
+  execute_batch: (p, respond, clientId) => {
     runExecuteBatch(
       Array.isArray(p.calls) ? p.calls : [],
       p.stopOnError !== false,
       (results, completedCount) => respond({ results, completedCount }),
+      getClientActor(clientId),
     );
+  },
+  register_agent: (p, respond, clientId) => {
+    if (typeof p.agentId !== "string" || !p.agentId.trim() || typeof p.agentName !== "string" || !p.agentName.trim()) {
+      throw new BadParamsError("register_agent requires non-empty agentId and agentName");
+    }
+    respond(registerClientAgent(clientId, p.agentId, p.agentName));
+  },
+  reserve_site: (p, respond, clientId) => {
+    if (typeof p.reservationId !== "string" || !p.reservationId.trim() || !Array.isArray(p.tiles)) {
+      throw new BadParamsError("reserve_site requires reservationId and tiles[]");
+    }
+    respond(
+      reserveSite(clientId, {
+        reservationId: p.reservationId.trim(),
+        tiles: p.tiles,
+        ...(typeof p.label === "string" ? { label: p.label } : {}),
+        ...(typeof p.ttlMs === "number" ? { ttlMs: p.ttlMs } : {}),
+      }),
+    );
+  },
+  release_site: (p, respond, clientId) => {
+    const reservationId = typeof p.reservationId === "string" && p.reservationId.trim() ? p.reservationId.trim() : undefined;
+    respond(releaseSite(clientId, reservationId));
+  },
+  list_reservations: (p, respond, clientId) => {
+    respond(listReservations(clientId, Boolean(p.excludeSelf)));
   },
   focus_camera: (p, respond) => {
     if (typeof p.x !== "number" || typeof p.y !== "number") {
@@ -135,7 +176,7 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
   coaster_export_td6: (p, respond) => respond(coasterExportTd6(p)),
 };
 
-type AnyHandler = (params: Record<string, unknown>, respond: (result: unknown) => void) => void;
+type AnyHandler = (params: Record<string, unknown>, respond: (result: unknown) => void, clientId: number) => void;
 
 function errorResponse(id: number, code: string, message: string): IpcResponse {
   return { v: PROTOCOL_VERSION, type: "res", id, ok: false, error: { code, message } };
@@ -175,28 +216,39 @@ function main(): void {
     }
   };
 
-  transport.start(port, (req, reply) => {
-    const handler = (handlers as Record<string, AnyHandler | undefined>)[req.method];
-    if (!handler) {
-      reply(errorResponse(req.id, "UNKNOWN_METHOD", `Unknown IPC method: ${String(req.method)}`));
-      return;
-    }
-    noteMotorRequest();
-    try {
-      handler((req.params ?? {}) as Record<string, unknown>, (result) => {
-        flushDirty();
-        reply({ v: PROTOCOL_VERSION, type: "res", id: req.id, ok: true, result });
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      reply(errorResponse(req.id, err instanceof BadParamsError ? "BAD_PARAMS" : "INTERNAL_ERROR", message));
-    }
-  });
+  transport.start(
+    port,
+    (req, reply, clientId) => {
+      const handler = (handlers as Record<string, AnyHandler | undefined>)[req.method];
+      if (!handler) {
+        reply(errorResponse(req.id, "UNKNOWN_METHOD", `Unknown IPC method: ${String(req.method)}`));
+        return;
+      }
+      noteMotorRequest();
+      try {
+        handler(
+          (req.params ?? {}) as Record<string, unknown>,
+          (result) => {
+            flushDirty();
+            reply({ v: PROTOCOL_VERSION, type: "res", id: req.id, ok: true, result });
+          },
+          clientId,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        reply(errorResponse(req.id, err instanceof BadParamsError ? "BAD_PARAMS" : "INTERNAL_ERROR", message));
+      }
+    },
+    (clientId) => unregisterClient(clientId),
+  );
 
   initMotor((payload) => transport.broadcastEvent("motor_done", payload));
 
   context.subscribe("interval.tick", () => {
     pluginTicks++;
+    if (pluginTicks % 40 === 0) {
+      pruneExpiredReservations();
+    }
     flushDirty();
     if (hasUi && context.mode === "normal") {
       tickHud(pluginTicks);
@@ -204,12 +256,17 @@ function main(): void {
   });
 
   context.subscribe("action.execute", (e) => {
-    noteActionExecuted(e.action, e.args as Record<string, unknown>, (e.result.error ?? 0) === 0);
+    const ok = (e.result.error ?? 0) === 0;
+    const actor = resolveActionActor(e);
+    noteActionExecuted(e.action, e.args as Record<string, unknown>, ok, actor);
+    noteRideAction(e.action, e.args as Record<string, unknown>, e.result as Record<string, unknown>, ok, actor);
     noteMotorAction(e.action, e.args as Record<string, unknown>, e.result as Parameters<typeof noteMotorAction>[2]);
   });
 
   context.subscribe("map.changed", () => {
     markAllDirty();
+    clearRideOwners();
+    clearAllReservations();
   });
 
   context.subscribe("interval.day", () => {
@@ -228,9 +285,19 @@ function main(): void {
   });
 
   context.subscribe("vehicle.crash", (e) => {
+    let rideId: number | undefined;
+    try {
+      const car = map.getEntity(e.id) as Car | null;
+      if (car && car.type === "car" && typeof car.ride === "number") {
+        rideId = car.ride;
+      }
+    } catch {
+      // Entity may already be cleared; fall back to payload without rideId.
+    }
     transport.broadcastEvent("vehicle_crash", {
       entityId: e.id,
       crashIntoType: e.crashIntoType,
+      ...(rideId !== undefined ? { rideId } : {}),
     });
   });
 }

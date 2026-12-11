@@ -1,8 +1,13 @@
-import { describeEngineError } from "@neuro-coaster/protocol";
+import { describeEngineError, rotateXY, worldToTile, type TileXY } from "@neuro-coaster/protocol";
 import type { AreaPlan } from "../../solver/area-plan.ts";
 import type { BuildStep } from "../../solver/build-plan.ts";
 import { planDecorateArea, type DecorateDensity, type DecorateTargetType } from "../../solver/scenery.ts";
-import { planTerraformZone, type GroundStyle, type TerraformOperation } from "../../solver/terraform.ts";
+import {
+  countZoneBuildableTiles,
+  planTerraformZone,
+  type GroundStyle,
+  type TerraformOperation,
+} from "../../solver/terraform.ts";
 import { planFurnishArea, type FurnishItemKind, type FurnishTargetType } from "../../solver/upkeep.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
 import type { ActionExecutionFeedback } from "../engine.ts";
@@ -147,7 +152,29 @@ export async function decorateArea(
   },
 ): Promise<ActionExecutionFeedback> {
   const { catalog, grid } = await planningInputs(ctx);
-  const plan = planDecorateArea(grid, catalog.smallScenery, catalog.sceneryGroups, opts.world, opts);
+  let rideTrackTiles: TileXY[] | undefined;
+  if (opts.targetType === "ride" && opts.targetId !== undefined) {
+    const { pieces } = await ctx.client.getRideTracks(opts.targetId).catch(() => ({ pieces: [] }));
+    if (pieces.length > 0) {
+      rideTrackTiles = [];
+      for (const p of pieces) {
+        const seg = catalog.segmentsByType.get(p.type);
+        const first = seg?.elements[0];
+        if (!seg || !first) {
+          rideTrackTiles.push({ x: worldToTile(p.x), y: worldToTile(p.y) });
+          continue;
+        }
+        for (const el of seg.elements) {
+          const off = rotateXY(el.x, el.y, p.direction & 3);
+          rideTrackTiles.push({ x: worldToTile(p.x + off.x), y: worldToTile(p.y + off.y) });
+        }
+      }
+    }
+  }
+  const plan = planDecorateArea(grid, catalog.smallScenery, catalog.sceneryGroups, opts.world, {
+    ...opts,
+    rideTrackTiles,
+  });
   if (plan.steps.length === 0) {
     return {
       ok: false,
@@ -203,6 +230,13 @@ export async function terraformZone(
     return { ok: false, message: plan.missingReason ?? landscapeMessages.nothingToTerraform(plan.label) };
   }
 
+  const zone = opts.world.analysis.zones.find((z) => z.id === opts.zoneId);
+  const trackUnlocked =
+    opts.operation === "flatten_for_building" ||
+    opts.operation === "clear_trees" ||
+    opts.operation === "fill_water";
+  const before = zone && trackUnlocked ? countZoneBuildableTiles(grid, zone) : null;
+
   const res = await runAreaPlan(ctx, "terraform zone", plan, opts.budgetCapTenths);
   if (res.executed === 0) {
     return {
@@ -210,5 +244,14 @@ export async function terraformZone(
       message: landscapeMessages.terraformFailed(opts.operation, plan.label, res.error),
     };
   }
-  return { ok: true, message: landscapeMessages.terraformed(plan.description, res.executed, res.totalCost) };
+  let unlocked: { clearTiles: number; flatTiles: number } | undefined;
+  if (zone && before) {
+    const gridAfter = await ctx.world.getGrid();
+    const after = countZoneBuildableTiles(gridAfter, zone);
+    unlocked = {
+      clearTiles: Math.max(0, after.clearTiles - before.clearTiles),
+      flatTiles: Math.max(0, after.flatTiles - before.flatTiles),
+    };
+  }
+  return { ok: true, message: landscapeMessages.terraformed(plan.description, res.executed, res.totalCost, unlocked) };
 }

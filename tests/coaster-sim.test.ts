@@ -140,6 +140,12 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
     assert.ok(partialRes.headSpeedMph > 15, `Expected headSpeedMph > 15, got ${partialRes.headSpeedMph}`);
     assert.equal(partialRes.pieceStats.length, partialPieces.length);
     assert.ok(partialRes.pieceStats.some((ps) => ps.visited && ps.maxSpeedMph > 15));
+    assert.ok(
+      partialRes.pieceStats.some(
+        (ps) => ps.visited && typeof ps.entryTick === "number" && ps.entryTick >= 0 && typeof ps.exitTick === "number" && ps.exitTick >= ps.entryTick,
+      ),
+      "Expected tick-exact entryTick/exitTick telemetry on visited coaster pieces",
+    );
 
     // 2b. Unpowered tall hill after a short lift -> stalls cleanly on the hill.
     const stallTrack = [

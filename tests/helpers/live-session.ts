@@ -12,6 +12,7 @@ export interface LiveDirectorOptions {
   hostPort: number;
   ipcRequestTimeoutMs?: number;
   settings?: Partial<SessionSettings>;
+  scenarioPath?: string;
 }
 
 export interface LiveDirector {
@@ -28,7 +29,7 @@ export async function withLiveDirector(
   options: LiveDirectorOptions,
   body: (live: LiveDirector) => Promise<void>,
 ): Promise<void> {
-  const config = loadConfig();
+  const config = loadConfig(options.scenarioPath ? { defaultScenario: options.scenarioPath } : {});
   const srv = await MockNeuroServer.start();
   const session = createSession({
     config,

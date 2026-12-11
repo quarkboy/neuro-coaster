@@ -1,4 +1,4 @@
-# Neuro-Coaster IPC Protocol (v9)
+# Neuro-Coaster IPC Protocol (v11)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
@@ -14,21 +14,21 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":9,"type":"req","id":1,"method":"ping","params":{}}
+{"v":11,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
 ```json
-{"v":9,"type":"res","id":1,"ok":true,"result":{...}}
+{"v":11,"type":"res","id":1,"ok":true,"result":{...}}
 ```
 Or on error:
 ```json
-{"v":9,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":11,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":9,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":11,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
@@ -46,9 +46,9 @@ Or on error:
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name. |
+| `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name, `networkMode`, and connected multiplayer `players`. |
 | `get_snapshot` | `{}` | `ParkSnapshot` | Condensed park KPIs, date, scenario objective, weather, ride count, plugin ticks. |
-| `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations, colours, and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
+| `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations, colours, crashed flag, attributed `owner` (`EditActor`), and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
 | `get_objects` | `{ objectType }` | `{ objects: LoadedObjectSummary[] }` | Loaded objects of one type (`"ride"`, `"footpath_surface"`, `"footpath_railings"`, `"footpath_addition"`, `"small_scenery"`, `"scenery_group"`, `"terrain_surface"`, `"terrain_edge"`, ...). Scenery carries `flags`, `price`, `height` and its groups; groups carry their `items`. |
 | `get_map_tiles` | `{ x0?, y0?, width?, height? }` | `MapTilesWire` | Columnar tile data for a rectangle (defaults to the whole map). See §5. |
 | `get_guests_summary` | `{}` | `GuestsSummary` | In-park guest needs, lost counts, top thoughts, 8×8 heat cells, sample guests. |
@@ -57,7 +57,11 @@ Or on error:
 | `get_track_segments` | `{ types?: number[] }` | `{ segments: TrackSegmentInfo[] }` | `TrackSegment` geometry for piece walking. |
 | `get_ride_tracks` | `{ rideId? }` | `{ pieces: RideTrackPieceInfo[] }` | Every placed track piece of one ride, or of all rides: type, world position, direction, station, chain and brake speed. The plugin answers from a per-tile cache that it refreshes only where executed actions dirtied the map. |
 | `query_batch` | `{ calls: EngineActionCall[] }` | `QueryBatchResult` | Runs `context.queryAction` for each call in one round-trip. Never mutates state. |
-| `execute_batch` | `{ calls: EngineActionCall[], stopOnError?: boolean }` | `ExecuteBatchResult` | Runs `context.executeAction` for each call. Stops on the first error when `stopOnError` is true (default). No pacing. |
+| `execute_batch` | `{ calls: EngineActionCall[], stopOnError?: boolean }` | `ExecuteBatchResult` | Runs `context.executeAction` for each call, attributed to the calling registered agent. Stops on the first error when `stopOnError` is true (default). No pacing. |
+| `register_agent` | `{ agentId, agentName, role? }` | `RegisterAgentResult` | Registers the IPC client socket's agent identity for `map_dirty` edit attribution, ride ownership tracking, and soft site reservations. |
+| `reserve_site` | `{ reservationId, tiles: TileXY[], label?, ttlMs? }` | `ReserveSiteResult` | Soft-reserves candidate tiles (`5s–300s` TTL, default `60s`, auto-cleaned on socket disconnect) and returns any overlapping reservations held by other agents. |
+| `release_site` | `{ reservationId? }` | `ReleaseSiteResult` | Releases one reservation by ID, or all reservations owned by the calling socket when omitted. |
+| `list_reservations` | `{ excludeSelf? }` | `ListReservationsResult` | Lists active soft site reservations (pruning expired entries first), optionally excluding the caller's own agent. |
 | `focus_camera` | `CameraFocusParams` (world `x`,`y`,`z?`) | `UiCallResult` | Pans `ui.mainViewport`. |
 | `set_highlight` | `{ tiles: TileXY[] }` | `UiCallResult` | Replaces the highlighted tiles; an empty list clears the overlay. |
 | `update_hud` | `HudStateParams` | `UiCallResult` | Updates or toggles (`visible`) the in-window retro HUD panel. |
@@ -109,13 +113,13 @@ These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct
 |---|---|---|
 | `day_changed` | `{ year, month, day }` | Once per in-game day. |
 | `ride_breakdown` | `{ rideId, breakdownReason }` | A ride breaks down. |
-| `vehicle_crash` | `{ entityId, crashIntoType }` | A ride vehicle crashes. |
-| `map_dirty` | `{ full: boolean, rects: TileRect[] }` | Map tiles may have changed. |
+| `vehicle_crash` | `{ entityId, crashIntoType, rideId? }` | A ride vehicle crashes (`rideId` included when resolvable from the car). |
+| `map_dirty` | `{ full: boolean, rects: TileRect[], actors?: EditActor[], attributed?: AttributedDirtyRegion[] }` | Map tiles may have changed, attributed by acting agent or multiplayer/local player. |
 | `motor_done` | `{ id, cancelled, cursor? }` | A `motor_cursor` or `motor_pan` animation ended. |
 
-`map_dirty` comes from the plugin's `action.execute` hook, so it reports every executed `GameAction` **whoever issued it**: the orchestrator, a second AI player, or a human in the GUI or over multiplayer. Actions with a position dirty a small padded rectangle; ranged actions dirty their range; actions with no usable bounds (`ridedemolish`, `trackdesign`, map resize, loading a park) set `full`. Staff and guest actions are ignored. Pending dirt is flushed before every response and on every tick, so a response to `execute_batch` is always preceded by the dirt it caused.
+`map_dirty` comes from the plugin's `action.execute` hook, so it reports every executed `GameAction` **whoever issued it**: the orchestrator (`actors` tagged with the registered agent identity), a second AI client on the plugin IPC listener, or a human player locally or over OpenRCT2 multiplayer (`network.mode !== "none"` resolved via `e.player` and `network.players`). Actions with a position dirty a small padded rectangle; ranged actions dirty their range; actions with no usable bounds (`ridedemolish`, `trackdesign`, map resize, loading a park) set `full`. Staff and guest actions are ignored. Pending dirt is flushed before every response and on every tick, so a response to `execute_batch` is always preceded by the dirt it caused.
 
-The orchestrator's `WorldModel` consumes these: it re-reads only the dirty rectangles on the next `getGrid()`, and `changedSince(revision, rect)` tells a planner whether the area a stored build plan depends on was touched after the plan was made.
+The orchestrator's `WorldModel` consumes these: it re-reads only the dirty rectangles on the next `getGrid()`, `changedSince(revision, rect)` tells a planner whether the area a stored build plan depends on was touched after the plan was made, and `actorsSince(revision, rect, excludeAgentId)` names the external editors responsible.
 
 ---
 

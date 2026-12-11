@@ -4,6 +4,7 @@ import {
   HEAT_CELL_TILES,
   MapTilesEncoder,
   PROTOCOL_VERSION,
+  RideFlag,
   TileFlag,
   tileToWorld,
   worldToTile,
@@ -29,6 +30,7 @@ import {
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import { takeTrackDirty } from "./dirty.ts";
+import { getRideOwner, readNetworkInfo } from "./multiplayer.ts";
 
 export const PLUGIN_VERSION = "0.2.0";
 
@@ -37,6 +39,7 @@ export function hasGuiUi(): boolean {
 }
 
 export function readPingResult(): PingResult {
+  const net = readNetworkInfo();
   return {
     protocolVersion: PROTOCOL_VERSION,
     pluginVersion: PLUGIN_VERSION,
@@ -46,6 +49,8 @@ export function readPingResult(): PingResult {
     gameSpeed: context.gameSpeed,
     paused: context.paused,
     parkName: park.name,
+    networkMode: net.networkMode,
+    players: net.players,
   };
 }
 
@@ -97,6 +102,7 @@ export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
 export function readRideSummaries(): RideSummary[] {
   return map.rides.map((ride) => {
     const cs = ride.colourSchemes?.[0];
+    const owner = getRideOwner(ride.id);
     return {
       id: ride.id,
       name: ride.name,
@@ -111,6 +117,8 @@ export function readRideSummaries(): RideSummary[] {
       totalProfit: ride.totalProfit,
       totalCustomers: ride.totalCustomers,
       downtime: ride.downtime,
+      ...((ride.flags & RideFlag.CRASHED) !== 0 ? { crashed: true } : {}),
+      ...(owner ? { owner } : {}),
       ...(cs ? { colourScheme: { main: cs.main, additional: cs.additional, supports: cs.supports } } : {}),
       stations: ride.stations
         .filter((st) => Boolean(st && st.start))

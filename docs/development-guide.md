@@ -25,7 +25,7 @@ Phase 3 is in progress. Milestone numbers refer to [phase-3-plan.md](phase-3-pla
 | 3.1 Upkeep, scenery, terraforming | Done, with rough edges | All three actions are registered, planned by pure functions and tested offline and live. Each edit is shown with its tool cursor, though not through the game's own windows. The Excitement delta rarely appears. |
 | 3.2 Transport, attractors, dueling | Partly done | Two-station transport loops work (Monorail verified live). Attractors and dueling are heuristic labels, not the verified, simulated features PLAN.md describes. |
 | 3.3 Colour themes, motor-driven coaster building | Done | Themes work on `choose_site` and `finish_coaster`. Draft pieces, fixes and tuning all go through the stage. |
-| 3.4 Multiplayer and twin-Neuro | Not started | No code exists for edit attribution, site reservations or multi-agent console controls. |
+| 3.4 Multiplayer and twin-Neuro | Done | IPC v11 edit attribution, ride ownership, TTL/disconnect-safe soft site reservations, `createMultiAgentSession` (`ScopedStage`), CLI `--versus`/`--attach`, and multi-agent Versus console + `/overlay` (verified offline & live headless). |
 
 Milestone 3.4 is wholly outstanding and 3.2 is partly delivered. PLAN.md marks what is unbuilt as *(planned)*. When a feature lands, remove its marker and update the milestone's open list in phase-3-plan.md in the same change.
 
@@ -72,13 +72,13 @@ orchestrator (Node 22, runs TypeScript directly)
      │    ├─ coaster/*           custom coaster drafting (stateful session + pure helpers)
      │    ├─ build-executor.ts   runs a BuildPlan: dry-run, execute, roll back
      │    └─ stage/* , motor/*   what viewers see: camera, highlight, cursor, windows
-     ├─ world/world-model        map cache kept fresh by plugin dirty events
+     ├─ world/world-model        map cache kept fresh by plugin dirty events (with actor attribution)
      ├─ bridge/ipc-client        typed NDJSON client; bridge/launcher starts the game
-     └─ console/*                streamer web console and overlay
-        │ TCP 127.0.0.1:11753, NDJSON, protocol v9
+     └─ console/*                streamer web console and overlay (single & Versus multi-agent)
+        │ TCP 127.0.0.1:11753, NDJSON, protocol v11
         ▼
 plugin (packages/plugin, bundled to dist/plugin/neuro-coaster.js, ES2020)
-  main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts
+  main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ multiplayer.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts
         │
         ▼
 OpenRCT2 v0.5.7 + openrct2/patches (0001 neuroMotor cursor, 0002 scratch coaster simulator)
@@ -132,7 +132,8 @@ Paths are relative to `packages/orchestrator/src/` unless stated.
 | `main.ts` | The handler table, typed as `{ [M in IpcMethod]: Handler<M> }`. |
 | `reader.ts` | All reads: snapshot, rides, guests, staff, research, objects, map tiles, track segments, placed track pieces. |
 | `executor.ts` | `query_batch` and `execute_batch` over `context.queryAction` and `executeAction`. |
-| `dirty.ts` | Turns every executed `GameAction` into `map_dirty` rectangles. |
+| `dirty.ts` | Turns every executed `GameAction` into `map_dirty` rectangles (including per-actor attribution). |
+| `multiplayer.ts` (3.4) | Multi-client agent registry, `execute_batch` / multiplayer player attribution, ride ownership table, and soft site reservations. |
 | `hud.ts`, `camera.ts` | The in-window HUD and toast, viewport focus and tile highlight. |
 | `motor.ts`, `coaster.ts` | Thin wrappers over the `neuroMotor` and `neuroCoaster` APIs the C++ patches add. |
 
@@ -219,7 +220,7 @@ Inside `motor/`: `engine.ts` serialises cursor work, `choreographer.ts` composes
 
 ### 4.8 Session, console, bench, scripts
 
-- `session/session.ts`: `createSession()` constructs and wires everything. The CLI, benchmark and live tests all start here. `settings.ts` (beside `config.ts`) holds operator settings that components subscribe to, and `errors.ts` holds `errorText`.
+- `session/session.ts`, `session/multi-session.ts`: `createSession()` (single-agent) and `createMultiAgentSession()` (Twin-Neuro `--versus` with `ScopedStage` cursor/camera spotlight arbitration) construct and wire everything. `settings.ts` (beside `config.ts`) holds operator settings that components subscribe to, and `errors.ts` holds `errorText`.
 - `console/`: HTTP and WebSocket server, controller, and the single-file UI in `ui.html.ts`.
 - `bench/runner.ts`: the headless scorecard run.
 - `scripts/`: `doctor.ts` (environment check), `build-openrct2.sh` (patched build), `setup-openrct2.sh`, `motor-selftest.sh`, `gary.sh`, `window-audit.ts`.
@@ -331,12 +332,11 @@ Unbuilt features are listed in §1. This section is what remains in the code tha
 - **The first `get_ride_tracks` call scans the map.** The plugin keeps placed track in a per-tile cache (`refreshTrackCache` in `reader.ts`) and re-reads only dirtied tiles, but a load or an unbounded action such as `ridedemolish` forces one full scan.
 - **The draft re-reads its surroundings every step.** Other rides' track and guest heat come through `CoasterDraftDeps.readSurroundings`, about 25 ms per step on a 100x100 map.
 - **A failed fix rolls back instantly.** Every other draft edit, including the fix itself, goes through the stage piece by piece.
-- **Self-interlocking needs one change first.** `scanSpatialAttractors` leaves out the draft's own track (`excludeRideId`).
 
 ### Not verified
 
 - The cursor on the patched GUI build for landscaping, `apply_fix` and `tune_coaster`.
-- Chairlift and Miniature Railway routes, and dueling partners of a different ride type.
+- Dueling partners of a different ride type.
 - The benchmark's count of furnished path tiles varies by a tile or two between runs; the cause has not been looked for.
 
 ### Refactoring still worth doing
@@ -346,12 +346,11 @@ Unbuilt features are listed in §1. This section is what remains in the code tha
 - **Import cycles.** `tests/layering.test.ts` checks folders, not cycles inside one; a lint rule would.
 - **Benchmark coverage.** `terraform_zone` is not exercised: it needs a zone the mock would have to choose with care, since clearing trees in the entrance zone would undo the scenery check. The custom coaster is not either: the mock can build one (`customCoaster: true`) but the benchmark does not turn it on.
 
-### Where 3.4 would attach
+### Where 3.4 attached (done)
 
-- `plugin/src/dirty.ts` sees every `GameAction` and could attach the acting player.
-- `WorldModel.changedSince` is the hook for "someone else edited here".
-- `PlacementMenu` is what a soft reservation would guard, and `live/commit.ts` is the one place replanning and committing happen.
-- `SettingsStore` and the console are where per-agent controls go.
+- `plugin/src/multiplayer.ts` + `dirty.ts` + `transport.ts` attribute `GameAction` edits to registered IPC agents or multiplayer players (`network.mode !== "none"`), track ride ownership, and maintain soft site reservations cleaned up on disconnect or TTL expiry.
+- `world/world-model.ts` (`actorsSince`), `director/live/proposals.ts` (`overlapsReservedTiles`), `live-engine.ts`, `live/commit.ts`, and `live/coaster-drafts.ts` avoid contested sites while menus/drafts are open and name external editors when replanning fails.
+- `session/multi-session.ts`, `console/controller.ts`, `console/server.ts`, `console/ui.html.ts`, and `cli.ts` power Twin-Neuro (`--versus`) play, camera spotlight switching, per-agent scoreboard, and per-agent chaos/nudge/override controls.
 
 ---
 

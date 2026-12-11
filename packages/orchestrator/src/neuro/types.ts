@@ -34,6 +34,8 @@ export interface NeuroClientOptions {
   game?: string;
   reconnectDelayMs?: number;
   handshakeTimeoutMs?: number;
+  /** Maximum number of unsent context messages kept while disconnected (default 20). */
+  maxQueuedContexts?: number;
   onShutdownGraceful?: (wantsShutdown: boolean) => void;
   onLog?: (msg: string) => void;
 }

@@ -50,7 +50,7 @@ Two optional changes to the game itself add what a plugin cannot: an on-screen c
 **Run the park**
 
 - Look things up: money, guests and what they are thinking, rides, staff, research, the scenario's goal, and areas of the park.
-- Build rides, stalls, ready-made coasters, transport rides, and new paths.
+- **Build rides, stalls, facilities,** ready-made coasters, transport rides, and new paths.
 - Open, close, test, rename, reprice or demolish a ride.
 - Hire and fire handymen, mechanics, security guards and entertainers.
 - Take or repay loans, set the entry fee, steer research, run advertising.
@@ -61,7 +61,7 @@ Two optional changes to the game itself add what a plugin cannot: an on-screen c
 
 **Design a coaster from scratch**, piece by piece (described below).
 
-**Cause mischief**, only if the streamer switches it on: rename a guest after someone in chat, or drop a guest in a lake.
+**Cause mischief**, only if the streamer switches it on: rename a guest after someone in chat, move them to another area, or drop them in a lake.
 
 ---
 
@@ -97,7 +97,7 @@ When something is wrong, the AI is told in plain terms, such as a train taking a
 
 Once the track is a complete circuit the game's real ratings appear: Excitement, Intensity and Nausea. The AI can then tune the trains, apply fixes, undo and try again, or finish. Finishing adds the entrance, exit and paths, names and prices the ride, and opens it. A coaster that would crash is not opened unless the streamer has allowed it.
 
-Elements that pass close to something exciting are marked with a star: threading another ride's loop, swooping over a busy path, or skimming a lake.
+Elements that pass close to something exciting — or plot a short verified approach into one — are marked with a star: threading or interlocking vertical loops, swooping over a busy path, or skimming a lake.
 
 ---
 
@@ -118,6 +118,7 @@ A web page running on the streamer's machine shows what the AI is being told and
 - **Speed:** of the game, and of the cursor.
 - **Overrides:** pick a site for the AI, cancel what it is doing, scrap its coaster, open or close a ride, hire staff, pause.
 - **A note to the AI**, typed in and passed along.
+- **Twin-AI mode ("Neuro vs. Evil"):** run two AIs side-by-side in the same park (`--versus`), track who owns each ride on a live scoreboard, steer camera spotlight focus, and keep them from building over each other's open menus with soft site reservations and per-actor map attribution.
 
 An optional overlay page can be added to the stream layout.
 
@@ -148,9 +149,9 @@ Running two AIs in one park is designed for but not built yet.
 
 ## What is finished and what is not
 
-**Working:** park management, building rides, stalls and saved coaster designs, automatic paths, the cursor and camera, designing coasters from scratch, transport rides between two stations, benches and bins, scenery, land shaping, colour themes.
+**Working:** park management, building rides, stalls, facilities and saved coaster designs, automatic paths, the cursor and camera, designing coasters from scratch, transport rides (Monorail, Miniature Railway, and point-to-point Chairlifts), verified attractor approaches and mirrored twin circuits, benches and bins, track-hugging scenery, land shaping, colour themes.
 
-**Partly working:** starred "near-miss" elements are labels on elements that happen to pass close to something; the software does not yet go looking for a way to reach them. Two coasters can be placed side by side with synchronized stations, but their trains are not yet simulated together.
+**Partly working:** dueling coasters simulate each ride separately (using exact C++ piece entry ticks) rather than stepping both trains concurrently in one C++ simulation.
 
 **Not started:** two AIs sharing one park, with the stream controls that would need.
 

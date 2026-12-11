@@ -65,6 +65,26 @@ function zoneBounds(
   };
 }
 
+/** Counts currently owned, unblocked buildable tiles (and flat subset) inside `zone`. */
+export function countZoneBuildableTiles(
+  grid: TileGrid,
+  zone: ZoneSummary,
+): { clearTiles: number; flatTiles: number } {
+  const bounds = zoneBounds(zone, grid);
+  let clearTiles = 0;
+  let flatTiles = 0;
+  for (let y = bounds.minY; y <= bounds.maxY; y++) {
+    for (let x = bounds.minX; x <= bounds.maxX; x++) {
+      const t = grid.get(x, y);
+      if (!t || !t.owned || t.isParkEntrance) continue;
+      if (!grid.isClearForBuilding(x, y, false)) continue;
+      clearTiles++;
+      if (t.slope === 0) flatTiles++;
+    }
+  }
+  return { clearTiles, flatTiles };
+}
+
 function isProtectedTile(t: TileSummary): boolean {
   return !t.owned || t.isParkEntrance || t.hasPath || t.hasTrack || t.hasEntrance;
 }

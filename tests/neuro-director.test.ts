@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { describeEngineError } from "@neuro-coaster/protocol";
+import {
+  AdCampaignType,
+  PROTOCOL_VERSION,
+  RideStatus,
+  RideType,
+  describeEngineError,
+  tileToWorld,
+  type EngineActionCall,
+} from "@neuro-coaster/protocol";
+import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { ACTION_HANDLERS } from "../packages/orchestrator/src/director/action-handlers.ts";
 import type {
@@ -11,14 +20,21 @@ import type {
   PlacementMenu,
   SiteProposal,
 } from "../packages/orchestrator/src/director/engine.ts";
+import { SceneRunner, type LiveContext } from "../packages/orchestrator/src/director/live/context.ts";
+import * as liveManagement from "../packages/orchestrator/src/director/live/management.ts";
+import { listBuildCatalog } from "../packages/orchestrator/src/director/live/proposals.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
-import { formatInspectReport } from "../packages/orchestrator/src/director/presenter.ts";
+import { formatInspectReport, formatParkBrief } from "../packages/orchestrator/src/director/presenter.ts";
 import { ACTION_CANCEL_BUILD, getStableActions } from "../packages/orchestrator/src/director/schemas.ts";
 import { validateArgs } from "../packages/orchestrator/src/director/validate.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
+import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
+import { isFacilityRideType } from "../packages/orchestrator/src/solver/flat-rides.ts";
+import { computeZonePatrolBox } from "../packages/orchestrator/src/world/zones.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
+import { makeParkGrid } from "./helpers/offline-world.ts";
 import { StubDirectorEngine, makeStubWorld } from "./helpers/stub-engine.ts";
 
 test("ParkDirector registers PARK_DIRECTOR, enforces chaos toggle, and executes inspect_park", async () => {
@@ -237,6 +253,46 @@ test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a
       assert.equal(builtRide.stations[0]?.hasEntrance, true);
       assert.equal(builtRide.stations[0]?.hasExit, true);
       assert.equal(staff.some((s) => s.staffType === "handyman"), true);
+
+      // 4. Facilities category lists and builds facilities cleanly (separate from shop_stall)
+      const facCatalog = await session.engine.listBuildCatalog(
+        "facilities",
+        session.director.getWorldView()!,
+      );
+      assert.ok(facCatalog.length > 0, "Expected facilities catalog on Crazy Castle");
+      assert.ok(
+        facCatalog.every((o) => o.rideItem && isFacilityRideType(o.rideItem.rideType)),
+        "facilities catalog must only include facility ride types",
+      );
+      const stallCatalog = await session.engine.listBuildCatalog(
+        "shop_stall",
+        session.director.getWorldView()!,
+      );
+      assert.ok(
+        stallCatalog.every((o) => o.rideItem && !isFacilityRideType(o.rideItem.rideType)),
+        "shop_stall catalog must exclude facilities",
+      );
+
+      // 5. Hire mechanic pinned to zone #1, and start ride_voucher ad campaign for Neuro Carousel
+      const zoneId = session.director.getWorldView()!.analysis.zones[0]!.id;
+      idx = srv.frames.length;
+      srv.sendAction("e2e-5", "manage_staff", { action: "hire_mechanic", zone_id: zoneId });
+      const hireCtx = await srv.waitForFrame(
+        (f) => f.command === "context" && String(f.data?.message).includes("patrolling"),
+        idx,
+      );
+      assert.equal(String(hireCtx.data?.message).includes("Mechanic"), true);
+
+      idx = srv.frames.length;
+      srv.sendAction("e2e-6", "manage_finances", {
+        ad_campaign: "ride_voucher",
+        ride_id: builtRide.id,
+      });
+      const adCtx = await srv.waitForFrame(
+        (f) => f.command === "context" && String(f.data?.message).includes("finances/campaigns"),
+        idx,
+      );
+      assert.equal(String(adCtx.data?.message).includes("Updated park finances"), true);
     });
   } finally {
     fs.rmSync(path.resolve(loadConfig().rootDir, game.userDir), { recursive: true, force: true });
@@ -554,4 +610,419 @@ test("ParkDirector answers at once, runs accepted actions in order, and refuses 
     neuro.close();
     await srv.close();
   }
+});
+
+test("formatParkBrief lists full capabilities & scenery styles, and scenery style enum enforces scenario styles", async () => {
+  const world = makeStubWorld();
+  world.availableSceneryStyles = ["auto", "trees", "medieval"];
+  const brief = formatParkBrief(world);
+  for (const token of [
+    "facilities",
+    "custom_coaster",
+    "sync_with_ride_id",
+    "transport_ride",
+    "color_theme",
+    "zone_id",
+    "ride_voucher",
+    "furnish_area",
+    "decorate_area",
+    "terraform_zone",
+    "Scenery styles: auto, trees, medieval",
+  ]) {
+    assert.equal(brief.includes(token), true, `Brief missing "${token}"`);
+  }
+  assert.equal(formatInspectReport("zones", world).includes("Available scenery styles: auto, trees, medieval"), true);
+
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+  const engine = new StubDirectorEngine();
+  engine.world = world;
+  const director = new ParkDirector(neuro, engine);
+
+  try {
+    await director.start();
+    const reg = await srv.waitForFrame((f) => f.command === "actions/register");
+    const decorateDef = ((reg.data?.actions ?? []) as Array<{ name: string; schema?: { properties?: { style?: { enum?: string[] } } } }>).find(
+      (a) => a.name === "decorate_area",
+    );
+    assert.deepEqual(decorateDef?.schema?.properties?.style?.enum, ["auto", "trees", "medieval"]);
+
+    const idx = srv.frames.length;
+    srv.sendAction("dec-bad", "decorate_area", { target_type: "entrance", style: "sci_fi", density: "light" });
+    const badRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "dec-bad", idx);
+    assert.equal(badRes.data?.success, false);
+    assert.equal(String(badRes.data?.message).includes("medieval"), true);
+
+    srv.sendAction("dec-ok", "decorate_area", { target_type: "entrance", style: "medieval", density: "light" });
+    const okRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "dec-ok", idx);
+    assert.equal(okRes.data?.success, true);
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("ParkDirector repeats brief on reconnect and on periodic game days while idle, and flushes queued offline context", async () => {
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 40 });
+  const engine = new StubDirectorEngine();
+  const director = new ParkDirector(neuro, engine, { briefRefreshDays: 3 });
+
+  try {
+    await director.start();
+    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Park: Mock Park"));
+
+    // Wait until the socket has actually dropped before queueing offline context.
+    const dropIdx = srv.frames.length;
+    srv.dropAllClients();
+    for (let i = 0; i < 50 && neuro.isConnected(); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(neuro.isConnected(), false);
+    neuro.sendContext("Work completed during drop.", true);
+
+    await srv.waitForFrame((f) => f.command === "startup", dropIdx);
+    const queued = await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message) === "Work completed during drop.",
+      dropIdx,
+    );
+    assert.equal(queued.command, "context");
+    const reconBrief = await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message).includes("Park: Mock Park") && f.data?.silent === false,
+      dropIdx,
+    );
+    assert.equal(reconBrief.command, "context");
+
+    // `onNeuroReconnected` runs `refreshWorldSafe()` asynchronously after startup, so let it settle.
+    await director.idle();
+
+    // 3 day_changed events trigger a silent periodic brief while idle in PARK_DIRECTOR.
+    const dayIdx = srv.frames.length;
+    for (let d = 1; d <= 3; d++) {
+      await director.handlePluginEvent({
+        v: PROTOCOL_VERSION,
+        type: "evt",
+        event: "day_changed",
+        payload: { year: 1, month: 0, day: d },
+      });
+    }
+    const periodic = await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message).includes("Park: Mock Park") && f.data?.silent === true,
+      dayIdx,
+    );
+    assert.equal(periodic.command, "context");
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("An unanswered crisis clears cleanly when superseded by another mode force", async () => {
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+  const engine = new StubDirectorEngine();
+  const director = new ParkDirector(neuro, engine, { crisisTimeoutMs: 60, crisisCooldownMs: 0 });
+
+  try {
+    await director.start();
+    await srv.waitForFrame((f) => f.command === "actions/register");
+
+    let idx = srv.frames.length;
+    engine.world = makeStubWorld("rain");
+    await director.checkWorldTriggers();
+    await srv.waitForFrame(
+      (f) => f.command === "actions/force" && (f.data?.action_names as string[])?.[0] === "resolve_event",
+      idx,
+    );
+    assert.ok(director.getActiveCrisis(), "crisis should be active");
+
+    // Neuro ignores resolve_event and enters PLACEMENT_MODE via start_build.
+    idx = srv.frames.length;
+    srv.sendAction("sup-1", "start_build", { category: "gentle_ride", item_number: 1 });
+    await srv.waitForFrame(
+      (f) => f.command === "actions/force" && (f.data?.action_names as string[])?.includes("choose_site"),
+      idx,
+    );
+    assert.equal(director.getActiveCrisis(), null, "activeCrisis must clear when entering PLACEMENT_MODE");
+
+    // Even past original crisisTimeoutMs, default resolution does not run.
+    await new Promise((r) => setTimeout(r, 90));
+    assert.deepEqual(engine.crisisResolutions, []);
+
+    // Cancel placement, wait for it to return to PARK_DIRECTOR, then verify another event can be raised cleanly.
+    const cancelIdx = srv.frames.length;
+    srv.sendAction("sup-2", "cancel_build", {});
+    await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "sup-2", cancelIdx);
+    await director.idle();
+    await director.handlePluginEvent({
+      v: PROTOCOL_VERSION,
+      type: "evt",
+      event: "ride_breakdown",
+      payload: { rideId: 1, breakdownReason: "brakes" },
+    });
+    assert.equal(director.getActiveCrisis()?.kind, "ride_breakdown");
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("Proactive transport prompt triggers on tired guests/far zone and opens transport placement on choice 1", async () => {
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+  const engine = new StubDirectorEngine();
+  const world = makeStubWorld();
+  world.research.inventedRides.push({
+    category: "transport",
+    rideType: 6,
+    objectIndex: 1,
+    identifier: "MONO",
+    name: "Monorail",
+  });
+  world.guests.totalInPark = 40;
+  world.guests.tiredCount = 15;
+  engine.world = world;
+  const director = new ParkDirector(neuro, engine, { crisisTimeoutMs: 5000, crisisCooldownMs: 60_000 });
+
+  try {
+    await director.start();
+    let idx = srv.frames.length;
+    await director.checkWorldTriggers();
+    const force = await srv.waitForFrame(
+      (f) => f.command === "actions/force" && (f.data?.action_names as string[])?.[0] === "resolve_event",
+      idx,
+    );
+    const eventId = director.getActiveCrisis()!.eventId;
+    assert.equal(director.getActiveCrisis()?.kind, "transport_opportunity");
+    assert.equal(String(force.data?.state).includes("tired"), true);
+
+    idx = srv.frames.length;
+    srv.sendAction("tr-1", "resolve_event", { event_id: eventId, choice: 1 });
+    await srv.waitForFrame(
+      (f) => f.command === "actions/force" && (f.data?.action_names as string[])?.includes("choose_site"),
+      idx,
+    );
+    assert.equal(director.getMode(), "PLACEMENT_MODE");
+    assert.equal(director.getActiveMenu()?.category, "transport_ride");
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("Action handlers validate facilities, manage_staff.zone_id, manage_finances.ride_voucher, and guest_action.move_to_zone", async () => {
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+  const engine = new StubDirectorEngine();
+  const director = new ParkDirector(neuro, engine, { settings: new SettingsStore({ chaosEnabled: true }) });
+
+  try {
+    await director.start();
+    await srv.waitForFrame((f) => f.command === "actions/register");
+    const idx = srv.frames.length;
+
+    // manage_staff with zone_id succeeds on hire and rejects on fire
+    srv.sendAction("s-bad", "manage_staff", { action: "fire", staff_id: 1, zone_id: 1 });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "s-bad", idx)).data?.success,
+      false,
+    );
+    srv.sendAction("s-ok", "manage_staff", { action: "hire_handyman", zone_id: 1 });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "s-ok", idx)).data?.success,
+      true,
+    );
+
+    // manage_finances ride_voucher requires known ride_id; ride_id rejected on other campaigns
+    srv.sendAction("m-miss", "manage_finances", { ad_campaign: "ride_voucher" });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-miss", idx)).data?.success,
+      false,
+    );
+    srv.sendAction("m-unk", "manage_finances", { ad_campaign: "ride_voucher", ride_id: 999 });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-unk", idx)).data?.success,
+      false,
+    );
+    srv.sendAction("m-extra", "manage_finances", { ad_campaign: "park_ads", ride_id: 1 });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-extra", idx)).data?.success,
+      false,
+    );
+    srv.sendAction("m-ok", "manage_finances", { ad_campaign: "ride_voucher", ride_id: 1 });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-ok", idx)).data?.success,
+      true,
+    );
+
+    // guest_action move_to_zone requires zone_id
+    srv.sendAction("g-miss", "guest_action", { guest_id: 10, action: "move_to_zone" });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "g-miss", idx)).data?.success,
+      false,
+    );
+    srv.sendAction("g-ok", "guest_action", { guest_id: 10, action: "move_to_zone", zone_id: 1 });
+    assert.equal(
+      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "g-ok", idx)).data?.success,
+      true,
+    );
+
+    await director.idle();
+    assert.deepEqual(engine.staffCalls.at(-1), { action: "hire_handyman", staffId: undefined, zoneId: 1 });
+    assert.deepEqual(engine.financeCalls.at(-1), {
+      loanDeltaTenths: undefined,
+      parkEntryFeeTenths: undefined,
+      researchFocus: undefined,
+      adCampaign: "ride_voucher",
+      rideId: 1,
+    });
+    assert.deepEqual(engine.guestActions.at(-1), {
+      guestId: 10,
+      action: "move_to_zone",
+      name: undefined,
+      zoneId: 1,
+    });
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring, ride_voucher, and move_to_zone", async () => {
+  const grid = makeParkGrid(32, 32, 112);
+  grid.applyTiles(
+    Array.from({ length: 6 }, (_, i) => ({
+      ...grid.get(14 + i, 16)!,
+      hasPath: true,
+      pathZ: 112,
+      pathEdges: 0b0101,
+    })),
+  );
+
+  const world = makeStubWorld();
+  world.rides[0] = {
+    ...world.rides[0]!,
+    id: 7,
+    name: "Crash Coaster",
+    crashed: true,
+    stations: [{ x: tileToWorld(15), y: tileToWorld(15), z: 112, hasEntrance: true, hasExit: true }],
+  };
+  world.analysis.zones = [{ id: 1, name: "West Midway", centerX: 16, centerY: 16, rideIds: [7], buildableTiles: 80, trafficScore: 20 }];
+
+  const executed: EngineActionCall[] = [];
+  const focuses: Array<{ x: number; y: number }> = [];
+  const client = {
+    getRides: async () => world.rides,
+    getStaff: async () => [],
+    getSnapshot: async () => world.snapshot,
+    executeBatch: async (calls: EngineActionCall[]) => {
+      executed.push(...calls);
+      return {
+        completedCount: calls.length,
+        results: calls.map((c) => ({
+          ok: true,
+          error: 0,
+          cost: 0,
+          data: c.action === "staffhire" ? { peep: 55 } : undefined,
+        })),
+      };
+    },
+  } as unknown as IpcClient;
+
+  const stage = new HeadlessStage();
+  stage.focus = async (target) => {
+    focuses.push({ x: target.x, y: target.y });
+  };
+  const ctx: LiveContext = {
+    client,
+    world: { getGrid: async () => grid, peekGrid: () => grid } as never,
+    stage,
+    catalog: { load: async () => ({ td6Designs: [] }) } as never,
+    scenes: new SceneRunner(client, stage),
+    pinnedStaffIds: new Set(),
+  };
+
+  // 1. ride_breakdown choice 1 hires a mechanic AND focuses camera on broken ride
+  const bd = await liveManagement.resolveCrisis(
+    ctx,
+    { eventId: 1, kind: "ride_breakdown", summary: "Broke", options: [], defaultChoice: 1, rideId: 7 },
+    1,
+    world,
+  );
+  assert.equal(bd.ok, true);
+  assert.equal(bd.message.includes("Focused camera"), true);
+  assert.equal(focuses.length >= 1, true);
+
+  // 2. vehicle_crash choice 1 closes crashed ride twice and resets it
+  executed.length = 0;
+  focuses.length = 0;
+  const cr1 = await liveManagement.resolveCrisis(
+    ctx,
+    { eventId: 2, kind: "vehicle_crash", summary: "Crash", options: [], defaultChoice: 1, rideId: 7 },
+    1,
+    world,
+  );
+  assert.equal(cr1.ok, true);
+  assert.equal(cr1.message.includes("Closed and reset crashed ride"), true);
+  assert.deepEqual(
+    executed.map((c) => [c.action, c.args.ride, c.args.status]),
+    [
+      ["ridesetstatus", 7, RideStatus.CLOSED],
+      ["ridesetstatus", 7, RideStatus.CLOSED],
+    ],
+  );
+  assert.equal(focuses.length, 1);
+
+  // 3. vehicle_crash choice 2 focuses camera and returns ride inspection report
+  const cr2 = await liveManagement.resolveCrisis(
+    ctx,
+    { eventId: 3, kind: "vehicle_crash", summary: "Crash", options: [], defaultChoice: 1, rideId: 7 },
+    2,
+    world,
+  );
+  assert.equal(cr2.ok, true);
+  assert.equal(cr2.message.includes("Crash Coaster"), true);
+
+  // 4. manageStaff with zoneId hires staff, sets patrol box, and pins ID
+  executed.length = 0;
+  const st = await liveManagement.manageStaff(ctx, { action: "hire_handyman", zoneId: 1, world });
+  assert.equal(st.ok, true);
+  assert.equal(st.message.includes("patrolling West Midway"), true);
+  assert.equal(ctx.pinnedStaffIds.has(55), true);
+  const box = computeZonePatrolBox(grid, world.analysis.zones[0]!);
+  assert.ok(
+    executed.some((c) => c.action === "staffsetpatrolarea" && c.args.id === 55 && c.args.x1 === box.x1),
+  );
+
+  // 5. manageFinances ride_voucher sends ride_id as item
+  executed.length = 0;
+  await liveManagement.manageFinances(ctx, { adCampaign: "ride_voucher", rideId: 7 });
+  assert.deepEqual(executed[0], {
+    action: "parkmarketing",
+    args: { type: AdCampaignType.ride_voucher, item: 7, duration: 2 },
+  });
+
+  // 6. guest_action move_to_zone picks up and places guest onto reachable zone path tile
+  executed.length = 0;
+  const mv = await liveManagement.guestAction(ctx, { guestId: 10, action: "move_to_zone", zoneId: 1, world });
+  assert.equal(mv.ok, true);
+  assert.equal(mv.message.includes('Moved "Guest 10" to West Midway'), true);
+  assert.equal(executed.length, 2);
+  assert.equal(executed[0]?.action, "peeppickup");
+  assert.equal(executed[1]?.action, "peeppickup");
+
+  // 7. listBuildCatalog separates facilities and shop_stall cleanly
+  world.research.inventedRides = [
+    { category: "shop", rideType: RideType.FOOD_STALL, objectIndex: 0, identifier: "FOOD", name: "Burger Stall" },
+    { category: "shop", rideType: RideType.TOILETS, objectIndex: 1, identifier: "TOIL", name: "Restroom" },
+  ];
+  const shops = await listBuildCatalog(ctx, "shop_stall", world);
+  const facs = await listBuildCatalog(ctx, "facilities", world);
+  assert.deepEqual(shops.map((s) => s.label), ["Burger Stall"]);
+  assert.deepEqual(facs.map((f) => f.label), ["Restroom"]);
 });

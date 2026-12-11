@@ -384,7 +384,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
       ...tabs(["Summary", "Cash graph", "Park value graph", "Profit graph", "Marketing", "Research"]),
       ...spinner("loan", "Loan", { page: 0, action: "parksetloan", sdk: "manage_finances.loan_delta_dollars" }),
       c("campaign_1", "button", "nav", "Start campaign: vouchers for free park entry", { page: 4, sdk: "manage_finances.ad_campaign=free_entry" }),
-      c("campaign_2", "button", "nav", "Start campaign: vouchers for a free ride", { page: 4 }),
+      c("campaign_2", "button", "nav", "Start campaign: vouchers for a free ride", { page: 4, sdk: "manage_finances.ad_campaign=ride_voucher" }),
       c("campaign_3", "button", "nav", "Start campaign: vouchers for half-price park entry", { page: 4, sdk: "manage_finances.ad_campaign=half_price" }),
       c("campaign_4", "button", "nav", "Start campaign: vouchers for free food or drink", { page: 4, sdk: "manage_finances.ad_campaign=food_voucher" }),
       c("campaign_5", "button", "nav", "Start campaign: advertise the park", { page: 4, sdk: "manage_finances.ad_campaign=park_ads" }),
@@ -447,7 +447,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     controls: [
       close,
       ...tabs(["Overview", "Needs", "Rides", "Cash", "Thoughts", "Items", "Debug"]),
-      c("pickup", "button", "tool", "Pick up and put down somewhere else", { page: 0, action: "peeppickup", sdk: "guest_action.action=drop_in_water (chaos mode)" }),
+      c("pickup", "button", "tool", "Pick up and put down somewhere else", { page: 0, action: "peeppickup", sdk: "guest_action.action=drop_in_water|move_to_zone (chaos mode)" }),
       c("rename", "button", "setting", "Rename", { page: 0, action: "guestsetname", sdk: "guest_action.action=rename (chaos mode)" }),
       c("locate", "button", "view", "Locate", { page: 0 }),
       c("track", "toggle", "setting", "Report this guest's actions in the messages", { page: 0, action: "guestsetflags" }),

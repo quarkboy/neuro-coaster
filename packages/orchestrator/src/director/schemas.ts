@@ -26,6 +26,7 @@ export type BuildCategory =
   | "gentle_ride"
   | "thrill_ride"
   | "shop_stall"
+  | "facilities"
   | "prebuilt_coaster"
   | "custom_coaster"
   | "transport_ride"
@@ -33,6 +34,7 @@ export type BuildCategory =
 
 export interface SchemaOptions {
   chaosEnabled?: boolean;
+  sceneryStyles?: readonly string[];
 }
 
 /** Longest ride or guest name the game accepts comfortably in its UI. */
@@ -59,6 +61,7 @@ const BUILD_CATEGORIES: BuildCategory[] = [
   "gentle_ride",
   "thrill_ride",
   "shop_stall",
+  "facilities",
   "prebuilt_coaster",
   "custom_coaster",
   "transport_ride",
@@ -127,12 +130,14 @@ export const ACTION_DEMOLISH_RIDE: NeuroActionDef = {
 
 export const ACTION_MANAGE_STAFF: NeuroActionDef = {
   name: "manage_staff",
-  description: "Hire a new staff member or fire an existing one by staff_id.",
+  description:
+    "Hire a new staff member (optionally pinned to a zone_id patrol area) or fire an existing one by staff_id.",
   schema: {
     type: "object",
     properties: {
       action: { type: "string", enum: STAFF_ACTIONS },
       staff_id: { type: "integer", minimum: 0 },
+      zone_id: { type: "integer", minimum: 1 },
     },
     required: ["action"],
     additionalProperties: false,
@@ -141,7 +146,8 @@ export const ACTION_MANAGE_STAFF: NeuroActionDef = {
 
 export const ACTION_MANAGE_FINANCES: NeuroActionDef = {
   name: "manage_finances",
-  description: "Adjust bank loan (in dollars), park entry fee, research focus, or run an ad campaign.",
+  description:
+    "Adjust bank loan (in dollars), park entry fee, research focus, or run an ad campaign (supply ride_id for ride_voucher).",
   schema: {
     type: "object",
     properties: {
@@ -149,6 +155,7 @@ export const ACTION_MANAGE_FINANCES: NeuroActionDef = {
       park_entry_fee_dollars: { type: "number", minimum: 0, maximum: MAX_ENTRY_FEE_DOLLARS },
       research_focus: { type: "string", enum: Object.keys(ResearchCategoryBit) },
       ad_campaign: { type: "string", enum: Object.keys(AdCampaignType) },
+      ride_id: { type: "integer", minimum: 0 },
     },
     additionalProperties: false,
   },
@@ -170,13 +177,14 @@ export const ACTION_FOCUS_CAMERA: NeuroActionDef = {
 
 export const ACTION_GUEST_ACTION: NeuroActionDef = {
   name: "guest_action",
-  description: "Rename a guest (e.g., VIP chatter) or drop a guest in water.",
+  description: "Rename a guest (e.g., VIP chatter), move them to a park zone_id, or drop a guest in water.",
   schema: {
     type: "object",
     properties: {
       guest_id: { type: "integer", minimum: 0 },
       action: { type: "string", enum: GUEST_ACTIONS },
       name: NAME_SCHEMA,
+      zone_id: { type: "integer", minimum: 1 },
     },
     required: ["guest_id", "action"],
     additionalProperties: false,
@@ -382,6 +390,20 @@ export const ACTION_TERRAFORM_ZONE: NeuroActionDef = {
  * Re-registering per mode would churn Neuro's action list for no benefit.
  */
 export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
+  const decorateAction: NeuroActionDef =
+    opts.sceneryStyles && opts.sceneryStyles.length > 0
+      ? {
+          ...ACTION_DECORATE_AREA,
+          schema: {
+            ...ACTION_DECORATE_AREA.schema!,
+            properties: {
+              ...ACTION_DECORATE_AREA.schema!.properties,
+              style: { type: "string", enum: [...opts.sceneryStyles] },
+            },
+          },
+        }
+      : ACTION_DECORATE_AREA;
+
   const actions: NeuroActionDef[] = [
     ACTION_INSPECT_PARK,
     ACTION_START_BUILD,
@@ -400,7 +422,7 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
     ACTION_MANAGE_STAFF,
     ACTION_MANAGE_FINANCES,
     ACTION_FURNISH_AREA,
-    ACTION_DECORATE_AREA,
+    decorateAction,
     ACTION_TERRAFORM_ZONE,
     ACTION_FOCUS_CAMERA,
   ];

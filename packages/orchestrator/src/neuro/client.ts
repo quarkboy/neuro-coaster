@@ -25,6 +25,7 @@ export class NeuroClient {
   private readonly game: string;
   private readonly reconnectDelayMs: number;
   private readonly handshakeTimeoutMs: number;
+  private readonly maxQueuedContexts: number;
   private readonly onShutdownGraceful?: (wantsShutdown: boolean) => void;
   private readonly log: (msg: string) => void;
 
@@ -37,6 +38,9 @@ export class NeuroClient {
   private pendingForceFlush = false;
   private wantsShutdown = false;
   private actionHandlers = new Set<ActionHandler>();
+  private reconnectListeners = new Set<() => void>();
+  private queuedContexts: Array<{ message: string; silent: boolean }> = [];
+  private hasConnectedOnce = false;
   private connectResolve: (() => void) | null = null;
 
   constructor(options: NeuroClientOptions) {
@@ -44,6 +48,7 @@ export class NeuroClient {
     this.game = options.game ?? "RollerCoaster Tycoon 2";
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1200;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 8000;
+    this.maxQueuedContexts = Math.max(1, options.maxQueuedContexts ?? 20);
     this.onShutdownGraceful = options.onShutdownGraceful;
     this.log = options.onLog ?? (() => {});
   }
@@ -56,6 +61,13 @@ export class NeuroClient {
     this.actionHandlers.add(handler);
     return () => {
       this.actionHandlers.delete(handler);
+    };
+  }
+
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
     };
   }
 
@@ -94,12 +106,28 @@ export class NeuroClient {
       if (registered.length > 0) {
         this.sendRaw("actions/register", { actions: registered });
       }
+      if (this.queuedContexts.length > 0) {
+        for (const queued of this.queuedContexts.splice(0)) {
+          this.sendRaw("context", queued);
+        }
+      }
       if (this.activeForce) {
         this.sendForceFrame(this.activeForce);
       }
+      const isReconnect = this.hasConnectedOnce;
+      this.hasConnectedOnce = true;
       const res = this.connectResolve;
       this.connectResolve = null;
       if (res) res();
+      if (isReconnect) {
+        for (const listener of this.reconnectListeners) {
+          try {
+            listener();
+          } catch (err) {
+            this.log(`Reconnect listener error: ${errorText(err)}`);
+          }
+        }
+      }
     });
 
     sock.on("message", (raw) => {
@@ -235,7 +263,14 @@ export class NeuroClient {
   }
 
   sendContext(message: string, silent = true): void {
-    if (!this.isConnected()) return;
+    if (this.closed) return;
+    if (!this.isConnected()) {
+      this.queuedContexts.push({ message, silent });
+      if (this.queuedContexts.length > this.maxQueuedContexts) {
+        this.queuedContexts.shift();
+      }
+      return;
+    }
     this.sendRaw("context", { message, silent });
   }
 
@@ -313,6 +348,8 @@ export class NeuroClient {
     this.closed = true;
     clearTimeout(this.reconnectTimer);
     this.pendingActionIds.clear();
+    this.queuedContexts = [];
+    this.reconnectListeners.clear();
     this.clearForce();
     if (this.connectResolve) {
       const res = this.connectResolve;

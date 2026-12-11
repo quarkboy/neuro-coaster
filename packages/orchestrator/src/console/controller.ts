@@ -23,11 +23,70 @@ export interface MotorStatus {
   management?: boolean;
 }
 
+export interface AgentActiveMenuSnapshot {
+  menuId: number;
+  itemName: string;
+  proposals: Array<{ choice: number; summary: string }>;
+}
+
+export type AgentCoasterDraftSnapshot = Pick<
+  CoasterBuilderView,
+  | "stepId"
+  | "rideId"
+  | "rideName"
+  | "rideTypeName"
+  | "sectionCount"
+  | "isClosed"
+  | "headSpeedMph"
+  | "headHeightFt"
+  | "sim"
+  | "diagnostics"
+  | "fixes"
+  | "options"
+>;
+
+export interface AgentCrisisSnapshot {
+  eventId: number;
+  summary: string;
+  options: Array<{ choice: number; label: string }>;
+}
+
+export interface AgentConsoleState {
+  id: string;
+  name: string;
+  accent: string;
+  connected: boolean;
+  mode: string;
+  chaosEnabled: boolean;
+  autoPauseOnModal: boolean;
+  ridesOwned: number;
+  totalCustomers: number;
+  totalProfitTenths: number;
+  totalProfitFormatted: string;
+  activeMenu: AgentActiveMenuSnapshot | null;
+  activeCoasterDraft: AgentCoasterDraftSnapshot | null;
+  activeCrisis: AgentCrisisSnapshot | null;
+}
+
+export interface ReservationConsoleSummary {
+  reservationId: string;
+  agentId: string;
+  agentName: string;
+  tileCount: number;
+  label?: string;
+  expiresInSec: number;
+}
+
 export interface ConsoleStateSnapshot {
+  multiAgent: boolean;
+  cameraFocus: string;
   neuroConnected: boolean;
   motor: MotorStatus;
   mode: string;
   settings: SessionSettings;
+  agents: AgentConsoleState[];
+  players: Array<{ id: number; name: string }>;
+  reservations: ReservationConsoleSummary[];
   park: {
     name: string;
     open: boolean;
@@ -48,56 +107,86 @@ export interface ConsoleStateSnapshot {
     status: string;
     customers: number;
     profitFormatted: string;
+    owner?: string;
+    ownerId?: string;
   }>;
-  activeMenu: {
-    menuId: number;
-    itemName: string;
-    proposals: Array<{ choice: number; summary: string }>;
-  } | null;
-  activeCoasterDraft: Pick<
-    CoasterBuilderView,
-    | "stepId"
-    | "rideId"
-    | "rideName"
-    | "rideTypeName"
-    | "sectionCount"
-    | "isClosed"
-    | "headSpeedMph"
-    | "headHeightFt"
-    | "sim"
-    | "diagnostics"
-    | "fixes"
-    | "options"
-  > | null;
-  activeCrisis: {
-    eventId: number;
-    summary: string;
-    options: Array<{ choice: number; label: string }>;
-  } | null;
+  activeMenu: AgentActiveMenuSnapshot | null;
+  activeCoasterDraft: AgentCoasterDraftSnapshot | null;
+  activeCrisis: AgentCrisisSnapshot | null;
   activity: ActivityEntry[];
 }
 
 export type OverrideCommand =
-  | { type: "cancel_build" }
-  | { type: "scrap_coaster" }
-  | { type: "choose_site"; choice: number }
-  | { type: "focus_ride"; rideId: number }
-  | { type: "toggle_ride_status"; rideId: number; status: "open" | "close" }
-  | { type: "hire_handyman" }
-  | { type: "hire_mechanic" }
-  | { type: "open_park" }
-  | { type: "toggle_pause" };
+  | { type: "cancel_build"; agentId?: string }
+  | { type: "scrap_coaster"; agentId?: string }
+  | { type: "choose_site"; choice: number; agentId?: string }
+  | { type: "focus_ride"; rideId: number; agentId?: string }
+  | { type: "toggle_ride_status"; rideId: number; status: "open" | "close"; agentId?: string }
+  | { type: "hire_handyman"; agentId?: string }
+  | { type: "hire_mechanic"; agentId?: string }
+  | { type: "open_park"; agentId?: string }
+  | { type: "toggle_pause"; agentId?: string }
+  | { type: "focus_agent"; agentId: string };
+
+export interface ManagedAgent {
+  id: string;
+  name: string;
+  accent?: string;
+  director: ParkDirector;
+  settings: SettingsStore;
+  neuro: NeuroClient;
+}
 
 export interface SessionControllerOptions {
   director: ParkDirector;
   settings: SettingsStore;
   neuro: NeuroClient;
+  /** Optional list of agents when running multi-agent ("Neuro vs. Evil"). */
+  agents?: ManagedAgent[];
+  /** Shared camera focus controller for multi-agent spotlight switching. */
+  cameraFocus?: {
+    get(): string;
+    set(target: string): void;
+  };
+  /** Live soft-reservation readout for the console. */
+  getReservations?: () => ReservationConsoleSummary[];
+  /** Connected OpenRCT2 multiplayer players from plugin ping/network. */
+  getPlayers?: () => Array<{ id: number; name: string }>;
   /** Left out by sessions with no motor at all (tests); the console then shows it as off. */
   getMotorStatus?: () => MotorStatus;
 }
 
+const DEFAULT_ACCENTS = ["#ff5ca8", "#a855f7", "#38bdf8", "#f59e0b"];
+
 /** How often the motor is looked at for a change of state worth pushing to the console. */
 const MOTOR_WATCH_MS = 300;
+
+function toDraftSnapshot(coasterDraft: CoasterBuilderView | null): AgentCoasterDraftSnapshot | null {
+  if (!coasterDraft) return null;
+  return {
+    stepId: coasterDraft.stepId,
+    rideId: coasterDraft.rideId,
+    rideName: coasterDraft.rideName,
+    rideTypeName: coasterDraft.rideTypeName,
+    sectionCount: coasterDraft.sectionCount,
+    isClosed: coasterDraft.isClosed,
+    headSpeedMph: coasterDraft.headSpeedMph,
+    headHeightFt: coasterDraft.headHeightFt,
+    sim: coasterDraft.sim,
+    diagnostics: coasterDraft.diagnostics,
+    fixes: coasterDraft.fixes,
+    options: coasterDraft.options,
+  };
+}
+
+function toMenuSnapshot(menu: PlacementMenu | null): AgentActiveMenuSnapshot | null {
+  if (!menu) return null;
+  return {
+    menuId: menu.menuId,
+    itemName: menu.itemName,
+    proposals: menu.proposals.map((p) => ({ choice: p.choice, summary: p.summary })),
+  };
+}
 
 /**
  * The operator's view of a session, behind the web console: a state snapshot
@@ -107,7 +196,10 @@ const MOTOR_WATCH_MS = 300;
 export class SessionController {
   private readonly director: ParkDirector;
   private readonly settings: SettingsStore;
-  private readonly neuro: NeuroClient;
+  private readonly agents: Array<Required<ManagedAgent>>;
+  private readonly cameraFocusControl: { get(): string; set(target: string): void };
+  private readonly getReservations: () => ReservationConsoleSummary[];
+  private readonly getPlayers: () => Array<{ id: number; name: string }>;
   private listeners = new Set<(state: ConsoleStateSnapshot) => void>();
   private subscriptions: Array<() => void>;
   private readonly getMotorStatus: () => MotorStatus;
@@ -117,9 +209,33 @@ export class SessionController {
   constructor(options: SessionControllerOptions) {
     this.director = options.director;
     this.settings = options.settings;
-    this.neuro = options.neuro;
+    const rawAgents: ManagedAgent[] =
+      options.agents && options.agents.length > 0
+        ? options.agents
+        : [
+            {
+              id: options.director.getAgentId(),
+              name: options.director.getAgentName(),
+              director: options.director,
+              settings: options.settings,
+              neuro: options.neuro,
+            },
+          ];
+    this.agents = rawAgents.map((a, idx) => ({
+      ...a,
+      accent: a.accent ?? DEFAULT_ACCENTS[idx % DEFAULT_ACCENTS.length]!,
+    }));
+    let fallbackFocus = "auto";
+    this.cameraFocusControl = options.cameraFocus ?? {
+      get: () => fallbackFocus,
+      set: (target: string) => {
+        fallbackFocus = target;
+      },
+    };
+    this.getReservations = options.getReservations ?? (() => []);
+    this.getPlayers = options.getPlayers ?? (() => []);
     this.getMotorStatus = options.getMotorStatus ?? (() => ({ state: "off", reason: "headless" }));
-    this.subscriptions = [this.director.onActivity(() => this.broadcastState())];
+    this.subscriptions = this.agents.map((a) => a.director.onActivity(() => this.broadcastState()));
   }
 
   dispose(): void {
@@ -165,21 +281,97 @@ export class SessionController {
     }
   }
 
+  private resolveAgent(agentId?: string): Required<ManagedAgent> | undefined {
+    if (!agentId) return undefined;
+    return this.agents.find((a) => a.id === agentId);
+  }
+
+  private resolvePrimaryAgent(): Required<ManagedAgent> {
+    const focus = this.cameraFocusControl.get();
+    if (focus && focus !== "auto") {
+      const focused = this.resolveAgent(focus);
+      if (focused) return focused;
+    }
+    return this.agents[0]!;
+  }
+
   getStateSnapshot(): ConsoleStateSnapshot {
-    const world: DirectorWorldView | null = this.director.getWorldView();
-    const menu: PlacementMenu | null = this.director.getActiveMenu();
-    const coasterDraft = this.director.getActiveCoasterDraft();
-    const crisis = this.director.getActiveCrisis();
+    const primary = this.resolvePrimaryAgent();
+    const world: DirectorWorldView | null =
+      primary.director.getWorldView() ??
+      this.agents.map((a) => a.director.getWorldView()).find((w): w is DirectorWorldView => w !== null) ??
+      null;
     const settings = this.settings.get();
     // The game is the authority on its speed (it can be changed from the GUI too).
     const liveSpeed = world?.snapshot.gameSpeed;
     const gameSpeed: GameSpeed = isGameSpeed(liveSpeed) ? liveSpeed : settings.gameSpeed;
 
+    const rideRows = (world?.rides ?? []).map((r) => {
+      const ownerAgent =
+        (r.owner?.kind === "agent" ? this.resolveAgent(r.owner.id) : undefined) ??
+        this.agents.find((a) => a.director.getOwnedRideIds().has(r.id));
+      const ownerId = ownerAgent?.id ?? r.owner?.id;
+      const owner = ownerAgent?.name ?? r.owner?.name;
+      return {
+        id: r.id,
+        name: r.name,
+        classification: r.classification,
+        status: r.status,
+        customers: r.totalCustomers,
+        profitTenths: r.totalProfit,
+        profitFormatted: formatDollars(r.totalProfit),
+        ...(owner ? { owner } : {}),
+        ...(ownerId ? { ownerId } : {}),
+      };
+    });
+
+    const agentStates: AgentConsoleState[] = this.agents.map((agent) => {
+      const agentSettings = agent.settings.get();
+      const menu = toMenuSnapshot(agent.director.getActiveMenu());
+      const draft = toDraftSnapshot(agent.director.getActiveCoasterDraft());
+      const crisis = agent.director.getActiveCrisis();
+      const ownedRides = rideRows.filter((r) => r.ownerId === agent.id);
+      const totalCustomers = ownedRides.reduce((sum, r) => sum + r.customers, 0);
+      const totalProfitTenths = ownedRides.reduce((sum, r) => sum + r.profitTenths, 0);
+      return {
+        id: agent.id,
+        name: agent.name,
+        accent: agent.accent,
+        connected: agent.neuro.isConnected(),
+        mode: agent.director.getMode(),
+        chaosEnabled: agentSettings.chaosEnabled,
+        autoPauseOnModal: agentSettings.autoPauseOnModal,
+        ridesOwned: ownedRides.length,
+        totalCustomers,
+        totalProfitTenths,
+        totalProfitFormatted: formatDollars(totalProfitTenths),
+        activeMenu: menu,
+        activeCoasterDraft: draft,
+        activeCrisis: crisis
+          ? { eventId: crisis.eventId, summary: crisis.summary, options: crisis.options }
+          : null,
+      };
+    });
+
+    const primaryState = agentStates.find((a) => a.id === primary.id) ?? agentStates[0]!;
+    const mergedActivity =
+      this.agents.length === 1
+        ? this.director.getRecentActivity(40)
+        : this.agents
+            .flatMap((a) => a.director.getRecentActivity(40))
+            .sort((a, b) => b.ts - a.ts)
+            .slice(0, 60);
+
     return {
-      neuroConnected: this.neuro.isConnected(),
+      multiAgent: this.agents.length > 1,
+      cameraFocus: this.cameraFocusControl.get(),
+      neuroConnected: primaryState.connected,
       motor: this.getMotorStatus(),
-      mode: this.director.getMode(),
+      mode: primaryState.mode,
       settings: { ...settings, gameSpeed },
+      agents: agentStates,
+      players: this.getPlayers(),
+      reservations: this.getReservations(),
       park: world
         ? {
             name: world.snapshot.parkName,
@@ -195,48 +387,42 @@ export class SessionController {
             scenarioStatus: world.snapshot.scenario.status,
           }
         : null,
-      rides: world
-        ? world.rides.map((r) => ({
-            id: r.id,
-            name: r.name,
-            classification: r.classification,
-            status: r.status,
-            customers: r.totalCustomers,
-            profitFormatted: formatDollars(r.totalProfit),
-          }))
-        : [],
-      activeMenu: menu
-        ? {
-            menuId: menu.menuId,
-            itemName: menu.itemName,
-            proposals: menu.proposals.map((p) => ({ choice: p.choice, summary: p.summary })),
-          }
-        : null,
-      activeCoasterDraft: coasterDraft
-        ? {
-            stepId: coasterDraft.stepId,
-            rideId: coasterDraft.rideId,
-            rideName: coasterDraft.rideName,
-            rideTypeName: coasterDraft.rideTypeName,
-            sectionCount: coasterDraft.sectionCount,
-            isClosed: coasterDraft.isClosed,
-            headSpeedMph: coasterDraft.headSpeedMph,
-            headHeightFt: coasterDraft.headHeightFt,
-            sim: coasterDraft.sim,
-            diagnostics: coasterDraft.diagnostics,
-            fixes: coasterDraft.fixes,
-            options: coasterDraft.options,
-          }
-        : null,
-      activeCrisis: crisis
-        ? { eventId: crisis.eventId, summary: crisis.summary, options: crisis.options }
-        : null,
-      activity: this.director.getRecentActivity(40),
+      rides: rideRows.map(({ profitTenths: _pt, ...rest }) => rest),
+      activeMenu: primaryState.activeMenu,
+      activeCoasterDraft: primaryState.activeCoasterDraft,
+      activeCrisis: primaryState.activeCrisis,
+      activity: mergedActivity,
     };
   }
 
   /** Applies the well-formed fields of an untrusted patch (it arrives over HTTP). */
-  async updateSettings(patch: Partial<Record<keyof SessionSettings, unknown>>): Promise<ConsoleStateSnapshot> {
+  async updateSettings(
+    patch: Partial<Record<keyof SessionSettings, unknown>> & { cameraFocus?: unknown },
+    agentId?: string,
+  ): Promise<ConsoleStateSnapshot> {
+    if (typeof patch.cameraFocus === "string") {
+      if (patch.cameraFocus === "auto" || this.resolveAgent(patch.cameraFocus)) {
+        this.cameraFocusControl.set(patch.cameraFocus);
+      }
+    }
+
+    if (agentId) {
+      const target = this.resolveAgent(agentId);
+      if (target) {
+        const cleanAgent: Partial<SessionSettings> = {};
+        for (const key of ["chaosEnabled", "autoPauseOnModal"] as const) {
+          const value = patch[key];
+          if (typeof value === "boolean") cleanAgent[key] = value;
+        }
+        await target.settings.update(cleanAgent);
+        if (target.settings === this.settings) {
+          // Single-agent mode shares one store.
+        }
+      }
+      this.broadcastState();
+      return this.getStateSnapshot();
+    }
+
     const clean: Partial<SessionSettings> = {};
     for (const key of ["chaosEnabled", "autoCamera", "hudVisible", "autoPauseOnModal"] as const) {
       const value = patch[key];
@@ -247,14 +433,29 @@ export class SessionController {
     if (motorSpeed !== undefined) clean.motorSpeed = motorSpeed;
 
     await this.settings.update(clean);
+    if (this.agents.length > 1) {
+      const agentPatch: Partial<SessionSettings> = {};
+      if (clean.chaosEnabled !== undefined) agentPatch.chaosEnabled = clean.chaosEnabled;
+      if (clean.autoPauseOnModal !== undefined) agentPatch.autoPauseOnModal = clean.autoPauseOnModal;
+      if (Object.keys(agentPatch).length > 0) {
+        await Promise.all(this.agents.map((a) => a.settings.update(agentPatch)));
+      }
+    }
     this.broadcastState();
     return this.getStateSnapshot();
   }
 
-  sendNudge(message: string): { ok: boolean } {
+  sendNudge(message: string, agentId?: string): { ok: boolean } {
     const trimmed = message.trim();
     if (!trimmed) return { ok: false };
-    this.director.nudge(trimmed);
+    if (agentId === "all") {
+      for (const agent of this.agents) {
+        agent.director.nudge(trimmed);
+      }
+    } else {
+      const target = this.resolveAgent(agentId) ?? this.resolvePrimaryAgent();
+      target.director.nudge(trimmed);
+    }
     this.broadcastState();
     return { ok: true };
   }
@@ -266,7 +467,28 @@ export class SessionController {
   }
 
   private dispatchOverride(cmd: OverrideCommand): Promise<ActionExecutionFeedback> {
-    const { director } = this;
+    if (cmd.type === "focus_agent") {
+      if (cmd.agentId === "auto") {
+        this.cameraFocusControl.set("auto");
+        return Promise.resolve({ ok: true, message: "Camera focus set to auto." });
+      }
+      const target = this.resolveAgent(cmd.agentId);
+      if (!target) {
+        return Promise.resolve({ ok: false, message: `Unknown agent "${cmd.agentId}".` });
+      }
+      this.cameraFocusControl.set(target.id);
+      const owned = target.director.getOwnedRideIds();
+      const firstRideId = [...owned][0];
+      if (firstRideId !== undefined) {
+        return target.director.runOperatorAction(`Focus ${target.name}`, (engine, world) =>
+          engine.focusCamera({ targetType: "ride", targetId: firstRideId, world }),
+        );
+      }
+      return Promise.resolve({ ok: true, message: `Camera focus locked on ${target.name}.` });
+    }
+
+    const target = this.resolveAgent(cmd.agentId) ?? this.resolvePrimaryAgent();
+    const { director } = target;
     switch (cmd.type) {
       case "cancel_build":
         return director.forceCancelPlacement();

@@ -13,7 +13,7 @@ import {
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { SceneRunner, type LiveContext } from "../packages/orchestrator/src/director/live/context.ts";
-import { furnishArea } from "../packages/orchestrator/src/director/live/landscaping.ts";
+import { furnishArea, terraformZone } from "../packages/orchestrator/src/director/live/landscaping.ts";
 import type { BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
@@ -23,7 +23,7 @@ import {
   listAvailableSceneryStyles,
   planDecorateArea,
 } from "../packages/orchestrator/src/solver/scenery.ts";
-import { planTerraformZone } from "../packages/orchestrator/src/solver/terraform.ts";
+import { countZoneBuildableTiles, planTerraformZone } from "../packages/orchestrator/src/solver/terraform.ts";
 import {
   classifyPathAdditions,
   planFurnishArea,
@@ -319,6 +319,7 @@ test("landscaping shows a visible stage every edit it makes, and stops at the bu
     stage,
     catalog: { load: async () => ({ footpathAdditions: SAMPLE_ADDITIONS }) } as never,
     scenes: new SceneRunner(client, stage),
+    pinnedStaffIds: new Set(),
   };
 
   // Enough for two items; the plan has more.
@@ -497,4 +498,70 @@ test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone exe
     );
     assert.ok(String(paintCtx.data?.message).includes("Painted ground"));
   });
+});
+
+test("planDecorateArea hugs full coaster track footprints and terraformZone reports unlocked buildable tiles", async () => {
+  // 1. Track-hugging scenery around a 16-tile track extending far beyond station circle
+  const grid = makeParkGrid(40, 40);
+  const trackTiles = Array.from({ length: 16 }, (_, i) => ({ x: 10 + i, y: 20 }));
+  grid.applyTiles(trackTiles.map((t) => ({ ...grid.get(t.x, t.y)!, hasTrack: true })));
+  const world = makeStubWorld();
+  world.rides[0] = {
+    ...world.rides[0]!,
+    stations: [{ x: 10 * 32, y: 20 * 32, z: 112, hasEntrance: true, hasExit: true }],
+  };
+
+  const trackHug = planDecorateArea(grid, SAMPLE_SCENERY, SAMPLE_GROUPS, world, {
+    targetType: "ride",
+    targetId: 1,
+    style: "auto",
+    density: "lush",
+    rideTrackTiles: trackTiles,
+  });
+  assert.ok(trackHug.tiles.some((t) => t.x >= 21), "Scenery must extend along distant track segments");
+  assert.ok(trackHug.tiles.every((t) => trackTiles.some((tr) => manhattan(t, tr) <= 4)));
+
+  // 2. countZoneBuildableTiles & live terraformZone unlocked-tile suffix
+  const tGrid = makeParkGrid(32, 32);
+  tGrid.applyTiles([
+    { ...tGrid.get(15, 14)!, hasScenery: true, hasSmallScenery: true },
+    { ...tGrid.get(16, 14)!, hasScenery: true, hasSmallScenery: true },
+    { ...tGrid.get(17, 14)!, hasScenery: true, hasSmallScenery: true },
+  ]);
+  const tWorld = makeStubWorld();
+  tWorld.analysis.zones = [{ id: 1, name: "Center", centerX: 16, centerY: 16, rideIds: [], buildableTiles: 100, trafficScore: 0 }];
+  const before = countZoneBuildableTiles(tGrid, tWorld.analysis.zones[0]!);
+
+  const client = {
+    getSnapshot: async () => ({ cash: 100_000 }),
+    queryBatch: async (calls: EngineActionCall[]) => ({
+      results: calls.map(() => ({ ok: true, error: 0, cost: 50 })),
+      completedCount: calls.length,
+    }),
+    executeBatch: async (calls: EngineActionCall[]) => {
+      // Simulate the game clearing small scenery on those tiles.
+      tGrid.applyTiles(
+        calls.map((c) => {
+          const tx = worldToTile(Number(c.args.x1));
+          const ty = worldToTile(Number(c.args.y1));
+          return { ...tGrid.get(tx, ty)!, hasScenery: false, hasSmallScenery: false };
+        }),
+      );
+      return { results: calls.map(() => ({ ok: true, error: 0, cost: 50 })), completedCount: calls.length };
+    },
+  } as unknown as IpcClient;
+  const stage = new HeadlessStage();
+  const ctx: LiveContext = {
+    client,
+    world: { getGrid: async () => tGrid } as never,
+    stage,
+    catalog: { load: async () => ({ terrainSurfaces: SAMPLE_SURFACES }) } as never,
+    scenes: new SceneRunner(client, stage),
+    pinnedStaffIds: new Set(),
+  };
+
+  const res = await terraformZone(ctx, { zoneId: 1, operation: "clear_trees", world: tWorld });
+  assert.equal(res.ok, true);
+  assert.equal(countZoneBuildableTiles(tGrid, tWorld.analysis.zones[0]!).clearTiles - before.clearTiles, 3);
+  assert.match(res.message, /\(\+3 buildable(, \+3 flat)? tile\(s\)\)/);
 });

@@ -21,6 +21,10 @@ export interface SessionOptions {
   /** Headless sessions run `openrct2-cli` and use a stage that draws and waits for nothing. */
   headless: boolean;
   neuroWsUrl: string;
+  /** Agent identity registered with the plugin for edit attribution & site reservations. */
+  agent?: { id: string; name: string };
+  /** Connect to an already-running OpenRCT2 plugin instead of spawning OpenRCT2. */
+  attachOnly?: boolean;
   settings?: Partial<SessionSettings>;
   /** Overrides for running beside another instance (tests, bench): ports, user dir, scenario. */
   launch?: Omit<LaunchOptions, "headless">;
@@ -65,6 +69,9 @@ export interface Session {
 export function createSession(options: SessionOptions): Session {
   const { config, headless } = options;
   const log = options.onLog ?? (() => {});
+  const agentId = options.agent?.id ?? "neuro";
+  const agentName = options.agent?.name ?? "Neuro";
+  const attachOnly = options.attachOnly ?? false;
 
   const settings = new SettingsStore(options.settings);
   const launcher = new OpenRct2Launcher(config);
@@ -88,10 +95,13 @@ export function createSession(options: SessionOptions): Session {
     stage,
     tracksDir: path.join(config.rct2DataPath, "Tracks"),
     savedTracksDir: path.join(options.launch?.userDataPath ?? config.userDataPath, "track"),
+    agentId,
+    agentName,
   });
 
   let closed = false;
   let refreshTimer: NodeJS.Timeout | null = null;
+  let players: Array<{ id: number; name: string }> = [];
   const subscriptions: Array<() => void> = [];
 
   const neuro = new NeuroClient({
@@ -112,12 +122,15 @@ export function createSession(options: SessionOptions): Session {
   const director = new ParkDirector(neuro, engine, {
     ...options.director,
     settings,
+    agentId,
+    agentName,
     onLog: (m) => log("director", m),
   });
   const controller = new SessionController({
     director,
     settings,
     neuro,
+    getPlayers: () => players,
     getMotorStatus: () => {
       if (!motor.available) return { state: "off", reason: motor.unavailableReason ?? "unknown" };
       const detail = { version: motor.version, management: motor.canOperate };
@@ -158,7 +171,9 @@ export function createSession(options: SessionOptions): Session {
     controller,
 
     async connect(): Promise<PingResult> {
-      launcher.start({ ...options.launch, headless });
+      if (!attachOnly) {
+        launcher.start({ ...options.launch, headless });
+      }
       await ipc.connect();
       const ping = await ipc.ping();
       if (ping.protocolVersion !== PROTOCOL_VERSION) {
@@ -166,6 +181,8 @@ export function createSession(options: SessionOptions): Session {
           `Plugin speaks IPC protocol v${ping.protocolVersion}, orchestrator expects v${PROTOCOL_VERSION}. Run "npm run build:plugin".`,
         );
       }
+      players = ping.players ?? [];
+      await ipc.registerAgent({ agentId, agentName });
       world.attach();
       if (!headless) {
         const capabilities = await motor.init();
@@ -218,7 +235,9 @@ export function createSession(options: SessionOptions): Session {
       controller.dispose();
       world.dispose();
       ipc.close();
-      await launcher.stop();
+      if (!attachOnly) {
+        await launcher.stop();
+      }
     },
   };
 }

@@ -49,8 +49,12 @@ export function formatParkBrief(world: DirectorWorldView): string {
         .join(", ")}`,
     );
   }
+  if (world.availableSceneryStyles && world.availableSceneryStyles.length > 0) {
+    lines.push(`Scenery styles: ${world.availableSceneryStyles.join(", ")}`);
+  }
   lines.push(
-    "Controls: call start_build(category) to browse options, then start_build(category, item_number) to pick a site; hire staff with manage_staff; inspect details with inspect_park.",
+    "Controls: start_build(category[, item_number]) builds gentle_ride, thrill_ride, shop_stall, facilities, prebuilt_coaster, custom_coaster (optional sync_with_ride_id for dueling), transport_ride, or path_expansion; choose_site/finish_coaster accept color_theme.",
+    "Park ops: manage_staff (optional zone_id), manage_finances (loan, entry fee, research, ads incl. ride_voucher), update_ride, demolish_ride, furnish_area, decorate_area, terraform_zone, focus_camera, inspect_park.",
   );
   return lines.join("\n");
 }
@@ -149,19 +153,25 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
       ].join("\n");
 
     case "zones":
-      return formatZonesReport(analysis.zones);
+      return formatZonesReport(analysis.zones, world.availableSceneryStyles);
   }
 }
 
-function formatZonesReport(zones: ZoneSummary[]): string {
-  if (zones.length === 0) return "No owned zones available.";
-  return [
-    `Zones (${zones.length}):`,
-    ...zones.slice(0, 8).map(
-      (z) =>
-        `#${z.id} ${z.name} at (${z.centerX},${z.centerY}) — buildable=${z.buildableTiles} tiles, traffic=${z.trafficScore}, rides=[${z.rideIds.join(",")}]`,
-    ),
-  ].join("\n");
+function formatZonesReport(zones: ZoneSummary[], availableSceneryStyles?: readonly string[]): string {
+  const lines =
+    zones.length === 0
+      ? ["No owned zones available."]
+      : [
+          `Zones (${zones.length}):`,
+          ...zones.slice(0, 8).map(
+            (z) =>
+              `#${z.id} ${z.name} at (${z.centerX},${z.centerY}) — buildable=${z.buildableTiles} tiles, traffic=${z.trafficScore}, rides=[${z.rideIds.join(",")}]`,
+          ),
+        ];
+  if (availableSceneryStyles && availableSceneryStyles.length > 0) {
+    lines.push(`Available scenery styles: ${availableSceneryStyles.join(", ")}`);
+  }
+  return lines.join("\n");
 }
 
 export interface BuildMenuOption {

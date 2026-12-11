@@ -15,6 +15,11 @@ export interface LiveContext {
   readonly stage: Stage;
   readonly catalog: EngineCatalog;
   readonly scenes: SceneRunner;
+  /** Staff IDs pinned by the AI to an explicit `zone_id`, excluded from automatic rebalancing. */
+  readonly pinnedStaffIds: Set<number>;
+  /** Optional multi-agent identity for reservation & attribution filtering. */
+  readonly agentId?: string;
+  readonly agentName?: string;
 }
 
 /**

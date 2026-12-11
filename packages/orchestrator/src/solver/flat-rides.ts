@@ -84,6 +84,17 @@ const SIDES_1X4_B = { "-1,0": SIDE_SE, "0,0": SIDE_SE };
 
 const T = TrackElemType;
 
+export const FACILITY_RIDE_TYPES: ReadonlySet<number> = new Set([
+  RideType.INFORMATION_KIOSK,
+  RideType.TOILETS,
+  RideType.CASH_MACHINE,
+  RideType.FIRST_AID,
+]);
+
+export function isFacilityRideType(rideType: number): boolean {
+  return FACILITY_RIDE_TYPES.has(rideType);
+}
+
 /**
  * Which flat-track piece and footprint each flat ride / stall type uses,
  * verified against `Ride.h`, `TrackElemType.h` and `TED.FlatRide.h`.

@@ -1,6 +1,6 @@
 # Neuro Integration
 
-How Neuro-Coaster talks to Neuro: the SDK frames it sends and expects, every action with its arguments and replies, the state texts Neuro is shown, and the rules that decide what is accepted when. It describes the code as it is; [PLAN.md](../PLAN.md) §4 is the design, including what is not built yet.
+How Neuro-Coaster talks to Neuro: the SDK frames it sends and expects, every action with its arguments and replies, the state texts Neuro is shown, and the rules that decide what is accepted when. It describes the code as it is; [PLAN.md](../PLAN.md) §4 holds the high-level design.
 
 "Neuro" here means whatever is on the other end of the Neuro SDK socket: Neuro-sama, Gary, or the built-in `MockDirector`.
 
@@ -47,7 +47,7 @@ Anything else is ignored.
 
 ### Reconnecting
 
-If the socket drops, the client retries every 1.2 seconds until it is closed. On reconnect it sends `startup`, registers all actions, and re-sends the force that was active, if any. Actions that were awaiting a result when the socket dropped are forgotten; their results are not sent later. The startup brief (§5.1) is sent once, on the first connection, and not again after a reconnect.
+If the socket drops, the client retries every 1.2 seconds until it is closed. While disconnected, `sendContext` messages (work outcomes and reports) are queued in a bounded buffer (latest 20 by default). On reconnect it sends `startup`, registers all actions, flushes any queued context messages, re-sends the force that was active, if any, and asks the director to refresh the park state and send a fresh brief (§5.1). Actions that were awaiting an `action/result` when the socket dropped are forgotten; their immediate acks are not sent later.
 
 `watch` and `headless` do not wait for Neuro: the game starts, the HUD says "Waiting for Neuro SDK...", and the brief goes out when the connection is made. With `--mock` the session waits for the built-in mock, which is there at once.
 
@@ -103,7 +103,7 @@ A wrong id is refused and the reply names the current one, for example "Stale me
 
 ### Context messages
 
-Almost all context is sent with `silent: true`: it informs Neuro without prompting her to speak. Two things are sent with `silent: false`: the startup brief, and a note typed by the streamer.
+Almost all context is sent with `silent: true`: it informs Neuro without prompting her to speak (including periodic idle brief refreshes). Context sent with `silent: false` is: the startup brief, a reconnect brief when idle in `PARK_DIRECTOR`, and a note typed by the streamer.
 
 ---
 
@@ -155,27 +155,27 @@ Each row gives the arguments (required ones in bold), the immediate result, and 
 | Action | Arguments | Result on acceptance | Then |
 |---|---|---|---|
 | `inspect_park` | **`topic`**: `finances`, `guests`, `rides`, `staff`, `research`, `scenario`, `zones` | "Inspecting rides." | The report (§5.2). |
-| `start_build` | **`category`**: `gentle_ride`, `thrill_ride`, `shop_stall`, `prebuilt_coaster`, `custom_coaster`, `transport_ride`, `path_expansion`; `item_number` ≥ 1; `sync_with_ride_id` | Without `item_number`: "Listing thrill_ride options." With it: "Scanning candidate sites for Twist." | Without: the numbered catalog (§5.3). With: a placement menu (§5.4), or "No valid build sites found for Twist." |
+| `start_build` | **`category`**: `gentle_ride`, `thrill_ride`, `shop_stall`, `facilities`, `prebuilt_coaster`, `custom_coaster`, `transport_ride`, `path_expansion`; `item_number` ≥ 1; `sync_with_ride_id` | Without `item_number`: "Listing thrill_ride options." With it: "Scanning candidate sites for Twist." | Without: the numbered catalog (§5.3). With: a placement menu (§5.4), or "No valid build sites found for Twist." |
 | `update_ride` | **`ride_id`**; `status`: `open`, `close`, `test`; `price_dollars` 0 to 50; `name` | "Updating ride #3." | "Updated ride #3." or "Ride #3 update failed: ..." |
 | `demolish_ride` | **`ride_id`** | "Demolishing ride #3." | "Demolished ride #3." or the failure. |
-| `manage_staff` | **`action`**: `hire_handyman`, `hire_mechanic`, `hire_security`, `hire_entertainer`, `fire`; `staff_id` | "Executing staff action hire_mechanic." | "Hired a new mechanic and assigned park patrol zones." / "Fired staff #12." or the failure. |
-| `manage_finances` | `loan_delta_dollars`; `park_entry_fee_dollars` 0 to 100; `research_focus`: `transport`, `gentle`, `coasters`, `thrill`, `water`, `shops`, `scenery`; `ad_campaign`: `free_entry`, `half_price`, `food_voucher`, `park_ads` | "Updating park finances." | "Updated park finances/campaigns." or "Finance update failed: ..." |
+| `manage_staff` | **`action`**: `hire_handyman`, `hire_mechanic`, `hire_security`, `hire_entertainer`, `fire`; `staff_id`; `zone_id` ≥ 1 | "Executing staff action hire_mechanic." | "Hired a new Mechanic and assigned park patrol zones." / "Hired a new Mechanic patrolling West Sector." / "Fired staff #12." or the failure. |
+| `manage_finances` | `loan_delta_dollars`; `park_entry_fee_dollars` 0 to 100; `research_focus`: `transport`, `gentle`, `coasters`, `thrill`, `water`, `shops`, `scenery`; `ad_campaign`: `free_entry`, `ride_voucher`, `half_price`, `food_voucher`, `park_ads`; `ride_id` ≥ 0 | "Updating park finances." | "Updated park finances/campaigns." or "Finance update failed: ..." |
 | `furnish_area` | **`target_type`**: `ride`, `zone`, `whole_park`; `target_id`; **`item`**: `benches`, `bins`, `benches_and_bins`, `lamps`, `queue_tvs`, `repair_vandalism`; `budget_cap_dollars` 0 to 50,000 | "Furnishing zone with benches_and_bins." | "Furnished 14 tile(s) (benches_and_bins) in Central zone for $210." / "Nothing to furnish in ..." / "Budget cap ($50) too low (needs $210)." |
-| `decorate_area` | **`target_type`**: `ride`, `zone`, `entrance`; `target_id`; **`style`** (free text, 1 to 32 characters); **`density`**: `light`, `medium`, `lush`; `budget_cap_dollars` | "Decorating ride (gardens, medium)." | "Decorated ... (gardens, 22 items) for $330." If it cannot start, the reason followed by "Available styles: ...". |
+| `decorate_area` | **`target_type`**: `ride`, `zone`, `entrance`; `target_id`; **`style`** (scenario-unlocked enum when loaded, else 1 to 32 chars); **`density`**: `light`, `medium`, `lush`; `budget_cap_dollars` | "Decorating ride (gardens, medium)." | "Decorated ... (gardens, 22 items) for $330." If it cannot start, the reason followed by "Available styles: ...". |
 | `terraform_zone` | **`zone_id`** ≥ 1; **`operation`**: `flatten_for_building`, `clear_trees`, `dig_lake`, `fill_water`, `raise_hill`, `paint_ground`; `ground_style`: `grass`, `sand`, `rock`, `dirt`, `ice`, `checkerboard`; `budget_cap_dollars` | "Terraforming zone #2 (clear_trees)." | A description with the operation count and cost, or "Nothing to terraform in ..." / "Terraform clear_trees in ... failed: ..." |
 | `focus_camera` | **`target_type`**: `ride`, `zone`, `guest`, `entrance`; `target_id` | "Focusing camera on ride." | "Focused camera on ride "Twist 1"." |
-| `guest_action` | **`guest_id`**; **`action`**: `rename`, `drop_in_water`; `name` | "Running rename on guest #41." | "Renamed guest #41 to "Vedal"." / "Dropped "Vedal" into the water!" or the failure. |
+| `guest_action` | **`guest_id`**; **`action`**: `rename`, `drop_in_water`, `move_to_zone`; `name`; `zone_id` ≥ 1 | "Running rename on guest #41." | "Renamed guest #41 to "Vedal"." / "Moved "Guest 41" to East Sector." / "Dropped "Vedal" into the water!" or the failure. |
 
 Checks beyond the schema:
 
-- `start_build`: `sync_with_ride_id` is only allowed with `custom_coaster` and must name an existing ride. An unknown `item_number` is refused, and the catalog is sent as context so the next try can pick a real number. `path_expansion` has no catalog and needs no `item_number`.
+- `start_build`: `shop_stall` covers food/drink/souvenir stalls while `facilities` covers Toilets, Information Kiosks, ATMs and First Aid. `sync_with_ride_id` is only allowed with `custom_coaster` and must name an existing ride. An unknown `item_number` is refused, and the catalog is sent as context so the next try can pick a real number. `path_expansion` has no catalog and needs no `item_number`.
 - `update_ride`: at least one of `status`, `price_dollars`, `name`.
-- `manage_staff`: `staff_id` is required for `fire`. Patrol zones are assigned automatically on hiring.
-- `manage_finances`: at least one argument. `loan_delta_dollars` is a change, positive to borrow and negative to repay.
+- `manage_staff`: `staff_id` is required for `fire`; `zone_id` is allowed only on hire. Without `zone_id`, patrol zones are balanced automatically across unpinned staff; with `zone_id`, the hired staff member is pinned to that zone's patrol area.
+- `manage_finances`: at least one argument. `loan_delta_dollars` is a change, positive to borrow and negative to repay. `ride_id` is required when `ad_campaign` is `ride_voucher` (targeting an existing ride) and disallowed for other campaigns.
 - `furnish_area`, `decorate_area`: `target_id` is required when `target_type` is `ride` or `zone`.
-- `decorate_area`: `style` is matched against the scenery loaded in the scenario. An unknown style falls back to an automatic choice.
+- `decorate_area`: when the park's scenery objects have loaded at startup, `style` is registered as an enum of the scenario's available styles (e.g. `auto`, `trees`, `gardens`, `spooky`).
 - Every `budget_cap_dollars` is checked against a dry run of the whole job before anything is placed.
-- `guest_action` is only registered while the streamer has chaos enabled. Sent while disabled it is refused with "guest_action is disabled by stream settings." `rename` needs `name`. Guest ids come from the `guests` report's sample.
+- `guest_action` is only registered while the streamer has chaos enabled. Sent while disabled it is refused with "guest_action is disabled by stream settings." `rename` needs `name`; `move_to_zone` needs `zone_id`. Guest ids come from the `guests` report's sample.
 
 Ids for rides, staff, guests and zones come from the `inspect_park` reports.
 
@@ -237,9 +237,9 @@ Custom coasters need the patched OpenRCT2 build. On a stock build `choose_site` 
 
 All texts are plain lines, with numbered lists for anything to choose from. The examples use invented values.
 
-### 5.1 The startup brief
+### 5.1 The park brief
 
-Sent once as non-silent context when the connection is first made.
+Sent as non-silent context when the connection is first made, re-sent on reconnect (`silent: false` when idle in `PARK_DIRECTOR`, `silent: true` during an active modal or force), and refreshed silently (`silent: true`) every `briefRefreshDays` game days (default `14`) while idle in `PARK_DIRECTOR`.
 
 ```
 Park: Crazy Castle (OPEN) | Mar 1, Yr 1
@@ -247,10 +247,12 @@ Cash: $10000 (Loan: $10000/$30000) | Rating: 0/999 | Guests: 0
 Rides/Stalls: 0 | Weather: sunny (18C)
 Objective: guestsBy (by Yr 4, status=inProgress)
 Top guest thoughts: hungry (x4), cantFindRide (x2)
-Controls: call start_build(category) to browse options, then start_build(category, item_number) to pick a site; hire staff with manage_staff; inspect details with inspect_park.
+Scenery styles: auto, trees, gardens, fountains
+Controls: start_build(category[, item_number]) builds gentle_ride, thrill_ride, shop_stall, facilities, prebuilt_coaster, custom_coaster (optional sync_with_ride_id for dueling), transport_ride, or path_expansion; choose_site/finish_coaster accept color_theme.
+Park ops: manage_staff (optional zone_id), manage_finances (loan, entry fee, research, ads incl. ride_voucher), update_ride, demolish_ride, furnish_area, decorate_area, terraform_zone, focus_camera, inspect_park.
 ```
 
-The fifth line is `Alerts: ...` (up to three problems the park analysis found) when there are any, otherwise the top three guest thoughts, otherwise absent. The `Controls` line is the only standing hint about how to play.
+The fifth line is `Alerts: ...` (up to three problems the park analysis found) when there are any, otherwise the top three guest thoughts, otherwise absent. `Scenery styles:` appears once scenery objects are loaded. The final two lines summarize all build categories and management actions so Neuro sees what she can do upfront.
 
 ### 5.2 Inspect reports
 
@@ -262,7 +264,7 @@ Sent as silent context after `inspect_park`.
 - **`staff`**: `#12 "Handyman 1" (handyman) at tile (48,52)`.
 - **`research`**: funding level, priorities, and up to fifteen invented rides.
 - **`scenario`**: name, status, objective and its targets.
-- **`zones`**: up to eight, `#2 North-East at (72,24) — buildable=140 tiles, traffic=12, rides=[5,6]`. Zone ids are what `terraform_zone`, `furnish_area` and `focus_camera` take.
+- **`zones`**: up to eight, `#2 North-East at (72,24) — buildable=140 tiles, traffic=12, rides=[5,6]`, plus `Available scenery styles: ...`. Zone ids are what `manage_staff`, `guest_action`, `terraform_zone`, `furnish_area`, `decorate_area` and `focus_camera` take.
 
 ### 5.3 Build catalog
 
@@ -352,19 +354,20 @@ Respond to event #3 by calling resolve_event.
 
 | Event | Raised when | Priority | Choice 1 | Choice 2 | Default |
 |---|---|---|---|---|---|
-| Ride breakdown | The game reports a ride broke down. | `high` | Hires a mechanic. The camera is not moved, despite the label. | Closes the ride. | 1 |
-| Vehicle crash | The game reports a crash. | `high` | Acknowledged only. | Acknowledged only. | 1 |
+| Ride breakdown | The game reports a ride broke down. | `high` | Hires a mechanic and focuses the camera on the broken ride. | Closes the ride. | 1 |
+| Vehicle crash | The game reports a crash (with `rideId` resolved from the car when available). | `high` | Closes/resets crashed ride(s) (double close) and focuses camera. | Focuses camera and sends the `rides` inspection report. | 1 |
 | Rain | Checked once a game day: rain, heavy rain or thunder. | `medium` | Sets umbrella prices to $20 at every Information Kiosk. | Nothing. | 1 |
 | Low rating | Checked once a game day: rating under 450 with the park open. | `low` | Hires a handyman. | Nothing. | 1 |
 | Low cash | Checked once a game day: cash under $200 with at least $2,000 of loan headroom. | `low` | Borrows $2,000. | Nothing. | 2 |
+| Transport opportunity | Checked once a game day: transport ride invented & none built, and either ≥25% of guests are tired (≥20 guests) or a far low-traffic zone exists. | `low` | Scans 2-station transport routes and opens `PLACEMENT_MODE`. | Skips for now. | 2 |
 
 Rules:
 
 - **Events only interrupt a quiet park.** Nothing is raised while a menu or draft is open, a build is running, actions are pending, another force is active, or another event is unanswered. An event that cannot be raised is dropped, not held.
-- **Timeout.** If no `resolve_event` arrives within 15 seconds, the default is applied and Neuro is told: `[Event #3 timed out -> default #1] Hired a new mechanic and assigned park patrol zones.`
-- **Cooldown.** The same kind of event is not raised again for 60 seconds (per ride, for breakdowns).
+- **Superseding mode transitions dismiss unanswered events.** If Neuro enters `PLACEMENT_MODE` or `COASTER_BUILDER` while an event is open, `activeCrisis` is cleared cleanly alongside the replaced force so it cannot linger or block future events.
+- **Timeout.** If no `resolve_event` arrives within 15 seconds, the default is applied and Neuro is told: `[Event #3 timed out -> default #1] Hired a new mechanic and assigned park patrol zones. Focused camera on ride "...".`
+- **Cooldown.** The same kind of event is not raised again for 60 seconds (per ride, for breakdowns and identified crashes).
 - The outcome is sent as silent context, the same sentence the matching action would produce.
-- The vehicle crash answers do not do what their labels say yet; see §9.
 
 ---
 
@@ -385,6 +388,8 @@ Overrides run on the same queue as Neuro's actions. The console also shows wheth
 
 Chaos mode changes two things for Neuro: `guest_action` exists, and `finish_coaster` will open a coaster that fails its safety check.
 
+When running in Twin-Neuro (`--versus`, `--evil-sdk`, `--mock-evil`) or `--attach` mode, each agent runs its own `ParkDirector` with identical Neuro SDK action schemas while sharing the park: menu/draft sites are soft-reserved between agents (`reserve_site`), ride breakdown/crash events route to the agent that owns the ride, and the web console adds per-agent chaos toggles, targeted/broadcast nudges, ride ownership attribution, and camera spotlight controls.
+
 ---
 
 ## 8. Testing against the integration
@@ -399,13 +404,10 @@ To watch the exchange by hand, run `npm start -- watch --mock` and open the cons
 
 ## 9. Known limits
 
-- **Neuro is told little about what she can do.** The brief's `Controls` line mentions only `start_build`, `manage_staff` and `inspect_park`. Landscaping, colour themes, transport rides and synchronized coasters are discoverable only from the action list and its descriptions.
-- **The brief is not repeated.** After a reconnect, or a long session, nothing restates the park's condition unless Neuro calls `inspect_park`.
-- **Scenery styles are free text.** Neuro learns which styles exist only when `decorate_area` fails and lists them.
-- **Vehicle crash answers are placeholders.** Both choices only acknowledge the event; neither closes or resets a ride.
-- **An unanswered event can linger.** If Neuro answers an event's force with a different action that raises its own force (for example `start_build` leading to a placement menu), the event's timeout is cancelled along with its force. The event then stays open until `resolve_event` is called with its id, and no other event can be raised meanwhile. This follows from reading the code and has not been reproduced in a test.
-- **Results lost on disconnect are not resent.** Work accepted before a drop still runs; its report is sent only if the socket is back by then.
-- **Planned but not built:** `facilities` as a build category, a `zone_id` for staff patrols, the `ride_voucher` campaign, `move_to_zone` for guests, and a proactive transport prompt. PLAN.md §4 marks each.
+- **Offline context queue is bounded.** When the Neuro socket drops, up to `maxQueuedContexts` (20 by default) unsent `context` messages are buffered and flushed on reconnect; older queued messages are dropped if a disconnect lasts long enough to exceed the buffer, and in-flight `action/result` replies from before the drop are never resent.
+- **Guest actions target sampled guests only.** `guest_action` requires a `guest_id` that appears in the `inspect_park("guests")` sample (up to 8 guests, prioritized by urgent needs or lost status) and fails with `Guest #id not found in recent sample` otherwise.
+- **`ride_breakdown` choice 1 always hires a new mechanic.** It does not dispatch an already-hired mechanic specifically to the broken ride (the game engine dispatches nearby mechanics automatically).
+- **Motor window flows for `ride_voucher` and `move_to_zone` fall back to direct execution.** `parkmarketing` for ride-targeted campaigns (`ride_voucher`) and `peeppickup` placement for `move_to_zone` bypass the native cursor windows and execute via `GameAction` directly.
 
 ---
 

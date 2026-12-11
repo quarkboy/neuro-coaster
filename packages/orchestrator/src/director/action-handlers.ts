@@ -502,11 +502,15 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     prepare(ops, args) {
       const action = args.action as StaffAction;
       const staffId = args.staff_id as number | undefined;
+      const zoneId = args.zone_id as number | undefined;
       if (action === "fire" && staffId === undefined) {
         return { ok: false, message: "staff_id is required when firing staff." };
       }
-      return engineAction(ops, `Executing staff action ${action}.`, () =>
-        ops.engine.manageStaff({ action, staffId }),
+      if (action === "fire" && zoneId !== undefined) {
+        return { ok: false, message: "zone_id can only be used when hiring staff." };
+      }
+      return engineAction(ops, `Executing staff action ${action}.`, async () =>
+        ops.engine.manageStaff({ action, staffId, zoneId, world: await ops.world() }),
       );
     },
   },
@@ -514,12 +518,27 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   {
     def: ACTION_MANAGE_FINANCES,
     modes: MANAGE,
-    prepare(ops, args) {
+    async prepare(ops, args) {
+      const adCampaign = args.ad_campaign as AdCampaign | undefined;
+      const rideId = args.ride_id as number | undefined;
+      if (adCampaign === "ride_voucher" && rideId === undefined) {
+        return { ok: false, message: 'ride_id is required when ad_campaign is "ride_voucher".' };
+      }
+      if (rideId !== undefined && adCampaign !== "ride_voucher") {
+        return { ok: false, message: 'ride_id can only be used with ad_campaign="ride_voucher".' };
+      }
+      if (adCampaign === "ride_voucher" && rideId !== undefined) {
+        const world = await ops.world();
+        if (!world.rides.some((r) => r.id === rideId)) {
+          return { ok: false, message: `Unknown ride #${rideId} for ride_voucher campaign.` };
+        }
+      }
       const change = {
         loanDeltaTenths: dollarsToTenths(args.loan_delta_dollars),
         parkEntryFeeTenths: dollarsToTenths(args.park_entry_fee_dollars),
         researchFocus: args.research_focus as ResearchFocus | undefined,
-        adCampaign: args.ad_campaign as AdCampaign | undefined,
+        adCampaign,
+        rideId,
       };
       if (Object.values(change).every((v) => v === undefined)) {
         return {
@@ -610,11 +629,15 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       const guestId = args.guest_id as number;
       const action = args.action as GuestActionKind;
       const name = args.name as string | undefined;
+      const zoneId = args.zone_id as number | undefined;
       if (action === "rename" && !name) {
         return { ok: false, message: "name is required when renaming a guest." };
       }
+      if (action === "move_to_zone" && zoneId === undefined) {
+        return { ok: false, message: "zone_id is required when moving a guest to a zone." };
+      }
       return engineAction(ops, `Running ${action} on guest #${guestId}.`, async () =>
-        ops.engine.guestAction({ guestId, action, name, world: await ops.world() }),
+        ops.engine.guestAction({ guestId, action, name, zoneId, world: await ops.world() }),
       );
     },
   },

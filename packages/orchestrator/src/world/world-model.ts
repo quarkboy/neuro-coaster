@@ -2,6 +2,8 @@ import {
   decodeMapTiles,
   rectArea,
   rectsTouch,
+  type AttributedDirtyRegion,
+  type EditActor,
   type MapDirtyPayload,
   type TileRect,
 } from "@neuro-coaster/protocol";
@@ -23,6 +25,7 @@ interface ChangeRecord {
   revision: number;
   /** null = the whole map was reloaded. */
   rect: TileRect | null;
+  attributed?: AttributedDirtyRegion[];
 }
 
 const CHANGE_LOG_LIMIT = 128;
@@ -45,6 +48,7 @@ export class WorldModel {
   private grid: TileGrid | null = null;
   private pendingFull = true;
   private pendingRects: TileRect[] = [];
+  private pendingAttributed: AttributedDirtyRegion[] = [];
   private revision = 0;
   private changes: ChangeRecord[] = [];
   private refreshChain: Promise<unknown> = Promise.resolve();
@@ -72,6 +76,11 @@ export class WorldModel {
   }
 
   markDirty(payload: MapDirtyPayload): void {
+    if (payload.attributed && payload.attributed.length > 0) {
+      for (const entry of payload.attributed) {
+        this.mergePendingAttribution(entry);
+      }
+    }
     if (payload.full) {
       this.pendingFull = true;
       this.pendingRects = [];
@@ -115,9 +124,64 @@ export class WorldModel {
     return false;
   }
 
-  private record(rect: TileRect | null): void {
+  /**
+   * Lists known actors (other agents or players) that touched `rect` since
+   * `revision`, optionally excluding `excludeAgentId`.
+   */
+  actorsSince(revision: number, rect: TileRect, excludeAgentId?: string): EditActor[] {
+    const out: EditActor[] = [];
+    const seen = new Set<string>();
+    const collect = (entries: readonly AttributedDirtyRegion[] | undefined): void => {
+      if (!entries) return;
+      for (const entry of entries) {
+        if (excludeAgentId && entry.actor.kind === "agent" && entry.actor.id === excludeAgentId) {
+          continue;
+        }
+        const touches = entry.full || entry.rects.some((r) => rectsTouch(r, rect));
+        if (!touches) continue;
+        const key = `${entry.actor.kind}:${entry.actor.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(entry.actor);
+      }
+    };
+
+    collect(this.pendingAttributed);
+    for (const c of this.changes) {
+      if (c.revision <= revision) continue;
+      collect(c.attributed);
+    }
+    return out;
+  }
+
+  private mergePendingAttribution(entry: AttributedDirtyRegion): void {
+    const existing = this.pendingAttributed.find(
+      (p) => p.actor.kind === entry.actor.kind && p.actor.id === entry.actor.id,
+    );
+    if (!existing) {
+      this.pendingAttributed.push({
+        actor: entry.actor,
+        full: entry.full,
+        rects: [...entry.rects],
+      });
+      return;
+    }
+    existing.actor = entry.actor;
+    if (entry.full) {
+      existing.full = true;
+      existing.rects = [];
+    } else if (!existing.full) {
+      existing.rects.push(...entry.rects);
+    }
+  }
+
+  private record(rect: TileRect | null, attributed?: AttributedDirtyRegion[]): void {
     this.revision++;
-    this.changes.push({ revision: this.revision, rect });
+    this.changes.push({
+      revision: this.revision,
+      rect,
+      ...(attributed && attributed.length > 0 ? { attributed } : {}),
+    });
     if (this.changes.length > CHANGE_LOG_LIMIT) {
       this.changes.shift();
     }
@@ -134,12 +198,14 @@ export class WorldModel {
     const grid = this.grid;
     const rects = this.pendingRects.map((r) => clampRect(r, grid)).filter((r): r is TileRect => r !== null);
     this.pendingRects = [];
+    const attributed = this.pendingAttributed.splice(0);
     const dirtyArea = rects.reduce((sum, r) => sum + rectArea(r), 0);
     if (dirtyArea > grid.width * grid.height * this.fullReloadFraction) {
-      return this.loadFull();
+      return this.loadFull(attributed);
     }
 
-    for (const rect of rects) {
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i]!;
       const wire = await this.client.getMapTiles({
         x0: rect.x0,
         y0: rect.y0,
@@ -147,18 +213,22 @@ export class WorldModel {
         height: rect.y1 - rect.y0 + 1,
       });
       if (wire.mapWidth !== grid.width || wire.mapHeight !== grid.height) {
-        return this.loadFull();
+        return this.loadFull(attributed);
       }
       grid.applyTiles(decodeMapTiles(wire));
-      this.record(rect);
+      const matchingAttr = attributed.filter(
+        (a) => a.full || a.rects.some((ar) => rectsTouch(ar, rect)),
+      );
+      this.record(rect, i === 0 && matchingAttr.length === 0 ? attributed : matchingAttr);
     }
     return grid;
   }
 
-  private async loadFull(): Promise<TileGrid> {
+  private async loadFull(carriedAttributed: AttributedDirtyRegion[] = []): Promise<TileGrid> {
     // Dirt reported while the bands are in flight must survive this load.
     this.pendingFull = false;
     this.pendingRects = [];
+    const attributed = [...carriedAttributed, ...this.pendingAttributed.splice(0)];
 
     const first = await this.client.getMapTiles({ x0: 0, y0: 0, height: this.bandRows });
     const parts = [first];
@@ -166,7 +236,7 @@ export class WorldModel {
       parts.push(await this.client.getMapTiles({ x0: 0, y0, height: this.bandRows }));
     }
     this.grid = TileGrid.fromMapResult(...parts);
-    this.record(null);
+    this.record(null, attributed);
     return this.grid;
   }
 }

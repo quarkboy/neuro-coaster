@@ -71,6 +71,8 @@ const TRANSITIONS: readonly TransitionSpec[] = [
   { fromSlope: 0, toSlope: 0, type: E.FLAT, cost: 1.0 },
   { fromSlope: 0, toSlope: 0, type: E.LEFT_QUARTER_TURN_3_TILES, cost: 3.2 },
   { fromSlope: 0, toSlope: 0, type: E.RIGHT_QUARTER_TURN_3_TILES, cost: 3.2 },
+  { fromSlope: 0, toSlope: 0, type: E.LEFT_QUARTER_TURN_1_TILE, cost: 3.8 },
+  { fromSlope: 0, toSlope: 0, type: E.RIGHT_QUARTER_TURN_1_TILE, cost: 3.8 },
   { fromSlope: 0, toSlope: 0, type: E.S_BEND_LEFT, cost: 4.2 },
   { fromSlope: 0, toSlope: 0, type: E.S_BEND_RIGHT, cost: 4.2 },
   { fromSlope: 0, toSlope: 0, type: E.LEFT_QUARTER_TURN_5_TILES, cost: 5.4 },

@@ -1,4 +1,5 @@
-import type { EngineActionCall, EngineActionResult } from "@neuro-coaster/protocol";
+import type { EditActor, EngineActionCall, EngineActionResult } from "@neuro-coaster/protocol";
+import { finishPendingExecution, pushPendingExecution } from "./multiplayer.ts";
 
 const RESERVED_KEYS = new Set(["error", "errorTitle", "errorMessage", "cost"]);
 
@@ -26,19 +27,23 @@ function invokeAction(
   mode: "query" | "execute",
   call: EngineActionCall,
   done: (result: EngineActionResult) => void,
+  actor?: EditActor,
 ): void {
   // OpenRCT2 throws synchronously if action names or arg shapes are invalid;
   // wrap in try/catch so IPC calls never hang waiting for a callback.
+  const token = mode === "execute" && actor ? pushPendingExecution(call.action, actor) : null;
   try {
     const fn = mode === "query" ? context.queryAction : context.executeAction;
     fn(
       call.action as ActionType,
       call.args as unknown as GameActionArgs,
       (res: GameActionResult) => {
+        if (token !== null) finishPendingExecution(token);
         done(toEngineResult(res));
       },
     );
   } catch (err) {
+    if (token !== null) finishPendingExecution(token);
     done({
       ok: false,
       error: -1,
@@ -77,6 +82,7 @@ export function runExecuteBatch(
   calls: EngineActionCall[],
   stopOnError: boolean,
   done: (results: EngineActionResult[], completedCount: number) => void,
+  actor?: EditActor,
 ): void {
   const results: EngineActionResult[] = [];
   let idx = 0;
@@ -87,16 +93,21 @@ export function runExecuteBatch(
       done(results, completedCount);
       return;
     }
-    invokeAction("execute", calls[idx++], (res) => {
-      results.push(res);
-      if (res.ok) {
-        completedCount++;
-      } else if (stopOnError) {
-        done(results, completedCount);
-        return;
-      }
-      step();
-    });
+    invokeAction(
+      "execute",
+      calls[idx++],
+      (res) => {
+        results.push(res);
+        if (res.ok) {
+          completedCount++;
+        } else if (stopOnError) {
+          done(results, completedCount);
+          return;
+        }
+        step();
+      },
+      actor,
+    );
   };
 
   step();

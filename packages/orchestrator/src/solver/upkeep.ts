@@ -1,5 +1,6 @@
 import {
   manhattan,
+  tileKey,
   tileToWorld,
   worldToTile,
   type CameraFocusParams,
@@ -80,6 +81,7 @@ export function resolveAreaScope(
   targetId: number | undefined,
   world: DirectorWorldView,
   grid: TileGrid,
+  rideTrackTiles?: readonly TileXY[],
 ): AreaScope | null {
   if (targetType === "ride") {
     if (targetId === undefined) return null;
@@ -87,13 +89,39 @@ export function resolveAreaScope(
     if (!ride) return null;
     const st = ride.stations[0];
     if (!st) return null;
-    const center = { x: worldToTile(st.x), y: worldToTile(st.y) };
+    const seen = new Set<string>();
+    const rideTiles: TileXY[] = [];
+    for (const s of ride.stations) {
+      const tx = worldToTile(s.x);
+      const ty = worldToTile(s.y);
+      const k = tileKey(tx, ty);
+      if (!seen.has(k)) {
+        seen.add(k);
+        rideTiles.push({ x: tx, y: ty });
+      }
+    }
+    if (rideTrackTiles) {
+      for (const t of rideTrackTiles) {
+        const k = tileKey(t.x, t.y);
+        if (!seen.has(k)) {
+          seen.add(k);
+          rideTiles.push({ x: t.x, y: t.y });
+        }
+      }
+    }
+    const center =
+      rideTiles.length > 0
+        ? {
+            x: Math.round(rideTiles.reduce((sum, t) => sum + t.x, 0) / rideTiles.length),
+            y: Math.round(rideTiles.reduce((sum, t) => sum + t.y, 0) / rideTiles.length),
+          }
+        : { x: worldToTile(st.x), y: worldToTile(st.y) };
     return {
       kind: "ride",
       center,
       radius: LOCAL_RADIUS,
       label: `${ride.name} (#${ride.id})`,
-      rideTiles: ride.stations.map((s) => ({ x: worldToTile(s.x), y: worldToTile(s.y) })),
+      rideTiles,
     };
   }
 

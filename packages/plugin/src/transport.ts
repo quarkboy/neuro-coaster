@@ -12,6 +12,7 @@ import {
 export type RequestHandler = (
   req: IpcRequest,
   reply: (res: IpcResponse) => void,
+  clientId: number,
 ) => void;
 
 /**
@@ -20,14 +21,17 @@ export type RequestHandler = (
 export class PluginTransport {
   private server: Listener | null = null;
   private clients: Socket[] = [];
+  private nextClientId = 1;
 
-  start(port: number, onRequest: RequestHandler): void {
+  start(port: number, onRequest: RequestHandler, onDisconnect?: (clientId: number) => void): void {
     const server = network.createListener();
     this.server = server;
 
     server.on("connection", (conn: Socket) => {
+      const clientId = this.nextClientId++;
       this.clients.push(conn);
       let buf = "";
+      let removed = false;
 
       conn.on("data", (chunk: string) => {
         buf += chunk;
@@ -63,18 +67,25 @@ export class PluginTransport {
             continue;
           }
 
-          onRequest(req, (res) => {
-            try {
-              conn.write(encodeIpcLine(res));
-            } catch {
-              // Ignore writes to a disconnected client socket.
-            }
-          });
+          onRequest(
+            req,
+            (res) => {
+              try {
+                conn.write(encodeIpcLine(res));
+              } catch {
+                // Ignore writes to a disconnected client socket.
+              }
+            },
+            clientId,
+          );
         }
       });
 
       const removeClient = (): void => {
+        if (removed) return;
+        removed = true;
         this.clients = this.clients.filter((c) => c !== conn);
+        onDisconnect?.(clientId);
       };
       conn.on("close", removeClient);
       conn.on("error", removeClient);

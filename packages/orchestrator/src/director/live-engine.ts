@@ -19,6 +19,7 @@ import { EngineCatalog } from "./live/catalog.ts";
 import { CoasterDrafts } from "./live/coaster-drafts.ts";
 import { commitBuildPlan } from "./live/commit.ts";
 import { SceneRunner, type LiveContext } from "./live/context.ts";
+import { listAvailableSceneryStyles } from "../solver/scenery.ts";
 import * as landscaping from "./live/landscaping.ts";
 import * as management from "./live/management.ts";
 import { listBuildCatalog, payloadOf, proposeSites } from "./live/proposals.ts";
@@ -34,6 +35,9 @@ export interface LiveDirectorEngineOptions {
   tracksDir: string;
   /** Directory where newly exported custom `.td6` track designs are saved. */
   savedTracksDir?: string;
+  /** Optional multi-agent identity for soft site reservations & attribution. */
+  agentId?: string;
+  agentName?: string;
 }
 
 /**
@@ -54,6 +58,8 @@ export interface LiveDirectorEngineOptions {
 export class LiveDirectorEngine implements DirectorEngine {
   private readonly ctx: LiveContext;
   private readonly coaster: CoasterDrafts;
+  private readonly menuReservationId: string;
+  private hasMenuReservation = false;
   /** Keeps the auto-camera off the candidate sites while a placement menu is open. */
   private releasePlacementHold: (() => void) | null = null;
 
@@ -65,15 +71,18 @@ export class LiveDirectorEngine implements DirectorEngine {
       stage,
       catalog: new EngineCatalog(client, options.tracksDir),
       scenes: new SceneRunner(client, stage),
+      pinnedStaffIds: new Set(),
+      ...(options.agentId ? { agentId: options.agentId } : {}),
+      ...(options.agentName ? { agentName: options.agentName } : {}),
     };
+    this.menuReservationId = `menu:${options.agentId ?? "default"}`;
     this.coaster = new CoasterDrafts(this.ctx, options.savedTracksDir);
   }
 
   async refreshWorld(): Promise<DirectorWorldView> {
     const { client, world, catalog } = this.ctx;
-    // Warm the catalog; the first build should not wait for it.
-    void catalog.load().catch(() => {});
-    const [snapshot, rides, guests, staff, research, grid] = await Promise.all([
+    const [loadedCatalog, snapshot, rides, guests, staff, research, grid] = await Promise.all([
+      catalog.load().catch(() => null),
       client.getSnapshot(),
       client.getRides(),
       client.getGuestsSummary(),
@@ -82,7 +91,18 @@ export class LiveDirectorEngine implements DirectorEngine {
       world.getGrid(),
     ]);
     const analysis = analyzePark(snapshot, rides, guests, grid);
-    return { snapshot, rides, guests, staff, research, analysis };
+    const availableSceneryStyles = loadedCatalog
+      ? listAvailableSceneryStyles(loadedCatalog.smallScenery, loadedCatalog.sceneryGroups)
+      : undefined;
+    return {
+      snapshot,
+      rides,
+      guests,
+      staff,
+      research,
+      analysis,
+      ...(availableSceneryStyles ? { availableSceneryStyles } : {}),
+    };
   }
 
   // --- Placement -----------------------------------------------------------
@@ -100,6 +120,18 @@ export class LiveDirectorEngine implements DirectorEngine {
     const result = await proposeSites(this.ctx, category, option, world, opts);
     if (result.proposals.length > 0) {
       this.releasePlacementHold ??= this.ctx.stage.hold("placement menu", "waiting");
+      if (typeof this.ctx.client.reserveSite === "function") {
+        const tiles = result.proposals.flatMap((p) => p.tiles);
+        this.hasMenuReservation = true;
+        await this.ctx.client
+          .reserveSite({
+            reservationId: this.menuReservationId,
+            tiles,
+            label: result.itemName,
+            ttlMs: 90_000,
+          })
+          .catch(() => {});
+      }
     }
     return result;
   }
@@ -111,6 +143,12 @@ export class LiveDirectorEngine implements DirectorEngine {
   async endPlacement(): Promise<void> {
     this.releasePlacementHold?.();
     this.releasePlacementHold = null;
+    if (this.hasMenuReservation) {
+      this.hasMenuReservation = false;
+      if (typeof this.ctx.client.releaseSite === "function") {
+        await this.ctx.client.releaseSite(this.menuReservationId).catch(() => {});
+      }
+    }
     await this.ctx.stage.setHighlight([]);
   }
 

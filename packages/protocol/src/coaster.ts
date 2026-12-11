@@ -123,6 +123,10 @@ export interface CoasterPieceTelemetry {
   maxVerticalG: number;
   minVerticalG: number;
   maxLateralG: number;
+  /** Simulation tick (40 Hz) relative to station departure when the train first entered this piece. */
+  entryTick?: number;
+  /** Simulation tick (40 Hz) relative to station departure when the train last occupied this piece. */
+  exitTick?: number;
 }
 
 export interface CoasterSimResult {

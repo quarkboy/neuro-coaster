@@ -13,12 +13,14 @@ import {
   StaffType,
   TILE_SIZE,
   describeEngineError,
+  tileKey,
   tileToWorld,
   type EngineActionCall,
   type GameSpeed,
+  type ZoneSummary,
 } from "@neuro-coaster/protocol";
 import { hasWater, type TileGrid } from "../../world/tile-grid.ts";
-import { computeStaffPatrolAssignments } from "../../world/zones.ts";
+import { computeStaffPatrolAssignments, computeZonePatrolBox } from "../../world/zones.ts";
 import type {
   ActionExecutionFeedback,
   CrisisEvent,
@@ -34,7 +36,9 @@ import {
   rideMessages,
   staffMessages,
 } from "../messages.ts";
+import { formatInspectReport } from "../presenter.ts";
 import type { DirectorWorldView } from "../../world/world-view.ts";
+import { focusCamera } from "./camera-target.ts";
 import type { LiveContext } from "./context.ts";
 
 /**
@@ -109,7 +113,7 @@ export async function demolishRide(ctx: LiveContext, rideId: number): Promise<Ac
     : { ok: false, message: rideMessages.demolishFailed(rideId, describeEngineError(res.results)) };
 }
 
-/** Re-divides the path network between handymen and mechanics. Best-effort. */
+/** Re-divides the path network between unpinned handymen and mechanics. Best-effort. */
 export async function rebalanceStaffPatrolZones(ctx: LiveContext): Promise<void> {
   try {
     const [grid, rides, staff] = await Promise.all([
@@ -117,7 +121,8 @@ export async function rebalanceStaffPatrolZones(ctx: LiveContext): Promise<void>
       ctx.client.getRides(),
       ctx.client.getStaff(),
     ]);
-    const assignments = computeStaffPatrolAssignments(grid, rides, staff);
+    const unpinned = staff.filter((s) => !ctx.pinnedStaffIds.has(s.id));
+    const assignments = computeStaffPatrolAssignments(grid, rides, unpinned);
     if (assignments.length === 0) return;
 
     const calls: EngineActionCall[] = [];
@@ -147,19 +152,22 @@ export async function rebalanceStaffPatrolZones(ctx: LiveContext): Promise<void>
 
 export function manageStaff(
   ctx: LiveContext,
-  opts: { action: StaffAction; staffId?: number }): Promise<ActionExecutionFeedback> {
+  opts: { action: StaffAction; staffId?: number; zoneId?: number; world?: DirectorWorldView },
+): Promise<ActionExecutionFeedback> {
   return ctx.scenes.scene("staff", () => changeStaff(ctx, opts));
 }
 
 async function changeStaff(
   ctx: LiveContext,
-  opts: { action: StaffAction; staffId?: number }): Promise<ActionExecutionFeedback> {
+  opts: { action: StaffAction; staffId?: number; zoneId?: number; world?: DirectorWorldView },
+): Promise<ActionExecutionFeedback> {
   if (opts.action === "fire") {
     if (opts.staffId === undefined) {
       return { ok: false, message: staffMessages.fireNeedsId() };
     }
     const res = await ctx.scenes.act([{ action: "stafffire", args: { id: opts.staffId } }]);
     if (res.results[0]?.ok) {
+      ctx.pinnedStaffIds.delete(opts.staffId);
       await rebalanceStaffPatrolZones(ctx);
       return { ok: true, message: staffMessages.fired(opts.staffId) };
     }
@@ -167,6 +175,17 @@ async function changeStaff(
       ok: false,
       message: staffMessages.fireFailed(opts.staffId, describeEngineError(res.results)),
     };
+  }
+
+  let targetZone: ZoneSummary | undefined;
+  let staffBeforeIds: Set<number> | undefined;
+  if (opts.zoneId !== undefined) {
+    const zones = opts.world?.analysis.zones ?? [];
+    targetZone = zones.find((z) => z.id === opts.zoneId);
+    if (!targetZone) {
+      return { ok: false, message: staffMessages.unknownZone(opts.zoneId) };
+    }
+    staffBeforeIds = new Set((await ctx.client.getStaff()).map((s) => s.id));
   }
 
   const spec = STAFF_HIRE[opts.action];
@@ -194,6 +213,36 @@ async function changeStaff(
   if (!res.results[0]?.ok) {
     return { ok: false, message: staffMessages.hireFailed(spec.label, describeEngineError(res.results)) };
   }
+
+  if (targetZone) {
+    const dataPeep = (res.results[0].data as { peep?: unknown } | undefined)?.peep;
+    let hiredId = typeof dataPeep === "number" ? dataPeep : undefined;
+    if (hiredId === undefined) {
+      const expectedType = opts.action.replace("hire_", "");
+      const after = await ctx.client.getStaff();
+      const added = after.filter((s) => s.staffType === expectedType && !staffBeforeIds?.has(s.id));
+      hiredId = added.sort((a, b) => b.id - a.id)[0]?.id;
+    }
+    if (hiredId !== undefined) {
+      const box = computeZonePatrolBox(await ctx.world.getGrid(), targetZone);
+      ctx.pinnedStaffIds.add(hiredId);
+      await ctx.scenes.act(
+        [
+          {
+            action: "staffsetpatrolarea",
+            args: { id: hiredId, x1: TILE_SIZE, y1: TILE_SIZE, x2: TILE_SIZE, y2: TILE_SIZE, mode: PatrolAreaMode.CLEAR_ALL },
+          },
+          {
+            action: "staffsetpatrolarea",
+            args: { id: hiredId, x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, mode: PatrolAreaMode.SET },
+          },
+        ],
+        false,
+      );
+      return { ok: true, message: staffMessages.hiredInZone(spec.label, targetZone.name) };
+    }
+  }
+
   if (opts.action === "hire_handyman" || opts.action === "hire_mechanic") {
     await rebalanceStaffPatrolZones(ctx);
     return { ok: true, message: staffMessages.hired(spec.label, true) };
@@ -204,11 +253,13 @@ async function changeStaff(
 export async function manageFinances(
   ctx: LiveContext,
   opts: {
-  loanDeltaTenths?: number;
-  parkEntryFeeTenths?: number;
-  researchFocus?: keyof typeof ResearchCategoryBit;
-  adCampaign?: keyof typeof AdCampaignType;
-}): Promise<ActionExecutionFeedback> {
+    loanDeltaTenths?: number;
+    parkEntryFeeTenths?: number;
+    researchFocus?: keyof typeof ResearchCategoryBit;
+    adCampaign?: keyof typeof AdCampaignType;
+    rideId?: number;
+  },
+): Promise<ActionExecutionFeedback> {
   const calls: EngineActionCall[] = [];
 
   if (opts.loanDeltaTenths !== undefined) {
@@ -228,7 +279,11 @@ export async function manageFinances(
   if (opts.adCampaign) {
     calls.push({
       action: "parkmarketing",
-      args: { type: AdCampaignType[opts.adCampaign], item: 0, duration: AD_CAMPAIGN_WEEKS },
+      args: {
+        type: AdCampaignType[opts.adCampaign],
+        item: opts.adCampaign === "ride_voucher" ? (opts.rideId ?? 0) : 0,
+        duration: AD_CAMPAIGN_WEEKS,
+      },
     });
   }
 
@@ -244,11 +299,13 @@ export async function manageFinances(
 export async function guestAction(
   ctx: LiveContext,
   opts: {
-  guestId: number;
-  action: GuestActionKind;
-  name?: string;
-  world: DirectorWorldView;
-}): Promise<ActionExecutionFeedback> {
+    guestId: number;
+    action: GuestActionKind;
+    name?: string;
+    zoneId?: number;
+    world: DirectorWorldView;
+  },
+): Promise<ActionExecutionFeedback> {
   if (opts.action === "rename") {
     const res = await ctx.scenes.scene("guest rename", () =>
       ctx.scenes.act([{ action: "guestsetname", args: { peep: opts.guestId, name: opts.name ?? "VIP" } }]),
@@ -265,6 +322,31 @@ export async function guestAction(
   if (!guest) {
     return { ok: false, message: guestMessages.notFound(opts.guestId) };
   }
+
+  if (opts.action === "move_to_zone") {
+    const zone = opts.world.analysis.zones.find((z) => z.id === opts.zoneId);
+    if (!zone) {
+      return { ok: false, message: guestMessages.zoneNotFound(opts.zoneId ?? 0) };
+    }
+    const target = findZonePathTile(await ctx.world.getGrid(), zone);
+    if (!target) {
+      return { ok: false, message: guestMessages.noPathInZone(zone.name) };
+    }
+    const res = await ctx.client.executeBatch([
+      {
+        action: "peeppickup",
+        args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 },
+      },
+      {
+        action: "peeppickup",
+        args: { type: PeepPickupType.PLACE, id: guest.id, x: target.x, y: target.y, z: target.z, playerId: 0 },
+      },
+    ]);
+    return res.completedCount === 2
+      ? { ok: true, message: guestMessages.moved(guest.name, zone.name) }
+      : { ok: false, message: guestMessages.moveFailed(describeEngineError(res.results)) };
+  }
+
   const water = findWaterTile(await ctx.world.getGrid());
   if (!water) {
     return { ok: false, message: guestMessages.noWater() };
@@ -313,11 +395,61 @@ export async function resolveCrisis(
   }
   if (crisis.kind === "ride_breakdown") {
     if (choice === 1) {
-      return manageStaff(ctx, { action: "hire_mechanic" });
+      const hired = await manageStaff(ctx, { action: "hire_mechanic" });
+      let focusedMessage: string | undefined;
+      if (crisis.rideId !== undefined) {
+        const cam = await focusCamera(ctx, { targetType: "ride", targetId: crisis.rideId, world }).catch(() => null);
+        if (cam?.ok) focusedMessage = cam.message;
+      }
+      return {
+        ok: hired.ok,
+        message: crisisMessages.breakdownHandled(hired.message, focusedMessage),
+      };
     }
     if (choice === 2 && crisis.rideId !== undefined) {
       return updateRide(ctx, { rideId: crisis.rideId, status: "close" });
     }
+  }
+  if (crisis.kind === "vehicle_crash") {
+    if (choice === 1) {
+      const targets = new Map<number, { id: number; name: string }>();
+      if (crisis.rideId !== undefined) {
+        const match = world.rides.find((r) => r.id === crisis.rideId);
+        targets.set(crisis.rideId, {
+          id: crisis.rideId,
+          name: match?.name ?? `Ride #${crisis.rideId}`,
+        });
+      }
+      for (const r of world.rides) {
+        if (r.crashed) {
+          targets.set(r.id, { id: r.id, name: r.name });
+        }
+      }
+      if (targets.size === 0) {
+        return { ok: false, message: crisisMessages.noCrashedRides() };
+      }
+      const calls: EngineActionCall[] = [];
+      for (const id of targets.keys()) {
+        // OpenRCT2 clears `RideFlag::crashed` and trains when closing an already-closed ride.
+        calls.push(
+          { action: "ridesetstatus", args: { ride: id, status: RideStatus.CLOSED } },
+          { action: "ridesetstatus", args: { ride: id, status: RideStatus.CLOSED } },
+        );
+      }
+      const res = await ctx.scenes.scene("crash reset", () => ctx.scenes.act(calls, false));
+      const firstId = [...targets.keys()][0];
+      if (firstId !== undefined) {
+        await focusCamera(ctx, { targetType: "ride", targetId: firstId, world }).catch(() => {});
+      }
+      if (!res.results.some((r) => r.ok)) {
+        return { ok: false, message: crisisMessages.crashResetFailed(describeEngineError(res.results)) };
+      }
+      return { ok: true, message: crisisMessages.crashReset([...targets.values()]) };
+    }
+    if (crisis.rideId !== undefined) {
+      await focusCamera(ctx, { targetType: "ride", targetId: crisis.rideId, world }).catch(() => {});
+    }
+    return { ok: true, message: crisisMessages.crashLeftAsIs(formatInspectReport("rides", world)) };
   }
   if (crisis.kind === "low_rating" && choice === 1) {
     return manageStaff(ctx, { action: "hire_handyman" });
@@ -359,6 +491,45 @@ export async function setParkOpen(ctx: LiveContext, open: boolean): Promise<Acti
         ok: false,
         message: clockMessages.parkFailed(open, describeEngineError(res.results)),
       };
+}
+
+/** Centre of a walkable path tile inside `zone` (world coordinates), or null. */
+function findZonePathTile(grid: TileGrid, zone: ZoneSummary): { x: number; y: number; z: number } | null {
+  const reachable = new Set(grid.getReachablePathTiles().map((p) => tileKey(p.x, p.y)));
+  const x0 = Math.max(0, zone.centerX - 8);
+  const y0 = Math.max(0, zone.centerY - 8);
+  const x1 = Math.min(grid.width - 1, x0 + 15);
+  const y1 = Math.min(grid.height - 1, y0 + 15);
+
+  let best: { x: number; y: number; z: number; rank: number; distSq: number } | null = null;
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const t = grid.get(tx, ty);
+      if (!t || !t.owned || !t.hasPath) continue;
+      const isReachable = reachable.has(tileKey(tx, ty));
+      const rank =
+        isReachable && !t.pathIsQueue && t.pathSlopeDir === null
+          ? 0
+          : isReachable && !t.pathIsQueue
+            ? 1
+            : !t.pathIsQueue
+              ? 2
+              : 3;
+      const dx = tx - zone.centerX;
+      const dy = ty - zone.centerY;
+      const distSq = dx * dx + dy * dy;
+      if (!best || rank < best.rank || (rank === best.rank && distSq < best.distSq)) {
+        best = {
+          x: tileToWorld(tx) + TILE_SIZE / 2,
+          y: tileToWorld(ty) + TILE_SIZE / 2,
+          z: t.pathZ,
+          rank,
+          distSq,
+        };
+      }
+    }
+  }
+  return best ? { x: best.x, y: best.y, z: best.z } : null;
 }
 
 /** Centre of the first water tile, in world coordinates. */

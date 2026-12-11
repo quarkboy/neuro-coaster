@@ -1,7 +1,7 @@
-import type { IpcEvent } from "@neuro-coaster/protocol";
+import { manhattan, type IpcEvent } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { NeuroClient } from "../neuro/client.ts";
-import type { NeuroActionCall, NeuroForcePriority } from "../neuro/types.ts";
+import type { NeuroActionCall, NeuroActionDef, NeuroForcePriority } from "../neuro/types.ts";
 import { errorText } from "../errors.ts";
 import { SettingsStore, type SessionSettings } from "../settings.ts";
 import {
@@ -22,6 +22,7 @@ import type {
   PlacementMenu,
   SiteProposal,
 } from "./engine.ts";
+import { crisisMessages } from "./messages.ts";
 import {
   formatCoasterBuilderState,
   formatCrisisPrompt,
@@ -37,15 +38,24 @@ export interface ActivityEntry {
   ts: number;
   source: "neuro_in" | "neuro_out" | "engine" | "operator";
   summary: string;
+  agentId?: string;
+  agentName?: string;
 }
 
 export interface ParkDirectorOptions {
   /** Shared session settings; a private store with defaults is used when omitted. */
   settings?: SettingsStore;
+  /** Multi-agent identity for attribution, activity tags, and ride ownership. */
+  agentId?: string;
+  agentName?: string;
+  /** Disable direct in-window HUD pushes (when a multi-agent coordinator owns the HUD). */
+  hudEnabled?: boolean;
   crisisTimeoutMs?: number;
   crisisCooldownMs?: number;
   /** Accepted actions that may be waiting or running at once before new ones are refused. */
   maxPendingActions?: number;
+  /** Game days between silent park-brief refreshes while idle (`0` disables periodic refreshes). */
+  briefRefreshDays?: number;
   onLog?: (msg: string) => void;
 }
 
@@ -77,6 +87,7 @@ const CRISIS_PRIORITY: Record<CrisisEvent["kind"], NeuroForcePriority> = {
   rain: "medium",
   low_rating: "low",
   low_cash: "low",
+  transport_opportunity: "low",
 };
 
 /**
@@ -92,11 +103,16 @@ export class ParkDirector {
   private readonly neuro: NeuroClient;
   private readonly engine: DirectorEngine;
   private readonly settings: SettingsStore;
+  private readonly agentId: string;
+  private readonly agentName: string;
+  private readonly hudEnabled: boolean;
   private readonly crisisTimeoutMs: number;
   private readonly crisisCooldownMs: number;
   private readonly maxPendingActions: number;
+  private readonly briefRefreshDays: number;
   private readonly log: (msg: string) => void;
   private readonly handlers = new Map<string, ActionHandler>(ACTION_HANDLERS.map((h) => [h.def.name, h]));
+  private registeredDefs = new Map<string, NeuroActionDef>();
   private readonly ops: DirectorOps;
 
   private state: ModeState = { mode: "PARK_DIRECTOR" };
@@ -105,7 +121,10 @@ export class ParkDirector {
   private activeCrisis: CrisisEvent | null = null;
   private nextMenuId = 1;
   private nextEventId = 1;
+  private daysSinceBrief = 0;
   private crisisCooldowns = new Map<string, number>();
+  private recentExternalEditNotes = new Map<string, number>();
+  private ownedRideIds = new Set<number>();
   private recentFeed: string[] = [];
   private activityLog: ActivityEntry[] = [];
   private activityListeners = new Set<(entry: ActivityEntry) => void>();
@@ -126,9 +145,13 @@ export class ParkDirector {
     this.neuro = neuro;
     this.engine = engine;
     this.settings = options.settings ?? new SettingsStore();
+    this.agentId = options.agentId ?? "neuro";
+    this.agentName = options.agentName ?? "Neuro";
+    this.hudEnabled = options.hudEnabled ?? true;
     this.crisisTimeoutMs = options.crisisTimeoutMs ?? 15_000;
     this.crisisCooldownMs = options.crisisCooldownMs ?? 60_000;
     this.maxPendingActions = options.maxPendingActions ?? 4;
+    this.briefRefreshDays = options.briefRefreshDays ?? 14;
     this.log = options.onLog ?? (() => {});
 
     this.ops = {
@@ -158,6 +181,18 @@ export class ParkDirector {
   }
 
   // ---- Read-only state -------------------------------------------------
+
+  getAgentId(): string {
+    return this.agentId;
+  }
+
+  getAgentName(): string {
+    return this.agentName;
+  }
+
+  getOwnedRideIds(): ReadonlySet<number> {
+    return this.ownedRideIds;
+  }
 
   getMode(): DirectorMode {
     return this.state.mode;
@@ -202,6 +237,9 @@ export class ParkDirector {
     this.world = await this.engine.refreshWorld();
     this.subscriptions.push(
       this.neuro.onAction((call) => this.handleActionCall(call)),
+      this.neuro.onReconnect(() => {
+        void this.onNeuroReconnected();
+      }),
       this.settings.subscribe((_next, changed) => this.onSettingsChanged(changed)),
     );
     this.registerActions();
@@ -209,8 +247,7 @@ export class ParkDirector {
     const onConnected = async (): Promise<void> => {
       if (this.stopped || !this.world) return;
       this.registerActions();
-      this.emitActivity("neuro_out", `Startup brief sent (${this.world.snapshot.parkName})`);
-      this.neuro.sendContext(formatParkBrief(this.world), false);
+      this.sendParkBrief(this.world, false, "Startup brief sent");
       await this.syncHud("Connected to Neuro");
     };
 
@@ -229,6 +266,7 @@ export class ParkDirector {
   /** Stops accepting work and aborts a build in progress (it is rolled back). */
   stop(): void {
     this.stopped = true;
+    this.activeCrisis = null;
     this.abort.abort(new Error("Director stopped"));
     this.neuro.clearForce();
     for (const unsubscribe of this.subscriptions.splice(0)) {
@@ -242,8 +280,32 @@ export class ParkDirector {
     await this.execChain;
   }
 
+  private sendParkBrief(world: DirectorWorldView, silent: boolean, reason: string): void {
+    this.daysSinceBrief = 0;
+    this.emitActivity("neuro_out", `${reason} (${world.snapshot.parkName})`);
+    this.neuro.sendContext(formatParkBrief(world), silent);
+  }
+
+  private async onNeuroReconnected(): Promise<void> {
+    if (this.stopped) return;
+    try {
+      const world = await this.refreshWorldSafe();
+      if (this.stopped) return;
+      const silent = this.state.mode !== "PARK_DIRECTOR" || this.neuro.hasActiveForce();
+      this.sendParkBrief(world, silent, "Reconnected brief sent");
+      await this.syncHud();
+    } catch (err) {
+      this.log(`Reconnect brief failed: ${errorText(err)}`);
+    }
+  }
+
   private registerActions(): void {
-    this.neuro.setActions(getStableActions({ chaosEnabled: this.settings.get().chaosEnabled }));
+    const actions = getStableActions({
+      chaosEnabled: this.settings.get().chaosEnabled,
+      sceneryStyles: this.world?.availableSceneryStyles,
+    });
+    this.registeredDefs = new Map(actions.map((a) => [a.name, a]));
+    this.neuro.setActions(actions);
   }
 
   private async onSettingsChanged(changed: ReadonlySet<keyof SessionSettings>): Promise<void> {
@@ -297,7 +359,8 @@ export class ParkDirector {
       return reject("Earlier actions are still in progress; wait for their results before sending more.");
     }
 
-    const valid = validateArgs(handler.def.schema, call.rawArgs);
+    const schema = this.registeredDefs.get(call.name)?.schema ?? handler.def.schema;
+    const valid = validateArgs(schema, call.rawArgs);
     if (!valid.ok) return reject(valid.message);
 
     let prepared: PreparedAction;
@@ -360,6 +423,13 @@ export class ParkDirector {
   private transition(next: ModeState): void {
     const prev = this.state;
     this.state = next;
+    if (next.mode !== "PARK_DIRECTOR" && this.activeCrisis) {
+      this.emitActivity(
+        "engine",
+        `Dismissed unanswered event #${this.activeCrisis.eventId} (superseded by ${next.mode})`,
+      );
+      this.activeCrisis = null;
+    }
     if (
       (prev.mode === "PLACEMENT_MODE" && next.mode !== "PLACEMENT_MODE") ||
       (prev.mode === "COASTER_BUILDER" && next.mode !== "COASTER_BUILDER")
@@ -447,6 +517,9 @@ export class ParkDirector {
         );
         const res = await this.engine.commitSite(menu, proposal, { ...opts, signal: this.abort.signal });
         this.building = false;
+        if (res.ok && res.rideId !== undefined) {
+          this.ownedRideIds.add(res.rideId);
+        }
         if (res.ok && res.coasterDraft) {
           await this.enterCoasterBuilder(res.coasterDraft, res.message, source);
           return res;
@@ -512,6 +585,9 @@ export class ParkDirector {
     kind: "update" | "finish",
   ): Promise<void> {
     if (kind === "finish" && feedback.ok && !feedback.draft) {
+      if (feedback.rideId !== undefined) {
+        this.ownedRideIds.add(feedback.rideId);
+      }
       this.transition({ mode: "PARK_DIRECTOR" });
       await this.releaseModalPause();
       await this.report(feedback.message);
@@ -565,7 +641,13 @@ export class ParkDirector {
   }
 
   private emitActivity(source: ActivityEntry["source"], summary: string): void {
-    const entry: ActivityEntry = { ts: Date.now(), source, summary };
+    const entry: ActivityEntry = {
+      ts: Date.now(),
+      source,
+      summary,
+      agentId: this.agentId,
+      agentName: this.agentName,
+    };
     this.activityLog.unshift(entry);
     this.activityLog.length = Math.min(this.activityLog.length, ACTIVITY_LIMIT);
     for (const listener of this.activityListeners) {
@@ -606,7 +688,7 @@ export class ParkDirector {
   /** Pushes the current state to the in-window HUD. Best-effort. */
   async syncHud(status = this.lastHudStatus, toastMessage?: string, toastTitle = "Neuro-Coaster"): Promise<void> {
     this.lastHudStatus = status;
-    if (!this.world || this.stopped) return;
+    if (!this.hudEnabled || !this.world || this.stopped) return;
     const snap = this.world.snapshot;
     try {
       await this.engine.updateHud({
@@ -633,6 +715,17 @@ export class ParkDirector {
       .refreshWorld()
       .then((w) => {
         this.world = w;
+        const liveIds = new Set(w.rides.map((r) => r.id));
+        for (const id of this.ownedRideIds) {
+          if (!liveIds.has(id)) {
+            this.ownedRideIds.delete(id);
+          }
+        }
+        for (const ride of w.rides) {
+          if (ride.owner?.kind === "agent" && ride.owner.id === this.agentId) {
+            this.ownedRideIds.add(ride.id);
+          }
+        }
         return w;
       })
       .finally(() => {
@@ -716,11 +809,16 @@ export class ParkDirector {
         await this.syncHud();
         return;
       }
-      case "vehicle_crash":
+      case "vehicle_crash": {
+        const { rideId, crashIntoType } = evt.payload;
         this.triggerCrisis({
           kind: "vehicle_crash",
-          cooldownKey: "vehicle_crash",
-          summary: "A ride vehicle crashed!",
+          cooldownKey: rideId !== undefined ? `vehicle_crash:${rideId}` : "vehicle_crash",
+          summary:
+            rideId !== undefined
+              ? `Ride #${rideId} vehicle crashed (${crashIntoType || "collision"})!`
+              : `A ride vehicle crashed (${crashIntoType || "collision"})!`,
+          ...(rideId !== undefined ? { rideId } : {}),
           options: [
             { choice: 1, label: "Close and reset any crashed rides" },
             { choice: 2, label: "Leave as-is and inspect park" },
@@ -729,19 +827,47 @@ export class ParkDirector {
         });
         await this.syncHud();
         return;
+      }
       case "day_changed":
+        this.daysSinceBrief++;
         await this.checkWorldTriggers();
+        if (
+          this.briefRefreshDays > 0 &&
+          this.daysSinceBrief >= this.briefRefreshDays &&
+          this.state.mode === "PARK_DIRECTOR" &&
+          !this.building &&
+          !this.activeCrisis &&
+          !this.neuro.hasActiveForce() &&
+          this.pendingActions === 0 &&
+          this.world
+        ) {
+          this.sendParkBrief(this.world, true, "Periodic brief sent");
+        }
         await this.syncHud();
         return;
-      case "map_dirty":
+      case "map_dirty": {
+        const actors = evt.payload.actors;
+        if (actors && actors.length > 0) {
+          const now = Date.now();
+          for (const actor of actors) {
+            if (actor.kind === "unknown") continue;
+            if (actor.kind === "agent" && actor.id === this.agentId) continue;
+            const key = `${actor.kind}:${actor.id}`;
+            if (now - (this.recentExternalEditNotes.get(key) ?? 0) < 3_000) continue;
+            this.recentExternalEditNotes.set(key, now);
+            this.emitActivity("engine", `${actor.name} edited the park`);
+          }
+        }
         return;
+      }
     }
   }
 
   /** Raises an event for conditions that are read off the park state rather than pushed by the game. */
   async checkWorldTriggers(): Promise<void> {
     if (this.stopped || this.activeCrisis) return;
-    const { snapshot } = await this.refreshWorldSafe();
+    const world = await this.refreshWorldSafe();
+    const { snapshot, guests, rides, research, analysis } = world;
     const weather = snapshot.weather.current;
     const options = (first: string, second: string): CrisisOption[] => [
       { choice: 1, label: first },
@@ -775,6 +901,40 @@ export class ParkDirector {
         options: options(`Borrow ${formatDollars(LOW_CASH_LOAN)} from bank loan`, "Hold off and save cash"),
         defaultChoice: 2,
       });
+    } else {
+      const transportTypes = new Set(
+        research.inventedRides.filter((r) => r.category === "transport").map((r) => r.rideType),
+      );
+      const hasTransportAvailable = transportTypes.size > 0;
+      const hasBuiltTransport = rides.some((r) => transportTypes.has(r.type));
+      if (hasTransportAvailable && !hasBuiltTransport && snapshot.parkOpen) {
+        const manyTired = guests.totalInPark >= 20 && guests.tiredCount / guests.totalInPark >= 0.25;
+        const primaryZone = analysis.zones[0];
+        const farQuietZone =
+          rides.length >= 2 && primaryZone && analysis.zones.length >= 2
+            ? analysis.zones
+                .slice(1)
+                .find(
+                  (z) =>
+                    manhattan({ x: primaryZone.centerX, y: primaryZone.centerY }, { x: z.centerX, y: z.centerY }) >=
+                      18 &&
+                    z.trafficScore <= Math.floor(primaryZone.trafficScore * 0.25) &&
+                    (z.rideIds.length > 0 || z.buildableTiles >= 12),
+                )
+            : undefined;
+        if (manyTired || farQuietZone) {
+          const reason = manyTired
+            ? `${guests.tiredCount}/${guests.totalInPark} guests are tired from walking.`
+            : `${farQuietZone!.name} is far from ${primaryZone!.name} with low foot traffic (${farQuietZone!.trafficScore} vs ${primaryZone!.trafficScore}).`;
+          this.triggerCrisis({
+            kind: "transport_opportunity",
+            cooldownKey: "transport_opportunity",
+            summary: `${reason} Consider a 2-station transport ride.`,
+            options: options("Scan 2-station transport ride routes", "Skip for now"),
+            defaultChoice: 2,
+          });
+        }
+      }
     }
   }
 
@@ -822,6 +982,18 @@ export class ParkDirector {
     }
     return async () => {
       const world = this.world ?? (await this.refreshWorldSafe());
+      if (crisis.kind === "transport_opportunity" && choice === 1) {
+        const catalog = await this.engine.listBuildCatalog("transport_ride", world);
+        if (catalog.length > 0) {
+          const { itemName, proposals } = await this.engine.proposeSites("transport_ride", catalog[0]!, world);
+          if (proposals.length > 0) {
+            await this.openMenu("transport_ride", itemName, proposals);
+            return;
+          }
+        }
+        await this.report(crisisMessages.noTransportRoutes());
+        return;
+      }
       const feedback = await this.engine.resolveCrisis(crisis, choice, world);
       const prefix = timedOut ? `[Event #${crisis.eventId} timed out -> default #${choice}] ` : "";
       await this.refreshWorldSafe();

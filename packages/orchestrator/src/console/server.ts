@@ -131,7 +131,8 @@ export class ConsoleServer {
 
       if (req.method === "POST" && url.pathname === "/api/settings") {
         const body = await readJsonBody(req);
-        const updated = await this.controller.updateSettings(body);
+        const agentId = typeof body.agentId === "string" && body.agentId.trim() ? body.agentId.trim() : undefined;
+        const updated = await this.controller.updateSettings(body, agentId);
         sendJson(res, 200, updated);
         return;
       }
@@ -139,7 +140,8 @@ export class ConsoleServer {
       if (req.method === "POST" && url.pathname === "/api/nudge") {
         const body = await readJsonBody(req);
         const msg = typeof body.message === "string" ? body.message : "";
-        const result = this.controller.sendNudge(msg);
+        const agentId = typeof body.agentId === "string" && body.agentId.trim() ? body.agentId.trim() : undefined;
+        const result = this.controller.sendNudge(msg, agentId);
         sendJson(res, result.ok ? 200 : 400, result);
         return;
       }

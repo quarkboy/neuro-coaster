@@ -434,7 +434,7 @@ Opened by: Finances button on the toolbar.
 | `loan_increase` | Loan + | Summary | button | setting | `parksetloan` | manage_finances.loan_delta_dollars |  |  |
 | `loan_decrease` | Loan - | Summary | button | setting | `parksetloan` | manage_finances.loan_delta_dollars |  |  |
 | `campaign_1` | Start campaign: vouchers for free park entry | Marketing | button | nav |  | manage_finances.ad_campaign=free_entry |  |  |
-| `campaign_2` | Start campaign: vouchers for a free ride | Marketing | button | nav |  |  |  |  |
+| `campaign_2` | Start campaign: vouchers for a free ride | Marketing | button | nav |  | manage_finances.ad_campaign=ride_voucher |  |  |
 | `campaign_3` | Start campaign: vouchers for half-price park entry | Marketing | button | nav |  | manage_finances.ad_campaign=half_price |  |  |
 | `campaign_4` | Start campaign: vouchers for free food or drink | Marketing | button | nav |  | manage_finances.ad_campaign=food_voucher |  |  |
 | `campaign_5` | Start campaign: advertise the park | Marketing | button | nav |  | manage_finances.ad_campaign=park_ads |  |  |
@@ -522,7 +522,7 @@ Opened by: A click on the guest in the park, or a row of the guests list.
 | `tab_5` | Thoughts tab |  | tab | nav |  |  |  |  |
 | `tab_6` | Items tab |  | tab | nav |  |  |  |  |
 | `tab_7` | Debug tab |  | tab | nav |  |  |  |  |
-| `pickup` | Pick up and put down somewhere else | Overview | button | tool | `peeppickup` | guest_action.action=drop_in_water (chaos mode) |  |  |
+| `pickup` | Pick up and put down somewhere else | Overview | button | tool | `peeppickup` | guest_action.action=drop_in_water\|move_to_zone (chaos mode) |  |  |
 | `rename` | Rename | Overview | button | setting | `guestsetname` | guest_action.action=rename (chaos mode) |  |  |
 | `locate` | Locate | Overview | button | view |  |  |  |  |
 | `track` | Report this guest's actions in the messages | Overview | toggle | setting | `guestsetflags` |  |  |  |

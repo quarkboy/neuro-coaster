@@ -1,27 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  RideMode,
   TrackElemType,
   manhattan,
   tileToWorld,
   worldToTile,
+  type CoasterRideSpec,
+  type CoasterSimPieceInput,
   type CoasterSimResult,
   type InventedRideInfo,
   type RideTrackPieceInfo,
   type TileSummary,
 } from "@neuro-coaster/protocol";
+import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import {
+  buildOccupiedSpans,
   computePieceTimeline,
   evaluateMacroAttractors,
   findDuelingNearMisses,
+  mirrorTrackPieceType,
   orderRideTrackPieces,
+  planAttractorApproaches,
   planCustomCoasterStationSites,
   planSyncedParallelStationSites,
+  planTwinCoasterTrack,
   replanCustomCoasterStationSite,
   scanSpatialAttractors,
 } from "../packages/orchestrator/src/coaster/index.ts";
 import {
   TRANSPORT_DEFAULT_PRICE_TENTHS,
+  isPointToPointTransport,
   planTransportRideRoutes,
   planTransportRouteAt,
 } from "../packages/orchestrator/src/coaster/transport.ts";
@@ -30,6 +39,7 @@ import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live
 import { pathTileToActionCall } from "../packages/orchestrator/src/solver/pathfinder.ts";
 import { walkTrack } from "../packages/orchestrator/src/solver/track-walker.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
+import path from "node:path";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { parseOptions } from "./helpers/menu.ts";
 import { makeOfflineSegments, makeOfflineSpec, makeParkGrid } from "./helpers/offline-world.ts";
@@ -582,4 +592,255 @@ test("Live headless OpenRCT2 refuses a transport route or coaster station whose 
     await buildOn(ccMenu.proposals[0]!.tiles.slice(0, 4));
     await chooseExpectingGone(ccMenu, "Blocked Coaster");
   });
+});
+
+test("Chairlift point-to-point transport, verified attractor approaches, and mirrored twin coasters work offline", () => {
+  const segs = makeOfflineSegments();
+  segs.set(E.LEFT_QUARTER_TURN_1_TILE, {
+    type: E.LEFT_QUARTER_TURN_1_TILE,
+    beginZ: 0,
+    endZ: 0,
+    endX: 0,
+    endY: 0,
+    beginDirection: 0,
+    endDirection: 3,
+    elements: [{ x: 0, y: 0, z: 0 }],
+  });
+  segs.set(E.RIGHT_QUARTER_TURN_1_TILE, {
+    type: E.RIGHT_QUARTER_TURN_1_TILE,
+    beginZ: 0,
+    endZ: 0,
+    endX: 0,
+    endY: 0,
+    beginDirection: 0,
+    endDirection: 1,
+    elements: [{ x: 0, y: 0, z: 0 }],
+  });
+
+  // 1. Chairlift: stationToStation mode, 1-tile turns, open point-to-point route (no return leg).
+  const chairSpec: CoasterRideSpec = {
+    ...makeOfflineSpec([
+      E.FLAT,
+      E.END_STATION,
+      E.BEGIN_STATION,
+      E.MIDDLE_STATION,
+      E.UP_25,
+      E.FLAT_TO_UP_25,
+      E.UP_25_TO_FLAT,
+      E.DOWN_25,
+      E.FLAT_TO_DOWN_25,
+      E.DOWN_25_TO_FLAT,
+      E.LEFT_QUARTER_TURN_1_TILE,
+      E.RIGHT_QUARTER_TURN_1_TILE,
+    ]),
+    rideType: 18,
+    isCoaster: false,
+    modes: [RideMode.STATION_TO_STATION],
+    defaultMode: RideMode.STATION_TO_STATION,
+    flags: { ...makeOfflineSpec().flags, chainLift: false },
+  };
+  assert.equal(isPointToPointTransport(chairSpec), true);
+
+  const grid = makeGridWithMidway();
+  const chairRide: InventedRideInfo = {
+    category: "transport",
+    rideType: 18,
+    objectIndex: 0,
+    identifier: "rct2.ride.clift1",
+    name: "Chairlift",
+  };
+  const chairRoutes = planTransportRideRoutes(grid, chairRide, chairSpec, segs, TEST_PATH_STYLE, {}, { maxProposals: 2 });
+  assert.ok(chairRoutes.length >= 1, "Expected Chairlift point-to-point transport route");
+  assert.match(chairRoutes[0]!.summary, /point-to-point/);
+  const stationCount = chairRoutes[0]!.plan.steps.filter(
+    (s) => s.call.action === "trackplace" && s.call.args.trackType === E.BEGIN_STATION,
+  ).length;
+  assert.equal(stationCount, 2, "Point-to-point Chairlift must have exactly two stations");
+
+  // 2. Verified attractor approach search into a water skim target + tick-exact timeline check.
+  const skimGrid = makeGridWithMidway();
+  skimGrid.applyTiles([{ ...skimGrid.get(22, 16)!, waterHeight: 128, surfaceZ: 96 }]);
+  const attractors = scanSpatialAttractors(skimGrid, [], [], segs);
+  const spec = makeOfflineSpec([...segs.keys()]);
+  const origin = { x: tileToWorld(14), y: tileToWorld(16), z: 112, direction: 2 };
+  const head = { x: tileToWorld(18), y: tileToWorld(16), z: 144, direction: 2 };
+  const approaches = planAttractorApproaches(
+    skimGrid,
+    head,
+    origin,
+    spec,
+    segs,
+    buildOccupiedSpans([]),
+    attractors,
+  );
+  assert.ok(approaches.length >= 1, "Expected a verified approach into the nearby water skim");
+  assert.equal(approaches[0]!.kind, "water_skim");
+  assert.ok(approaches[0]!.badge.includes("est. Excitement"));
+  assert.ok(approaches[0]!.pieces.length >= 2 && approaches[0]!.pieces.length <= 6);
+
+  // 3. mirrorTrackPieceType + planTwinCoasterTrack closed mirrored circuit + exact entryTick timeline.
+  assert.equal(mirrorTrackPieceType(E.LEFT_QUARTER_TURN_3_TILES), E.RIGHT_QUARTER_TURN_3_TILES);
+  assert.equal(mirrorTrackPieceType(E.RIGHT_VERTICAL_LOOP), E.LEFT_VERTICAL_LOOP);
+
+  const partnerTypes = [
+    E.BEGIN_STATION,
+    E.MIDDLE_STATION,
+    E.MIDDLE_STATION,
+    E.END_STATION,
+    E.FLAT,
+    E.LEFT_QUARTER_TURN_3_TILES,
+    E.FLAT,
+    E.LEFT_QUARTER_TURN_3_TILES,
+    E.FLAT,
+    E.FLAT,
+    E.FLAT,
+    E.FLAT,
+    E.FLAT,
+    E.LEFT_QUARTER_TURN_3_TILES,
+    E.FLAT,
+    E.LEFT_QUARTER_TURN_3_TILES,
+  ];
+  const partnerWalk = walkTrack(partnerTypes, segs, origin)!;
+  assert.equal(partnerWalk.end.x, origin.x);
+  assert.equal(partnerWalk.end.y, origin.y);
+  const partnerPieces: CoasterSimPieceInput[] = partnerWalk.pieces.map((wp, i) => ({
+    type: partnerTypes[i]!,
+    x: wp.x,
+    y: wp.y,
+    z: wp.z,
+    direction: wp.direction,
+  }));
+
+  const twinGrid = makeParkGrid(48, 48, 112);
+  const twinOrigin = { x: origin.x, y: origin.y + tileToWorld(1), z: origin.z, direction: 2 };
+  const twinStationTypes = [E.BEGIN_STATION, E.MIDDLE_STATION, E.MIDDLE_STATION, E.END_STATION];
+  const twinStation = walkTrack(twinStationTypes, segs, twinOrigin)!;
+  const mirrored = planTwinCoasterTrack(
+    twinGrid,
+    partnerPieces,
+    twinStation.end,
+    twinOrigin,
+    spec,
+    segs,
+    buildOccupiedSpans(twinStation.pieces.flatMap((p) => p.tiles)),
+    "mirrored",
+  );
+  assert.ok(mirrored, "Mirrored twin circuit must close cleanly");
+  assert.deepEqual(mirrored.next, twinOrigin);
+
+  const tickTimeline = computePieceTimeline(
+    partnerPieces.slice(0, 5),
+    {
+      ok: true,
+      completedCircuit: true,
+      reachedEnd: true,
+      stalled: false,
+      crashed: false,
+      stationOverspeed: false,
+      ticksSimulated: 100,
+      rideTimeSeconds: 5,
+      rideLengthMeters: 20,
+      maxSpeedMph: 20,
+      averageSpeedMph: 12,
+      headSpeedMph: 15,
+      maxPositiveVerticalG: 2,
+      maxNegativeVerticalG: 0,
+      maxLateralG: 0,
+      drops: 0,
+      highestDropMeters: 0,
+      inversions: 0,
+      totalAirTimeHundredths: 0,
+      pieceStats: partnerPieces.slice(0, 5).map((_, i) => ({
+        pieceIndex: i,
+        visited: true,
+        entrySpeedMph: 12,
+        exitSpeedMph: 12,
+        minSpeedMph: 12,
+        maxSpeedMph: 12,
+        maxVerticalG: 1,
+        minVerticalG: 1,
+        maxLateralG: 0,
+        entryTick: i * 40,
+      })),
+    },
+    segs,
+  );
+  assert.deepEqual(
+    tickTimeline.map((p) => p.tSeconds),
+    [0, 1, 2, 3, 4],
+  );
+});
+
+test("Live headless OpenRCT2 builds 2-station Miniature Railway and Chairlift routes", async () => {
+  const buildTransportInScenario = async (
+    scenarioFilename: string,
+    userDir: string,
+    ipcPort: number,
+    hostPort: number,
+    expectedName: string,
+    expectedLabelFragment: RegExp,
+  ) => {
+    const scenarioPath = path.resolve(loadConfig().rootDir, "vendor/rct2/Scenarios", scenarioFilename);
+    await withLiveDirector(
+      {
+        scenarioPath,
+        userDir,
+        ipcPort,
+        hostPort,
+        settings: { autoPauseOnModal: false },
+      },
+      async ({ session, srv }) => {
+        let idx = srv.frames.length;
+        srv.sendAction("loan", "manage_finances", { loan_delta_dollars: 30000 });
+        await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("finances"), idx, 15_000);
+
+        idx = srv.frames.length;
+        srv.sendAction("cat", "start_build", { category: "transport_ride" });
+        const catCtx = await srv.waitForFrame(
+          (f) => f.command === "context" && String(f.data?.message).includes("Available transport_ride"),
+          idx,
+          15_000,
+        );
+        assert.match(String(catCtx.data?.message), expectedLabelFragment);
+
+        idx = srv.frames.length;
+        srv.sendAction("prop", "start_build", { category: "transport_ride", item_number: 1 });
+        await srv.waitForFrame((f) => f.command === "actions/force", idx, 20_000);
+        const menu = session.director.getActiveMenu()!;
+        assert.ok(menu.proposals.length >= 1, `Expected transport route proposals in ${scenarioFilename}`);
+
+        idx = srv.frames.length;
+        srv.sendAction("build", "choose_site", { menu_id: menu.menuId, choice: 1, name: expectedName });
+        const builtCtx = await srv.waitForFrame(
+          (f) => f.command === "context" && String(f.data?.message).includes(expectedName),
+          idx,
+          20_000,
+        );
+        assert.equal(String(builtCtx.data?.message).includes("Built"), true);
+
+        const ride = (await session.ipc.getRides()).find((r) => r.name === expectedName);
+        assert.ok(ride, `Expected ${expectedName} in rides`);
+        assert.equal(ride.status, "open");
+        assert.equal(ride.stations.length, 2);
+        assert.equal(ride.stations.every((st) => st.hasEntrance && st.hasExit), true);
+      },
+    );
+  };
+
+  await buildTransportInScenario(
+    "Electric Fields.SC6",
+    "run/test-minirail-user",
+    19867,
+    11908,
+    "Field Railway",
+    /Steam Trains/,
+  );
+  await buildTransportInScenario(
+    "Alpine Adventures.SC6",
+    "run/test-chairlift-user",
+    19868,
+    11909,
+    "Alpine Lift",
+    /point-to-point transport/,
+  );
 });

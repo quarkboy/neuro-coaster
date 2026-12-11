@@ -13,9 +13,17 @@ import type {
   GetTrackSegmentsResult,
   HudStateParams,
   HudStateResult,
+  ListReservationsParams,
+  ListReservationsResult,
   MapDirtyPayload,
   QueryBatchParams,
   QueryBatchResult,
+  RegisterAgentParams,
+  RegisterAgentResult,
+  ReleaseSiteParams,
+  ReleaseSiteResult,
+  ReserveSiteParams,
+  ReserveSiteResult,
   SetHighlightParams,
   SetHighlightResult,
 } from "./actions.ts";
@@ -71,7 +79,7 @@ import type {
  * versions reject each other, so bump this on any change to the wire: a
  * method, an event, or a field of a params, result or payload type.
  */
-export const PROTOCOL_VERSION = 9 as const;
+export const PROTOCOL_VERSION = 11 as const;
 
 type NoParams = Record<string, never>;
 
@@ -100,6 +108,10 @@ export interface IpcMethodMap {
   get_ride_tracks: { params: GetRideTracksParams; result: GetRideTracksResult };
   query_batch: { params: QueryBatchParams; result: QueryBatchResult };
   execute_batch: { params: ExecuteBatchParams; result: ExecuteBatchResult };
+  register_agent: { params: RegisterAgentParams; result: RegisterAgentResult };
+  reserve_site: { params: ReserveSiteParams; result: ReserveSiteResult };
+  release_site: { params: ReleaseSiteParams; result: ReleaseSiteResult };
+  list_reservations: { params: ListReservationsParams; result: ListReservationsResult };
   focus_camera: { params: CameraFocusParams; result: CameraFocusResult };
   set_highlight: { params: SetHighlightParams; result: SetHighlightResult };
   update_hud: { params: HudStateParams; result: HudStateResult };
@@ -134,7 +146,7 @@ export type IpcResult<M extends IpcMethod> = IpcMethodMap[M]["result"];
 export interface IpcEventMap {
   day_changed: { year: number; month: number; day: number };
   ride_breakdown: { rideId: number; breakdownReason: string };
-  vehicle_crash: { entityId: number; crashIntoType: string };
+  vehicle_crash: { entityId: number; crashIntoType: string; rideId?: number };
   map_dirty: MapDirtyPayload;
   motor_done: MotorDonePayload;
 }

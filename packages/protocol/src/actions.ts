@@ -133,6 +133,19 @@ export interface GetRideTracksResult {
   pieces: RideTrackPieceInfo[];
 }
 
+export interface EditActor {
+  kind: "agent" | "player" | "unknown";
+  id: string;
+  name: string;
+  playerId?: number;
+}
+
+export interface AttributedDirtyRegion {
+  actor: EditActor;
+  full: boolean;
+  rects: TileRect[];
+}
+
 /**
  * Tiles whose contents may have changed since the last `map_dirty` event,
  * whoever changed them (this orchestrator, another player, or a human in the
@@ -141,4 +154,57 @@ export interface GetRideTracksResult {
 export interface MapDirtyPayload {
   full: boolean;
   rects: TileRect[];
+  actors?: EditActor[];
+  attributed?: AttributedDirtyRegion[];
+}
+
+export interface RegisterAgentParams {
+  agentId: string;
+  agentName: string;
+  role?: string;
+}
+
+export interface RegisterAgentResult {
+  agentId: string;
+  agentName: string;
+  connectedAgents: Array<{ agentId: string; agentName: string }>;
+}
+
+export interface SiteReservationInfo {
+  reservationId: string;
+  agentId: string;
+  agentName: string;
+  tiles: TileXY[];
+  label?: string;
+  expiresAt: number;
+}
+
+export interface ReserveSiteParams {
+  reservationId: string;
+  tiles: TileXY[];
+  label?: string;
+  ttlMs?: number;
+}
+
+export interface ReserveSiteResult {
+  reserved: boolean;
+  reservationId: string;
+  expiresAt: number;
+  conflicts: SiteReservationInfo[];
+}
+
+export interface ReleaseSiteParams {
+  reservationId?: string;
+}
+
+export interface ReleaseSiteResult {
+  released: number;
+}
+
+export interface ListReservationsParams {
+  excludeSelf?: boolean;
+}
+
+export interface ListReservationsResult {
+  reservations: SiteReservationInfo[];
 }

@@ -1,4 +1,5 @@
 import {
+  RideMode,
   RideStatus,
   dirDelta,
   manhattan,
@@ -222,7 +223,12 @@ function findStationCandidates(
   return candidates;
 }
 
-/** Routes the loop between two fixed stations, with their huts and paths. Null when it cannot be done. */
+/** True for shuttle/point-to-point transport rides such as Chairlift (`stationToStation` mode only). */
+export function isPointToPointTransport(spec: CoasterRideSpec): boolean {
+  return !spec.modes.includes(RideMode.CONTINUOUS_CIRCUIT) && spec.modes.includes(RideMode.STATION_TO_STATION);
+}
+
+/** Routes a closed loop or point-to-point route between two fixed stations, with their huts and paths. */
 function routeTransportLoop(
   grid: TileGrid,
   rideItem: InventedRideInfo,
@@ -233,6 +239,7 @@ function routeTransportLoop(
   s2: TransportStationCandidate,
 ): TransportRouteProposal | null {
   const maxZ = maxTrackHeightZ(spec);
+  const pointToPoint = isPointToPointTransport(spec);
   const dist = manhattan(
     { x: worldToTile(s1.origin.x), y: worldToTile(s1.origin.y) },
     { x: worldToTile(s2.origin.x), y: worldToTile(s2.origin.y) },
@@ -252,21 +259,20 @@ function routeTransportLoop(
   });
   if (!legA.found) return null;
 
-  addOccupiedSpans(occ1, legA.tiles);
-  const legB = findReturnToStationPath(grid, s2.end, s1.origin, spec, segmentsByType, occ1, {
-    maxNodes: 3500,
-    allowChainClimb: true,
-    brakeRunTiles: 0,
-    maxHeightAboveGroundZ: maxZ,
-  });
-  if (!legB.found) return null;
-
-  const fullPieces: CoasterSimPieceInput[] = [
-    ...s1.stationPieces,
-    ...legA.pieces,
-    ...s2.stationPieces,
-    ...legB.pieces,
-  ];
+  let fullPieces: CoasterSimPieceInput[];
+  if (pointToPoint) {
+    fullPieces = [...s1.stationPieces, ...legA.pieces, ...s2.stationPieces];
+  } else {
+    addOccupiedSpans(occ1, legA.tiles);
+    const legB = findReturnToStationPath(grid, s2.end, s1.origin, spec, segmentsByType, occ1, {
+      maxNodes: 3500,
+      allowChainClimb: true,
+      brakeRunTiles: 0,
+      maxHeightAboveGroundZ: maxZ,
+    });
+    if (!legB.found) return null;
+    fullPieces = [...s1.stationPieces, ...legA.pieces, ...s2.stationPieces, ...legB.pieces];
+  }
 
   // Re-route paths with the complete loop's track spans blocked
   const fullWalk = walkTrack(
@@ -340,7 +346,7 @@ function routeTransportLoop(
 
   return {
     plan,
-    summary: `2-station route (${s1Tile.x},${s1Tile.y}) <-> (${s2Tile.x},${s2Tile.y}) (${dist} tiles apart, ${fullPieces.length} track pcs, Z=${s1.origin.z})`,
+    summary: `${pointToPoint ? "2-station point-to-point route" : "2-station route"} (${s1Tile.x},${s1Tile.y}) <-> (${s2Tile.x},${s2Tile.y}) (${dist} tiles apart, ${fullPieces.length} track pcs, Z=${s1.origin.z})`,
     station1: s1Tile,
     station2: s2Tile,
     totalPieces: fullPieces.length,

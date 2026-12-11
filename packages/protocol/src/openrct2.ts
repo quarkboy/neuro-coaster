@@ -111,6 +111,12 @@ export const TrackElemType = {
   FLAT_TRACK_3X3: 266,
 } as const;
 
+export const RideFlag = {
+  BROKEN_DOWN: 1 << 7,
+  CRASHED: 1 << 10,
+  HAS_STALLED_VEHICLE: 1 << 11,
+} as const;
+
 /** `ridesetstatus.status`. */
 export const RideStatus = {
   CLOSED: 0,
@@ -138,6 +144,7 @@ export const RideMode = {
   CONTINUOUS_CIRCUIT: 1,
   REVERSE_INCLINE_LAUNCHED_SHUTTLE: 2,
   POWERED_LAUNCH_PASSTHROUGH: 3,
+  STATION_TO_STATION: 8,
   LIM_POWERED_LAUNCH: 23,
   CONTINUOUS_CIRCUIT_BLOCK_SECTIONED: 34,
   POWERED_LAUNCH: 35,
@@ -229,6 +236,7 @@ export const RESEARCH_FUNDING_NORMAL = 2;
 /** `parkmarketing.type`. */
 export const AdCampaignType = {
   free_entry: 0,
+  ride_voucher: 1,
   half_price: 2,
   food_voucher: 3,
   park_ads: 4,

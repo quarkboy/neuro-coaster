@@ -38,7 +38,12 @@ import { executeStagedSteps } from "../stage/run-steps.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import type { Stage } from "../stage/stage.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
-import { evaluateMacroAttractors, scanSpatialAttractors, type SpatialAttractor } from "./attractors.ts";
+import {
+  evaluateMacroAttractors,
+  planAttractorApproaches,
+  scanSpatialAttractors,
+  type SpatialAttractor,
+} from "./attractors.ts";
 import {
   addOccupiedSpans,
   buildOccupiedSpans,
@@ -59,7 +64,12 @@ import {
   type CoasterDraftSnapshot,
   type CoasterFix,
 } from "./diagnostics.ts";
-import { computePieceTimeline, findDuelingNearMisses, type TrackTimedPoint } from "./dueling.ts";
+import {
+  computePieceTimeline,
+  findDuelingNearMisses,
+  planTwinCoasterTrack,
+  type TrackTimedPoint,
+} from "./dueling.ts";
 import { rankMacroCandidates } from "./ranking.ts";
 import { canCloseCircuit, findReturnToStationPath, type ReturnRouteResult } from "./router.ts";
 import {
@@ -148,6 +158,8 @@ export interface SyncPartnerInfo {
   rideId: number;
   name: string;
   timeline: TrackTimedPoint[];
+  /** Ordered track pieces of the partner ride, used for mirrored/offset twin offers. */
+  pieces?: CoasterSimPieceInput[];
 }
 
 /**
@@ -158,6 +170,7 @@ export interface SyncPartnerInfo {
 export interface DraftResult {
   ok: boolean;
   message: string;
+  rideId?: number;
   draft?: CoasterBuilderView;
 }
 
@@ -557,7 +570,26 @@ export class CoasterDraftSession {
    */
   private async buildMacroOptions(grid: TileGrid): Promise<CoasterElementOption[]> {
     const around = await this.readSurroundings();
-    const attractors = scanSpatialAttractors(grid, around.tracks, around.heatCells, this.deps.segmentsByType, this.rideId);
+    const draftAsTrack: RideTrackPieceInfo[] = this.pieces.map((p, idx) => ({
+      rideId: this.rideId,
+      rideType: this.rideItem.rideType,
+      type: p.type,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      direction: p.direction,
+      station: idx < 4 ? 0 : null,
+      hasChain: Boolean(p.hasChain),
+      brakeSpeed: p.brakeSpeed ?? 0,
+    }));
+    const tracksForAttractors = [...around.tracks.filter((t) => t.rideId !== this.rideId), ...draftAsTrack];
+    const attractors = scanSpatialAttractors(
+      grid,
+      tracksForAttractors,
+      around.heatCells,
+      this.deps.segmentsByType,
+      this.rideId,
+    );
     const ranked = rankMacroCandidates(getSupportedMacroElements(this.spec, this.deps.segmentsByType), {
       userSections: this.userSections,
       headSpeedMph: this.lastSim.headSpeedMph,
@@ -565,6 +597,7 @@ export class CoasterDraftSession {
     });
 
     const found: Array<{ option: CoasterElementOption; starScore: number }> = [];
+    const seenSigs = new Set<string>();
     for (const macro of ranked) {
       if (found.length >= MAX_MACRO_OPTIONS) break;
       if (macro.minEntrySpeedMph && this.lastSim.headSpeedMph < macro.minEntrySpeedMph) continue;
@@ -579,6 +612,7 @@ export class CoasterDraftSession {
       const star = this.starFor(walked, pieces, sim, attractors);
       const relHeightFt = zToFeet(walked.next.z - this.origin.z);
       const warning = simWarningLabel(sim);
+      seenSigs.add(walked.pieces.map((p) => p.type).join(","));
       found.push({
         starScore: star?.score ?? 0,
         option: {
@@ -601,9 +635,89 @@ export class CoasterDraftSession {
     }
 
     if (this.userSections >= 1) {
+      const approaches = planAttractorApproaches(
+        grid,
+        this.head,
+        this.origin,
+        this.spec,
+        this.deps.segmentsByType,
+        this.occupiedSpans,
+        attractors,
+        this.clearanceOpts,
+      );
+      for (const approach of approaches) {
+        const sig = approach.pieces.map((p) => p.type).join(",");
+        if (seenSigs.has(sig)) continue;
+        const sim = await this.simulatePieces([...this.pieces, ...approach.pieces]);
+        if (!sim.ok || sim.placementError || sim.stalled || sim.crashed || sim.maxLateralG > 2.8) continue;
+        seenSigs.add(sig);
+        const relHeightFt = zToFeet(approach.next.z - this.origin.z);
+        const warning = simWarningLabel(sim);
+        found.push({
+          starScore: approach.score,
+          option: {
+            choice: 0,
+            kind: "macro",
+            macroId: `approach_${approach.kind}`,
+            label: approach.label,
+            category: approach.kind === "interlocking_loop" ? "inversion" : "turn",
+            preview: optionMessages.macroPreview({
+              exitSpeedMph: sim.headSpeedMph,
+              relHeightFt,
+              pieces: approach.pieces.length,
+            }),
+            ...(warning ? { warning } : {}),
+            pieces: approach.pieces,
+            macroSpecs: toMacroSpecs(approach.pieces),
+            nextHead: approach.next,
+          },
+        });
+      }
       found.sort((a, b) => b.starScore - a.starScore);
     }
-    return found.map((f) => f.option);
+
+    const macroOpts = found.slice(0, MAX_MACRO_OPTIONS).map((f) => f.option);
+
+    const partner = this.deps.syncPartner;
+    if (this.userSections === 0 && partner?.pieces) {
+      const twinOpts: CoasterElementOption[] = [];
+      for (const mode of ["mirrored", "offset"] as const) {
+        const twin = planTwinCoasterTrack(
+          grid,
+          partner.pieces,
+          this.head,
+          this.origin,
+          this.spec,
+          this.deps.segmentsByType,
+          this.occupiedSpans,
+          mode,
+          this.clearanceOpts,
+        );
+        if (!twin) continue;
+        const sim = await this.simulatePieces([...this.pieces, ...twin.pieces]);
+        if (!sim.ok || sim.placementError || !sim.completedCircuit || sim.stalled || sim.crashed) continue;
+        const warning = simWarningLabel(sim);
+        twinOpts.push({
+          choice: 0,
+          kind: "close_circuit",
+          macroId: `${mode}_twin`,
+          label: optionMessages.twinCircuit(mode, partner.name, twin.pieces.length),
+          category: "close",
+          preview:
+            formatRatingsShort(sim.ratings) ||
+            optionMessages.closePreviewFallback(sim.completedCircuit, sim.headSpeedMph),
+          ...(warning ? { warning } : {}),
+          pieces: twin.pieces,
+          macroSpecs: toMacroSpecs(twin.pieces),
+          nextHead: { ...this.origin },
+        });
+      }
+      if (twinOpts.length > 0) {
+        return [...twinOpts, ...macroOpts.slice(0, Math.max(1, MAX_MACRO_OPTIONS - twinOpts.length))];
+      }
+    }
+
+    return macroOpts;
   }
 
   /** Whether a walked macro is clear of everything and still leaves a route back to the station. */
@@ -1223,6 +1337,7 @@ export class CoasterDraftSession {
 
     return {
       ok: true,
+      rideId: this.rideId,
       message: draftMessages.finished({
         name: finishName,
         rideId: this.rideId,

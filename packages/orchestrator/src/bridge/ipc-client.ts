@@ -27,11 +27,17 @@ import {
   type IpcRequest,
   type IpcResponse,
   type IpcResult,
+  type ListReservationsResult,
   type ParkSnapshot,
   type PingResult,
   type QueryBatchResult,
   type QueryObjectType,
+  type RegisterAgentParams,
+  type RegisterAgentResult,
+  type ReleaseSiteResult,
   type ResearchSummary,
+  type ReserveSiteParams,
+  type ReserveSiteResult,
   type RideSummary,
   type SetHighlightResult,
   type StaffSummary,
@@ -284,6 +290,22 @@ export class IpcClient {
 
   executeBatch(calls: EngineActionCall[], stopOnError = true): Promise<ExecuteBatchResult> {
     return this.request("execute_batch", { calls, stopOnError });
+  }
+
+  registerAgent(params: RegisterAgentParams): Promise<RegisterAgentResult> {
+    return this.request("register_agent", params);
+  }
+
+  reserveSite(params: ReserveSiteParams): Promise<ReserveSiteResult> {
+    return this.request("reserve_site", params);
+  }
+
+  releaseSite(reservationId?: string): Promise<ReleaseSiteResult> {
+    return this.request("release_site", reservationId !== undefined ? { reservationId } : {});
+  }
+
+  listReservations(excludeSelf = false): Promise<ListReservationsResult> {
+    return this.request("list_reservations", { excludeSelf });
   }
 
   focusCamera(params: CameraFocusParams): Promise<CameraFocusResult> {

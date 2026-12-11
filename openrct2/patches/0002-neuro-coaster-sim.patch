@@ -1,9 +1,9 @@
 diff --git a/src/openrct2/scripting/NeuroCoaster.cpp b/src/openrct2/scripting/NeuroCoaster.cpp
 new file mode 100644
-index 0000000..2e2b03d
+index 0000000..8f3944c
 --- /dev/null
 +++ b/src/openrct2/scripting/NeuroCoaster.cpp
-@@ -0,0 +1,1042 @@
+@@ -0,0 +1,1054 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -236,6 +236,8 @@ index 0000000..2e2b03d
 +            double maxVerticalG{ -1e9 };
 +            double minVerticalG{ 1e9 };
 +            double maxLateralG{};
++            int32_t entryTick{ -1 };
++            int32_t exitTick{ -1 };
 +        };
 +
 +        std::vector<TileElement> BuildScratchTiles(bool includeParkTerrain, std::optional<RideId> excludeRideId)
@@ -786,6 +788,7 @@ index 0000000..2e2b03d
 +
 +        bool hasDeparted = false;
 +        bool testStarted = false;
++        int32_t departTick = -1;
 +        int32_t lastPieceIndex = 0;
 +        int32_t samePieceTicks = 0;
 +        int32_t lowSpeedTicks = 0;
@@ -813,6 +816,7 @@ index 0000000..2e2b03d
 +            if (!testStarted && head->status == Vehicle::Status::travelling)
 +            {
 +                testStarted = true;
++                departTick = tick;
 +                BeginVehicleTest(*ride, *head);
 +            }
 +
@@ -833,12 +837,15 @@ index 0000000..2e2b03d
 +            {
 +                curPiece = it->second;
 +                auto& ps = pieceStats[static_cast<size_t>(curPiece)];
++                const int32_t relTick = departTick >= 0 ? (tick - departTick) : 0;
 +                if (!ps.visited)
 +                {
 +                    ps.visited = true;
 +                    ps.entrySpeedMph = speedMph;
++                    ps.entryTick = relTick;
 +                }
 +                ps.exitSpeedMph = speedMph;
++                ps.exitTick = relTick;
 +                ps.minSpeedMph = std::min(ps.minSpeedMph, speedMph);
 +                ps.maxSpeedMph = std::max(ps.maxSpeedMph, speedMph);
 +
@@ -989,6 +996,11 @@ index 0000000..2e2b03d
 +            SetDouble(ctx, entry, "maxVerticalG", ps.visited ? ps.maxVerticalG : 0.0);
 +            SetDouble(ctx, entry, "minVerticalG", ps.visited ? ps.minVerticalG : 0.0);
 +            SetDouble(ctx, entry, "maxLateralG", ps.visited ? ps.maxLateralG : 0.0);
++            if (ps.visited && ps.entryTick >= 0)
++            {
++                SetInt(ctx, entry, "entryTick", ps.entryTick);
++                SetInt(ctx, entry, "exitTick", ps.exitTick);
++            }
 +            JS_SetPropertyUint32(ctx, statsArr, static_cast<uint32_t>(i), entry);
 +        }
 +        JS_SetPropertyStr(ctx, out, "pieceStats", statsArr);

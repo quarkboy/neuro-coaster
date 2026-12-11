@@ -28,8 +28,10 @@ export const staffMessages = {
   fired: (staffId: number) => `Fired staff #${staffId}.`,
   fireFailed: (staffId: number, why: string) => `Could not fire staff #${staffId}: ${why}`,
   noCostumes: () => "No entertainer costumes available in this park.",
+  unknownZone: (zoneId: number) => `Unknown zone #${zoneId}.`,
   hired: (role: string, patrolsAssigned: boolean) =>
     patrolsAssigned ? `Hired a new ${role} and assigned park patrol zones.` : `Hired a new ${role}.`,
+  hiredInZone: (role: string, zoneName: string) => `Hired a new ${role} patrolling ${zoneName}.`,
   hireFailed: (role: string, why: string) => `Could not hire ${role}: ${why}`,
 };
 
@@ -43,9 +45,13 @@ export const guestMessages = {
   renamed: (guestId: number, name: string | undefined) => `Renamed guest #${guestId} to "${name}".`,
   renameFailed: (guestId: number, why: string) => `Failed to rename guest #${guestId}: ${why}`,
   notFound: (guestId: number) => `Guest #${guestId} not found in recent sample.`,
+  zoneNotFound: (zoneId: number) => `Zone #${zoneId} not found.`,
+  noPathInZone: (zoneName: string) => `No walkable path tiles found in ${zoneName}.`,
   noWater: () => "No water tiles found in this park.",
   dropped: (name: string) => `Dropped "${name}" into the water!`,
   dropFailed: (why: string) => `Guest drop failed: ${why}`,
+  moved: (name: string, zoneName: string) => `Moved "${name}" to ${zoneName}.`,
+  moveFailed: (why: string) => `Guest move failed: ${why}`,
 };
 
 export const crisisMessages = {
@@ -53,6 +59,14 @@ export const crisisMessages = {
   umbrellasRaised: (priceTenths: number, kiosks: number) =>
     `Raised umbrella prices to ${formatDollars(priceTenths)} at ${kiosks} kiosk(s).`,
   umbrellasFailed: () => "Failed to raise umbrella prices.",
+  breakdownHandled: (staffMessage: string, focusedLabel?: string) =>
+    focusedLabel ? `${staffMessage} ${focusedLabel}` : staffMessage,
+  noCrashedRides: () => "No crashed rides found to reset.",
+  crashReset: (rides: ReadonlyArray<{ id: number; name: string }>) =>
+    `Closed and reset crashed ride(s): ${rides.map((r) => `"${r.name}" (#${r.id})`).join(", ")}.`,
+  crashResetFailed: (why: string) => `Failed to reset crashed ride: ${why}`,
+  crashLeftAsIs: (ridesReport: string) => `Left crashed ride(s) as-is.\n${ridesReport}`,
+  noTransportRoutes: () => "No valid 2-station transport routes found right now.",
   acknowledged: (eventId: number) => `Event #${eventId} acknowledged.`,
 };
 
@@ -71,8 +85,10 @@ export type BuiltKind = "coaster" | "transport ride" | "attraction";
 
 export const buildMessages = {
   /** The one answer when the map changed under a proposal and the same build no longer fits there. */
-  siteGone: (what: "build" | "place custom coaster station for", itemName: string, choice: number) =>
-    `Could not ${what} ${itemName} at site #${choice}: the site changed and is no longer buildable.`,
+  siteGone: (what: "build" | "place custom coaster station for", itemName: string, choice: number, editedBy?: string) =>
+    editedBy
+      ? `Could not ${what} ${itemName} at site #${choice}: the site changed (edited by ${editedBy}) and is no longer buildable.`
+      : `Could not ${what} ${itemName} at site #${choice}: the site changed and is no longer buildable.`,
   cancelled: (itemName: string) => `Cancelled building ${itemName}.`,
   failed: (itemName: string, choice: number, why: string | undefined) =>
     `Could not build ${itemName} at site #${choice}: ${why ?? "unknown error"}.`,
@@ -108,7 +124,8 @@ export const siteMessages = {
     `${d.name} (${d.rideName}, ${d.sizeX}x${d.sizeY}, E=${hundredths(d.excitement, 1)})`,
   coasterOption: (c: { rideName: string; maxHeightFt: number; loops: boolean }) =>
     `${c.rideName} (max ${c.maxHeightFt}ft${c.loops ? ", loops" : ""})`,
-  transportOption: (rideName: string) => `${rideName} (2-station transport loop)`,
+  transportOption: (rideName: string, pointToPoint = false) =>
+    `${rideName} (${pointToPoint ? "2-station point-to-point transport" : "2-station transport loop"})`,
   pathOption: () => "Extend park footpath network",
 };
 
@@ -151,6 +168,22 @@ export const landscapeMessages = {
   nothingToTerraform: (where: string) => `Nothing to terraform in ${where}.`,
   terraformFailed: (operation: string, where: string, why: string | undefined) =>
     `Terraform ${operation} in ${where} failed: ${why ?? "rejected"}.`,
-  terraformed: (description: string, ops: number, costTenths: number) =>
-    `${description} (${ops} op(s), ${formatDollars(costTenths)}).`,
+  terraformed: (
+    description: string,
+    ops: number,
+    costTenths: number,
+    unlocked?: { clearTiles: number; flatTiles: number },
+  ) => {
+    let unlockNote = "";
+    if (unlocked) {
+      if (unlocked.clearTiles > 0 && unlocked.flatTiles > 0 && unlocked.flatTiles !== unlocked.clearTiles) {
+        unlockNote = ` (+${unlocked.clearTiles} buildable, +${unlocked.flatTiles} flat tile(s))`;
+      } else if (unlocked.clearTiles > 0) {
+        unlockNote = ` (+${unlocked.clearTiles} buildable tile(s))`;
+      } else if (unlocked.flatTiles > 0) {
+        unlockNote = ` (+${unlocked.flatTiles} flat buildable tile(s))`;
+      }
+    }
+    return `${description} (${ops} op(s), ${formatDollars(costTenths)})${unlockNote}.`;
+  },
 };

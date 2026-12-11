@@ -50,7 +50,13 @@ export interface CrisisOption {
 
 export interface CrisisEvent {
   eventId: number;
-  kind: "rain" | "ride_breakdown" | "vehicle_crash" | "low_rating" | "low_cash";
+  kind:
+    | "rain"
+    | "ride_breakdown"
+    | "vehicle_crash"
+    | "low_rating"
+    | "low_cash"
+    | "transport_opportunity";
   summary: string;
   options: CrisisOption[];
   defaultChoice: number;
@@ -63,6 +69,8 @@ export interface ActionExecutionFeedback {
 }
 
 export interface CommitSiteFeedback extends ActionExecutionFeedback {
+  /** Built ride ID when a ride/attraction/station was created. */
+  rideId?: number;
   /** Present when choosing a `custom_coaster` station enters `COASTER_BUILDER` mode. */
   coasterDraft?: CoasterBuilderView;
 }
@@ -85,7 +93,7 @@ export type RideStatusChange = (typeof RIDE_STATUSES)[number];
 export const CAMERA_TARGETS = ["ride", "zone", "guest", "entrance"] as const;
 export type CameraTargetType = (typeof CAMERA_TARGETS)[number];
 
-export const GUEST_ACTIONS = ["rename", "drop_in_water"] as const;
+export const GUEST_ACTIONS = ["rename", "drop_in_water", "move_to_zone"] as const;
 export type GuestActionKind = (typeof GUEST_ACTIONS)[number];
 
 export interface CommitSiteOptions {
@@ -141,12 +149,18 @@ export interface DirectorEngine {
     name?: string;
   }): Promise<ActionExecutionFeedback>;
   demolishRide(rideId: number): Promise<ActionExecutionFeedback>;
-  manageStaff(opts: { action: StaffAction; staffId?: number }): Promise<ActionExecutionFeedback>;
+  manageStaff(opts: {
+    action: StaffAction;
+    staffId?: number;
+    zoneId?: number;
+    world?: DirectorWorldView;
+  }): Promise<ActionExecutionFeedback>;
   manageFinances(opts: {
     loanDeltaTenths?: number;
     parkEntryFeeTenths?: number;
     researchFocus?: ResearchFocus;
     adCampaign?: AdCampaign;
+    rideId?: number;
   }): Promise<ActionExecutionFeedback>;
   furnishArea(opts: {
     targetType: FurnishTargetType;
@@ -179,6 +193,7 @@ export interface DirectorEngine {
     guestId: number;
     action: GuestActionKind;
     name?: string;
+    zoneId?: number;
     world: DirectorWorldView;
   }): Promise<ActionExecutionFeedback>;
   resolveCrisis(

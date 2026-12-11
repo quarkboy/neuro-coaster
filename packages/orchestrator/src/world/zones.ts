@@ -177,6 +177,33 @@ function partitionPoints<T extends { x: number; y: number }>(points: T[], k: num
   ];
 }
 
+/** Patrol box covering a zone's walkable path tiles (or owned tiles if none are paved yet). */
+export function computeZonePatrolBox(grid: TileGrid, zone: ZoneSummary): StaffPatrolBox {
+  const half = Math.floor(SECTOR_SIZE / 2);
+  const x0 = Math.max(0, zone.centerX - half);
+  const y0 = Math.max(0, zone.centerY - half);
+  const x1 = Math.min(grid.width - 1, x0 + SECTOR_SIZE - 1);
+  const y1 = Math.min(grid.height - 1, y0 + SECTOR_SIZE - 1);
+
+  const pathTiles: Array<{ x: number; y: number }> = [];
+  const ownedTiles: Array<{ x: number; y: number }> = [];
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const t = grid.get(tx, ty);
+      if (!t || !t.owned) continue;
+      ownedTiles.push({ x: tx, y: ty });
+      if (t.hasPath) pathTiles.push({ x: tx, y: ty });
+    }
+  }
+  const basis =
+    pathTiles.length > 0
+      ? pathTiles
+      : ownedTiles.length > 0
+        ? ownedTiles
+        : [{ x: zone.centerX, y: zone.centerY }];
+  return boundingBoxForTiles(basis, 1, grid.width, grid.height);
+}
+
 /**
  * Computes balanced, bounded OpenRCT2 patrol boxes for handymen (covering active
  * park paths without empty lawn sprawl) and mechanics (covering open/built rides).

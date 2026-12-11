@@ -27,6 +27,10 @@ test("build results say what was built, for how much, and name the theme only wh
   const gone = /: the site changed and is no longer buildable\.$/;
   assert.match(buildMessages.siteGone("build", "Monorail", 2), gone);
   assert.match(buildMessages.siteGone("place custom coaster station for", "Junior Coaster", 1), gone);
+  assert.equal(
+    buildMessages.siteGone("build", "Carousel", 1, "Evil"),
+    "Could not build Carousel at site #1: the site changed (edited by Evil) and is no longer buildable.",
+  );
   assert.equal(buildMessages.failed("Twist", 3, undefined), "Could not build Twist at site #3: unknown error.");
 });
 
