@@ -218,6 +218,15 @@ export const PeepPickupType = {
   PLACE: 2,
 } as const;
 
+/** OpenRCT2 `ScenerySelection.SceneryType` values (`SCENERY_TYPE_*`). */
+export const SceneryType = {
+  SMALL: 0,
+  PATH_ITEM: 1,
+  WALL: 2,
+  LARGE: 3,
+  BANNER: 4,
+} as const;
+
 /** `parksetresearchfunding.priorities` category bits. */
 export const ResearchCategoryBit = {
   transport: 1 << 0,

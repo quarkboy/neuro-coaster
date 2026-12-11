@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import WebSocket from "ws";
+import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { SessionController } from "../packages/orchestrator/src/console/controller.ts";
 import { ConsoleServer } from "../packages/orchestrator/src/console/server.ts";
 import { CameraDirector } from "../packages/orchestrator/src/director/camera-director.ts";
@@ -8,6 +9,7 @@ import { ParkDirector } from "../packages/orchestrator/src/director/park-directo
 import type { DirectorWorldView } from "../packages/orchestrator/src/world/world-view.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
+import { StreamManager } from "../packages/orchestrator/src/session/stream-manager.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { StubDirectorEngine } from "./helpers/stub-engine.ts";
@@ -288,6 +290,179 @@ test("ConsoleServer serves UI, pushes WS updates, toggles chaos/HUD/speed, nudge
     await server.close();
     director.stop();
     neuro.close();
+    await mockNeuro.close();
+  }
+});
+
+test("StreamManager + ConsoleServer supports remote start, pause/resume, game speed changes, stop, restart, and bearer token auth", async () => {
+  const token = "secret-stream-key";
+  const authHeaders = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+  };
+  const mockNeuro = await MockNeuroServer.start();
+  let activeEngine: StubDirectorEngine | null = null;
+  const launchVersusHistory: boolean[] = [];
+
+  const manager = new StreamManager({
+    config: loadConfig(),
+    initialConfig: { mock: false, neuroWsUrl: `ws://127.0.0.1:${mockNeuro.port}` },
+    createRuntime: async (launchCfg) => {
+      launchVersusHistory.push(launchCfg.versus);
+      const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${mockNeuro.port}`, reconnectDelayMs: 50 });
+      const engine = new StubDirectorEngine();
+      engine.world = makeWorld();
+      activeEngine = engine;
+      const settings = new SettingsStore({
+        chaosEnabled: launchCfg.chaosEnabled,
+        hudVisible: launchCfg.hudVisible,
+        autoCamera: launchCfg.autoCamera,
+        autoPauseOnModal: launchCfg.autoPauseOnModal,
+        motorSpeed: launchCfg.motorSpeed,
+        gameSpeed: launchCfg.gameSpeed,
+      });
+      const director = new ParkDirector(neuro, engine, { settings });
+      const controller = new SessionController({
+        director,
+        settings,
+        neuro,
+        agents: launchCfg.versus
+          ? [
+              { id: "neuro", name: "Neuro", director, settings, neuro },
+              { id: "evil", name: "Evil", director, settings, neuro },
+            ]
+          : undefined,
+      });
+      await director.start();
+      return {
+        controller,
+        stop: async () => {
+          controller.dispose();
+          director.stop();
+          neuro.close();
+          activeEngine = null;
+        },
+      };
+    },
+  });
+
+  const server = new ConsoleServer({
+    host: "127.0.0.1",
+    port: 0,
+    controller: manager,
+    authToken: token,
+  });
+
+  let wsAuthed: WebSocket | null = null;
+  try {
+    await server.start();
+    const baseUrl = server.getUrl();
+
+    // 1. Token auth enforces 401 without token and allows Bearer token.
+    const unauthState = await fetch(`${baseUrl}api/state`);
+    assert.equal(unauthState.status, 401);
+    const unauthStart = await fetch(`${baseUrl}api/game/start`, { method: "POST" });
+    assert.equal(unauthStart.status, 401);
+
+    const wsCloseCode = await new Promise<number>((resolve) => {
+      const unauthWs = new WebSocket(`ws://127.0.0.1:${server.getPort()}/ws`);
+      unauthWs.on("close", (code) => resolve(code));
+    });
+    assert.equal(wsCloseCode, 1008);
+
+    const standbyRes = await fetch(`${baseUrl}api/state`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(standbyRes.status, 200);
+    const standby = await standbyRes.json();
+    assert.equal(standby.stream.phase, "stopped");
+    assert.equal(standby.park, null);
+    assert.equal(Array.isArray(standby.stream.scenarios), true);
+
+    const wsStates: Array<{ stream?: { phase: string }; park?: { paused: boolean; gameSpeed: number } | null }> = [];
+    wsAuthed = new WebSocket(`ws://127.0.0.1:${server.getPort()}/ws?token=${encodeURIComponent(token)}`);
+    await new Promise<void>((resolve) => wsAuthed!.once("open", resolve));
+    wsAuthed.on("message", (raw) => {
+      wsStates.push(JSON.parse(raw.toString("utf8")));
+    });
+
+    // 2. Remote start transitions from standby to running.
+    const startRes = await fetch(`${baseUrl}api/game/start`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ headless: true }),
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal((await startRes.json()).ok, true);
+    assert.notEqual(activeEngine, null);
+
+    const runningState = await (await fetch(`${baseUrl}api/state`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    assert.equal(runningState.stream.phase, "running");
+    assert.notEqual(runningState.park, null);
+
+    // 3. Explicit remote pause and resume.
+    const pauseRes = await fetch(`${baseUrl}api/override`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ type: "set_paused", paused: true }),
+    });
+    assert.equal((await pauseRes.json()).ok, true);
+    assert.equal(activeEngine!.world.snapshot.paused, true);
+
+    const resumeRes = await fetch(`${baseUrl}api/override`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ type: "set_paused", paused: false }),
+    });
+    assert.equal((await resumeRes.json()).ok, true);
+    assert.equal(activeEngine!.world.snapshot.paused, false);
+
+    // 4. Remote game speed controls (4 = 8x, 2 = 2x).
+    const speed4Res = await fetch(`${baseUrl}api/override`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ type: "set_speed", speed: 4 }),
+    });
+    assert.equal((await speed4Res.json()).ok, true);
+    assert.equal(activeEngine!.world.snapshot.gameSpeed, 4);
+
+    const speed2Res = await fetch(`${baseUrl}api/override`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ type: "set_speed", speed: 2 }),
+    });
+    assert.equal((await speed2Res.json()).ok, true);
+    assert.equal(activeEngine!.world.snapshot.gameSpeed, 2);
+
+    // 5. Remote stop returns console to stopped standby while ConsoleServer stays alive.
+    const stopRes = await fetch(`${baseUrl}api/game/stop`, {
+      method: "POST",
+      headers: authHeaders,
+    });
+    assert.equal((await stopRes.json()).ok, true);
+    assert.equal(activeEngine, null);
+
+    const stoppedState = await (await fetch(`${baseUrl}api/state`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    assert.equal(stoppedState.stream.phase, "stopped");
+    assert.equal(stoppedState.park, null);
+
+    // 6. Remote restart launches again with updated options (versus: true).
+    const restartRes = await fetch(`${baseUrl}api/game/restart`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ versus: true }),
+    });
+    assert.equal(restartRes.status, 200);
+    assert.equal((await restartRes.json()).ok, true);
+    assert.equal(launchVersusHistory.at(-1), true);
+
+    const restartedState = await (await fetch(`${baseUrl}api/state`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    assert.equal(restartedState.stream.phase, "running");
+    assert.equal(restartedState.multiAgent, true);
+    assert.equal(wsStates.some((s) => s.stream?.phase === "running"), true);
+  } finally {
+    wsAuthed?.terminate();
+    await manager.stopGame().catch(() => {});
+    manager.dispose();
+    await server.close();
     await mockNeuro.close();
   }
 });

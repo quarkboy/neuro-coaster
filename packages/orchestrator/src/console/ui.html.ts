@@ -159,6 +159,62 @@ export function renderConsoleHtml(): string {
     border-color: var(--accent);
     background: #3b1931;
   }
+  button.ok {
+    border-color: var(--ok);
+    background: #14361d;
+    color: #aff5b4;
+  }
+  button.warn {
+    border-color: var(--warn);
+    background: #38280d;
+    color: #f8e3a1;
+  }
+  button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .stream-deck {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .stream-top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .btn-group {
+    display: inline-flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .setup-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .setup-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .err-banner {
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid #f85149;
+    background: #2d1215;
+    color: #ffa198;
+    font-size: 12px;
+  }
 </style>
 </head>
 <body>
@@ -168,12 +224,71 @@ export function renderConsoleHtml(): string {
     <span class="muted"> · OpenRCT2 Operator Deck</span>
   </div>
   <div class="badges">
+    <span id="b-pause" class="badge warn" style="display:none;">PAUSED</span>
+    <span id="b-spotlight" class="badge" style="display:none;">Spotlight: Auto</span>
     <span id="b-neuro" class="badge warn">Neuro: disconnected</span>
     <span id="b-motor" class="badge">Cursor: --</span>
-    <span id="b-mode" class="badge">Mode: PARK_DIRECTOR</span>
+    <span id="b-mode" class="badge">Mode: STANDBY</span>
     <span id="b-date" class="badge">--</span>
   </div>
 </header>
+
+<section id="auth-bar" class="card" style="display:none; margin-bottom:14px; border-color: var(--warn);">
+  <form class="row" style="margin-top:0;" onsubmit="unlockToken(event)">
+    <strong style="color:var(--warn);">Console Token Required</strong>
+    <input id="auth-token-input" type="password" placeholder="Enter console access token..." style="flex:1; min-width:200px;" />
+    <button class="primary" type="submit">Unlock</button>
+  </form>
+</section>
+
+<section class="card stream-deck">
+  <div class="stream-top">
+    <div id="lifecycle-box" class="btn-group" style="display:none;">
+      <span id="b-stream" class="badge">Stream: stopped</span>
+      <button id="btn-start" class="ok" onclick="gameAction('start')">Start Game</button>
+      <button id="btn-restart" onclick="gameAction('restart')">Restart</button>
+      <button id="btn-stop" class="warn" onclick="gameAction('stop')">Stop Game</button>
+    </div>
+    <div id="spotlight-box" class="btn-group" style="display:none;"></div>
+    <div id="playback-box" class="btn-group">
+      <button id="btn-pause" onclick="togglePauseRemote()" disabled>Pause Game</button>
+      <span class="muted" style="margin-left:4px; font-size:12px;">Speed:</span>
+      <button class="spd-btn" data-speed="1" onclick="setGameSpeed(1)" disabled>1x</button>
+      <button class="spd-btn" data-speed="2" onclick="setGameSpeed(2)" disabled>2x</button>
+      <button class="spd-btn" data-speed="3" onclick="setGameSpeed(3)" disabled>4x</button>
+      <button class="spd-btn" data-speed="4" onclick="setGameSpeed(4)" disabled>8x</button>
+    </div>
+  </div>
+  <div id="launch-setup" class="setup-grid" style="display:none;">
+    <label class="setup-field">Scenario <select id="cfg-scenario" onchange="launchDirty = true"></select></label>
+    <label class="setup-field">Display
+      <select id="cfg-headless" onchange="launchDirty = true">
+        <option value="false">GUI Window</option>
+        <option value="true">Headless</option>
+      </select>
+    </label>
+    <label class="setup-field">Agents
+      <select id="cfg-versus" onchange="launchDirty = true; syncSetupSdkVisibility()">
+        <option value="false">Single (Neuro)</option>
+        <option value="true">Versus (Neuro vs Evil)</option>
+      </select>
+    </label>
+    <label class="setup-field">Director
+      <select id="cfg-mock" onchange="launchDirty = true; syncSetupSdkVisibility()">
+        <option value="true">Built-in Mock</option>
+        <option value="false">Neuro SDK</option>
+      </select>
+    </label>
+    <label id="wrap-sdk" class="setup-field" style="display:none;">SDK URL
+      <input id="cfg-sdk" type="text" style="min-width:170px;" oninput="launchDirty = true" />
+    </label>
+    <label id="wrap-evil-sdk" class="setup-field" style="display:none;">Evil URL
+      <input id="cfg-evil-sdk" type="text" style="min-width:170px;" oninput="launchDirty = true" />
+    </label>
+  </div>
+  <div id="stream-error" class="err-banner" style="display:none;"></div>
+  <div id="stream-notice" class="hint" style="margin-top:0; display:none;"></div>
+</section>
 
 <section id="versus-panel" class="card" style="display:none; margin-bottom: 14px;">
   <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
@@ -259,6 +374,193 @@ export function renderConsoleHtml(): string {
 
 <script>
 let currentState = null;
+let launchDirty = false;
+let scenarioKey = '';
+let wsConn = null;
+
+function getToken() {
+  const fromUrl = new URLSearchParams(location.search).get('token');
+  if (fromUrl) {
+    sessionStorage.setItem('neuroConsoleToken', fromUrl);
+    return fromUrl;
+  }
+  return sessionStorage.getItem('neuroConsoleToken') || '';
+}
+
+function showAuthBar(show) {
+  document.getElementById('auth-bar').style.display = show ? '' : 'none';
+}
+
+function showNotice(msg, isError) {
+  const el = document.getElementById('stream-notice');
+  if (!msg) {
+    el.style.display = 'none';
+    el.textContent = '';
+    return;
+  }
+  el.style.display = '';
+  el.style.color = isError ? '#ffa198' : 'var(--muted)';
+  el.textContent = msg;
+}
+
+async function apiFetch(url, options) {
+  const token = getToken();
+  const headers = Object.assign({}, (options && options.headers) || {});
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  const res = await fetch(url, Object.assign({}, options || {}, { headers }));
+  if (res.status === 401) {
+    showAuthBar(true);
+    throw new Error('Console authentication required.');
+  }
+  showAuthBar(false);
+  return res;
+}
+
+async function unlockToken(e) {
+  e.preventDefault();
+  const val = document.getElementById('auth-token-input').value.trim();
+  if (!val) return;
+  sessionStorage.setItem('neuroConsoleToken', val);
+  try {
+    const res = await apiFetch('/api/state');
+    const data = await res.json();
+    render(data);
+    connectWs();
+  } catch (err) {
+    showNotice(err.message || 'Invalid token.', true);
+  }
+}
+
+function syncSetupSdkVisibility() {
+  const useMock = document.getElementById('cfg-mock').value === 'true';
+  const versus = document.getElementById('cfg-versus').value === 'true';
+  document.getElementById('wrap-sdk').style.display = useMock ? 'none' : '';
+  document.getElementById('wrap-evil-sdk').style.display = !useMock && versus ? '' : 'none';
+}
+
+function readLaunchPatch() {
+  const scenario = document.getElementById('cfg-scenario').value;
+  const headless = document.getElementById('cfg-headless').value === 'true';
+  const versus = document.getElementById('cfg-versus').value === 'true';
+  const mock = document.getElementById('cfg-mock').value === 'true';
+  const neuroWsUrl = document.getElementById('cfg-sdk').value.trim();
+  const evilWsUrl = document.getElementById('cfg-evil-sdk').value.trim();
+  return {
+    ...(scenario ? { scenarioPath: scenario } : {}),
+    headless,
+    versus,
+    mock,
+    mockEvil: mock,
+    ...(neuroWsUrl ? { neuroWsUrl } : {}),
+    ...(evilWsUrl ? { evilWsUrl } : {}),
+  };
+}
+
+async function gameAction(action) {
+  showNotice('Executing ' + action + '...', false);
+  try {
+    const payload = action === 'stop' ? undefined : JSON.stringify(readLaunchPatch());
+    const res = await apiFetch('/api/game/' + action, {
+      method: 'POST',
+      headers: payload ? { 'Content-Type': 'application/json' } : {},
+      ...(payload ? { body: payload } : {}),
+    });
+    const out = await res.json();
+    if (out.ok) {
+      launchDirty = false;
+      showNotice(out.message || 'Done.', false);
+    } else {
+      showNotice(out.message || out.error || 'Action failed.', true);
+    }
+    const st = await apiFetch('/api/state').then(r => r.json());
+    render(st);
+  } catch (err) {
+    showNotice(err.message || 'Request failed.', true);
+  }
+}
+
+async function togglePauseRemote() {
+  const paused = !(currentState && currentState.park && currentState.park.paused);
+  await override({ type: 'set_paused', paused });
+}
+
+async function setGameSpeed(speed) {
+  await override({ type: 'set_speed', speed });
+}
+
+function renderStreamDeck(state) {
+  const stream = state.stream;
+  const lifecycleBox = document.getElementById('lifecycle-box');
+  const setupBox = document.getElementById('launch-setup');
+  const errBox = document.getElementById('stream-error');
+  if (stream && stream.canControlLifecycle) {
+    lifecycleBox.style.display = '';
+    setupBox.style.display = '';
+    const phaseLabels = {
+      stopped: 'Stopped',
+      starting: 'Starting...',
+      running: 'Running',
+      stopping: 'Stopping...',
+      error: 'Error',
+    };
+    const bStream = document.getElementById('b-stream');
+    bStream.textContent = 'Stream: ' + (phaseLabels[stream.phase] || stream.phase);
+    bStream.className = 'badge ' + (stream.phase === 'running' ? 'ok' : (stream.phase === 'error' ? 'warn' : ''));
+
+    const busy = stream.phase === 'starting' || stream.phase === 'stopping';
+    const running = stream.phase === 'running';
+    document.getElementById('btn-start').disabled = busy || running;
+    document.getElementById('btn-restart').disabled = busy || !running;
+    document.getElementById('btn-stop').disabled = busy || !running;
+
+    const editable = stream.phase === 'stopped' || stream.phase === 'error';
+    const scSel = document.getElementById('cfg-scenario');
+    const scenarios = stream.scenarios || [];
+    const nextKey = scenarios.map(s => s.path).join('|');
+    if (nextKey !== scenarioKey) {
+      scenarioKey = nextKey;
+      scSel.innerHTML = scenarios.map(s => '<option value="' + esc(s.path) + '">' + esc(s.name) + '</option>').join('');
+      launchDirty = false;
+    }
+    if (!launchDirty || !editable) {
+      if (stream.config.scenarioPath) scSel.value = stream.config.scenarioPath;
+      document.getElementById('cfg-headless').value = String(!!stream.config.headless);
+      document.getElementById('cfg-versus').value = String(!!stream.config.versus);
+      document.getElementById('cfg-mock').value = String(!!stream.config.mock);
+      document.getElementById('cfg-sdk').value = stream.config.neuroWsUrl || '';
+      document.getElementById('cfg-evil-sdk').value = stream.config.evilWsUrl || '';
+      syncSetupSdkVisibility();
+    }
+    for (const id of ['cfg-scenario', 'cfg-headless', 'cfg-versus', 'cfg-mock', 'cfg-sdk', 'cfg-evil-sdk']) {
+      document.getElementById(id).disabled = !editable;
+    }
+
+    if (stream.lastError) {
+      errBox.style.display = '';
+      errBox.textContent = stream.lastError;
+    } else {
+      errBox.style.display = 'none';
+      errBox.textContent = '';
+    }
+  } else {
+    lifecycleBox.style.display = 'none';
+    setupBox.style.display = 'none';
+    errBox.style.display = 'none';
+  }
+
+  const hasPark = !!state.park;
+  const paused = !!(state.park && state.park.paused);
+  const pauseBtn = document.getElementById('btn-pause');
+  pauseBtn.disabled = !hasPark;
+  pauseBtn.textContent = paused ? 'Resume Game' : 'Pause Game';
+  pauseBtn.className = paused ? 'warn' : '';
+
+  const curSpeed = state.park ? state.park.gameSpeed : state.settings.gameSpeed;
+  for (const btn of document.querySelectorAll('.spd-btn')) {
+    btn.disabled = !hasPark;
+    btn.classList.toggle('active', hasPark && Number(btn.getAttribute('data-speed')) === curSpeed);
+  }
+}
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -328,23 +630,53 @@ function syncAgentSelects(agents) {
   }
 }
 
+function renderSpotlightControls(state) {
+  const agents = state.agents || [];
+  const box = document.getElementById('spotlight-box');
+  const badge = document.getElementById('b-spotlight');
+  if (!state.multiAgent || agents.length < 2) {
+    box.style.display = 'none';
+    badge.style.display = 'none';
+    return '';
+  }
+  const focus = state.cameraFocus || 'auto';
+  const activeAgent = agents.find(a => a.id === state.spotlightAgentId) || null;
+  badge.style.display = '';
+  badge.textContent = focus === 'auto'
+    ? 'Spotlight: Auto' + (activeAgent ? ' (' + activeAgent.name + ')' : '')
+    : 'Spotlight: ' + (activeAgent ? activeAgent.name : focus);
+  badge.style.borderColor = activeAgent ? activeAgent.accent : '';
+  badge.style.color = activeAgent ? activeAgent.accent : '';
+
+  const autoSuffix = focus === 'auto' && activeAgent ? ' (' + esc(activeAgent.name) + ')' : '';
+  const buttonsHtml =
+    '<span class="muted" style="font-size:12px;">Spotlight:</span>' +
+    '<button class="' + (focus === 'auto' ? 'active' : '') + '" onclick="override({type:\\'focus_agent\\',agentId:\\'auto\\'})">Auto' + autoSuffix + '</button>' +
+    agents.map(a => {
+      const selected = focus === a.id;
+      const star = a.hasSpotlight ? '★ ' : '';
+      const style = a.hasSpotlight ? ' style="border-color:' + esc(a.accent) + '"' : '';
+      return '<button class="' + (selected ? 'active' : '') + '"' + style + ' onclick="override({type:\\'focus_agent\\',agentId:\\'' + esc(a.id) + '\\'})">' + star + esc(a.name) + '</button>';
+    }).join('') +
+    '<button onclick="override({type:\\'cycle_spotlight\\'})">Swap</button>';
+
+  box.style.display = '';
+  box.innerHTML = buttonsHtml;
+  return buttonsHtml;
+}
+
 function renderVersusPanel(state) {
   const panel = document.getElementById('versus-panel');
   const agents = state.agents || [];
+  const focusHtml = renderSpotlightControls(state);
   if (!state.multiAgent) {
     panel.style.display = 'none';
     return;
   }
   panel.style.display = '';
 
-  const focusEl = document.getElementById('focus-controls');
   const focus = state.cameraFocus || 'auto';
-  focusEl.innerHTML =
-    '<span class="muted">Camera Spotlight:</span>' +
-    '<button class="' + (focus === 'auto' ? 'active' : '') + '" onclick="override({type:\\'focus_agent\\',agentId:\\'auto\\'})">Auto</button>' +
-    agents.map(a =>
-      '<button class="' + (focus === a.id ? 'active' : '') + '" onclick="override({type:\\'focus_agent\\',agentId:\\'' + esc(a.id) + '\\'})">' + esc(a.name) + '</button>'
-    ).join('');
+  document.getElementById('focus-controls').innerHTML = focusHtml;
 
   document.getElementById('agents-grid').innerHTML = agents.map(a => {
     const actionBtn = a.activeCoasterDraft
@@ -352,9 +684,15 @@ function renderVersusPanel(state) {
       : a.activeMenu
         ? '<button onclick="override({type:\\'cancel_build\\',agentId:\\'' + esc(a.id) + '\\'})">Cancel Menu</button>'
         : '';
-    return '<div class="agent-card" style="border-top-color:' + esc(a.accent) + '">' +
+    const locked = focus === a.id;
+    const spotlightPill = a.hasSpotlight
+      ? '<span class="badge ok" style="border-color:' + esc(a.accent) + '; color:' + esc(a.accent) + ';">★ Spotlight</span>'
+      : '';
+    const cardStyle = 'border-top-color:' + esc(a.accent) +
+      (a.hasSpotlight ? '; border-color:' + esc(a.accent) + '; box-shadow: 0 0 0 1px ' + esc(a.accent) : '');
+    return '<div class="agent-card" style="' + cardStyle + '">' +
       '<div class="agent-hdr">' +
-        '<strong>' + esc(a.name) + '</strong>' +
+        '<strong>' + esc(a.name) + ' ' + spotlightPill + '</strong>' +
         '<span class="badge ' + (a.connected ? 'ok' : 'warn') + '">' + (a.connected ? a.mode : 'offline') + '</span>' +
       '</div>' +
       '<div class="agent-stats">' +
@@ -364,6 +702,7 @@ function renderVersusPanel(state) {
       '</div>' +
       '<div class="row">' +
         '<label class="toggle" style="flex:1; padding:4px 8px;"><span>Chaos</span><input type="checkbox" ' + (a.chaosEnabled ? 'checked' : '') + ' onchange="saveAgentChaos(\\'' + esc(a.id) + '\\', this.checked)" /></label>' +
+        '<button onclick="override({type:\\'focus_agent\\',agentId:\\'' + esc(a.id) + '\\'})"' + (locked ? ' disabled' : '') + '>' + (locked ? 'In Spotlight' : 'Spotlight') + '</button>' +
         actionBtn +
       '</div>' +
     '</div>';
@@ -382,10 +721,13 @@ function renderVersusPanel(state) {
 
 function render(state) {
   currentState = state;
+  renderStreamDeck(state);
   const agents = state.agents || [];
   syncAgentSelects(agents);
   renderVersusPanel(state);
   renderMotor(state.motor || { state: 'off' }, state.settings.motorSpeed);
+  const bPause = document.getElementById('b-pause');
+  bPause.style.display = state.park && state.park.paused ? '' : 'none';
   const bNeuro = document.getElementById('b-neuro');
   if (state.multiAgent) {
     const up = agents.filter(a => a.connected).length;
@@ -405,6 +747,10 @@ function render(state) {
     document.getElementById('k-loan').textContent = state.park.loanFormatted;
     document.getElementById('k-weather').textContent = state.park.weather;
     document.getElementById('k-open').textContent = state.park.paused ? 'PAUSED' : (state.park.open ? 'OPEN' : 'CLOSED');
+  } else {
+    for (const id of ['k-cash', 'k-guests', 'k-rating', 'k-loan', 'k-weather', 'k-open']) {
+      document.getElementById(id).textContent = '--';
+    }
   }
 
   document.getElementById('t-chaos').checked = !!state.settings.chaosEnabled;
@@ -451,7 +797,7 @@ function render(state) {
 }
 
 async function saveAgentChaos(agentId, checked) {
-  const res = await fetch('/api/settings', {
+  const res = await apiFetch('/api/settings', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ agentId, chaosEnabled: checked }),
@@ -464,7 +810,7 @@ async function saveAgentChaos(agentId, checked) {
 async function saveSettings(motorMoved) {
   const slider = document.getElementById('t-motor');
   if (motorMoved) slider.blur();
-  const res = await fetch('/api/settings', {
+  const res = await apiFetch('/api/settings', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify({
@@ -485,7 +831,7 @@ async function sendNudge(e) {
   if (!inp.value.trim()) return;
   const sel = document.getElementById('nudge-agent');
   const agentId = currentState && currentState.multiAgent ? sel.value : undefined;
-  await fetch('/api/nudge', {
+  await apiFetch('/api/nudge', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ message: inp.value, ...(agentId ? { agentId } : {}) }),
@@ -494,23 +840,39 @@ async function sendNudge(e) {
 }
 
 async function override(cmd) {
-  await fetch('/api/override', {
+  const res = await apiFetch('/api/override', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify(cmd),
   });
+  const out = await res.json().catch(() => null);
+  if (out && out.ok === false && out.message) {
+    showNotice(out.message, true);
+  }
 }
 
 function connectWs() {
+  if (wsConn) {
+    try { wsConn.close(); } catch {}
+  }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(proto + '//' + location.host + '/ws');
+  const token = getToken();
+  const qs = token ? '?token=' + encodeURIComponent(token) : '';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws' + qs);
+  wsConn = ws;
   ws.onmessage = (ev) => {
     try { render(JSON.parse(ev.data)); } catch {}
   };
-  ws.onclose = () => setTimeout(connectWs, 1000);
+  ws.onclose = (ev) => {
+    if (ev.code === 1008) {
+      showAuthBar(true);
+      return;
+    }
+    setTimeout(connectWs, 1000);
+  };
 }
 
-fetch('/api/state').then(r => r.json()).then(render);
+apiFetch('/api/state').then(r => r.json()).then(render).catch(() => {});
 connectWs();
 </script>
 </body>
@@ -547,16 +909,24 @@ export function renderOverlayHtml(): string {
   <div id="ov-lines"></div>
 </div>
 <script>
+function getToken() {
+  return new URLSearchParams(location.search).get('token') || '';
+}
 function render(s) {
-  if (s.multiAgent && Array.isArray(s.agents) && s.agents.length > 0) {
-    document.getElementById('ov-title').textContent = s.agents.map(a => a.name + ' (' + a.mode + ')').join(' vs ');
+  if (!s.park && s.stream && s.stream.canControlLifecycle) {
+    document.getElementById('ov-title').textContent = 'Neuro-Coaster · ' + (s.stream.phase || 'standby').toUpperCase();
+    document.getElementById('ov-kpis').textContent = 'Standby — waiting for stream start';
+  } else if (s.multiAgent && Array.isArray(s.agents) && s.agents.length > 0) {
+    const spotAgent = s.agents.find(a => a.id === s.spotlightAgentId);
+    const spotTag = spotAgent ? ' · ★ ' + spotAgent.name : '';
+    document.getElementById('ov-title').textContent = s.agents.map(a => a.name + ' (' + a.mode + ')').join(' vs ') + spotTag;
     const score = s.agents.map(a => a.name + ': ' + a.ridesOwned + ' rides · ' + a.totalProfitFormatted).join(' | ');
     document.getElementById('ov-kpis').textContent = (s.park ? s.park.cashFormatted + ' | G:' + s.park.guests + ' · ' : '') + score;
   } else {
     document.getElementById('ov-title').textContent = 'Neuro-Coaster · ' + s.mode;
     if (s.park) {
       document.getElementById('ov-kpis').textContent =
-        s.park.name + ' | ' + s.park.cashFormatted + ' | Guests: ' + s.park.guests + ' | Rating: ' + s.park.rating;
+        s.park.name + ' | ' + s.park.cashFormatted + ' | Guests: ' + s.park.guests + ' | Rating: ' + s.park.rating + (s.park.paused ? ' | PAUSED' : '');
     }
   }
   const lines = s.activeCoasterDraft
@@ -574,11 +944,17 @@ function render(s) {
 }
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(proto + '//' + location.host + '/ws');
+  const token = getToken();
+  const qs = token ? '?token=' + encodeURIComponent(token) : '';
+  const ws = new WebSocket(proto + '//' + location.host + '/ws' + qs);
   ws.onmessage = (e) => { try { render(JSON.parse(e.data)); } catch {} };
   ws.onclose = () => setTimeout(connect, 1000);
 }
-fetch('/api/state').then(r => r.json()).then(render);
+const tok = getToken();
+fetch('/api/state', tok ? { headers: { 'Authorization': 'Bearer ' + tok } } : {})
+  .then(r => r.json())
+  .then(render)
+  .catch(() => {});
 connect();
 </script>
 </body>

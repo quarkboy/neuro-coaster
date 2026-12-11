@@ -2,7 +2,7 @@
 
 OpenRCT2 (`v0.5.7`) + Neuro SDK v1 integration allowing Neuro-sama (or Gary / built-in `MockDirector`) to build, finance, staff, and manage a *RollerCoaster Tycoon 2* park live on stream.
 
-**Status:** Phases 1, 1.5 and 2 are complete and verified. Phase 3 is in progress: landscaping (`furnish_area`, `decorate_area`, `terraform_zone`), colour themes and two-station transport rides are built; spatial attractors and dueling coasters are partial; multiplayer is not started.
+**Status:** Phases 1, 1.5, 2, and 3 are complete and verified. Phase 4 is underway, adding deeper native-window cursor flows (`ride_voucher` campaigns, guest pickup/placement, and native `clear_scenery`/`land`/`water`/`scenery` landscaping windows).
 
 New here? [docs/overview.md](docs/overview.md) explains the project in plain language.
 
@@ -22,7 +22,7 @@ You can fetch and extract the pinned OpenRCT2 `v0.5.7` AppImage into `./vendor/o
 
 ### Patched OpenRCT2 build
 
-The virtual cursor needs a patch to OpenRCT2's UI, so the game is built from source. On the patched build the director's cursor is the game's pointer while it builds: it opens New Ride, picks the ride or design, rotates and places it, places the entrance and exit, and lays paths with the Footpaths tool. Management goes the same way: prices, renames, opening and closing, demolishing, hiring and firing staff, the loan, research and marketing are done in the ride, staff, finances and park windows. [docs/window-audit.md](docs/window-audit.md) lists every control the cursor can operate and which of them Neuro cannot reach yet. On a stock build the same plans are carried out as direct game actions. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
+The virtual cursor needs a patch to OpenRCT2's UI, so the game is built from source. On the patched build the director's cursor is the game's pointer while it builds: it opens New Ride, picks the ride or design, rotates and places it, places the entrance and exit, and lays paths with the Footpaths tool. Management and landscaping go the same way: prices, renames, opening and closing, demolishing, hiring and firing staff, the loan, research, marketing (including ride vouchers), guest pickup/placement, and native Clear Scenery / Land / Water / Scenery tools operate the game's own windows. [docs/window-audit.md](docs/window-audit.md) lists every control the cursor can operate and which of them Neuro cannot reach yet. On a stock build the same plans are carried out as direct game actions. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
 
 ```bash
 ./scripts/build-openrct2.sh     # clones v0.5.7, applies openrct2/patches/*.patch, builds into vendor/openrct2-build/
@@ -59,7 +59,19 @@ Play with the deterministic local director without an external Neuro SDK server:
 npm start -- watch --mock
 ```
 
-### 3. Headless Scenario Benchmark
+### 3. Remote Stream Control Console
+
+Start the web console on its own so you can remotely configure, **Start / Stop / Restart** OpenRCT2, **Pause / Resume**, and switch **1x / 2x / 4x / 8x** simulation speeds from any browser:
+
+```bash
+# Localhost only:
+npm run console
+
+# Remote LAN / VPN access with bearer token protection:
+npm run console -- --console-host=0.0.0.0 --console-token=your-secret-token
+```
+
+### 4. Headless Scenario Benchmark
 
 Run the deterministic multi-day headless scenario benchmark and print the scorecard:
 
@@ -76,7 +88,10 @@ Run `npm start -- help` for all options. Common flags:
 - `--scenario=<path>`: Path to a `.SC6` / `.park` scenario file
 - `--sdk=<ws://...>`: Neuro SDK WebSocket URL (default `ws://127.0.0.1:8000`)
 - `--mock`: Use built-in deterministic `MockDirector`
+- `--console-host=<ip>`: Streamer Web Console bind address (default `127.0.0.1`; set `0.0.0.0` or `CONSOLE_HOST` for remote access)
 - `--console-port=<port>`: Streamer Web Console port (default `4185`)
+- `--console-token=<tok>`: Optional bearer token (or `CONSOLE_TOKEN`) protecting `/api/*` and `/ws`
+- `--autostart` / `--headless`: For the `console` command, auto-launch on startup or default to headless mode
 - `--chaos`: Enable optional `guest_action`
 - `--no-hud`: Start with the in-window retro HUD hidden
 - `--no-auto-camera`: Disable periodic auto-director camera panning
@@ -85,10 +100,10 @@ Run `npm start -- help` for all options. Common flags:
 
 ## Streamer Console & Overlay
 
-When running `watch` or `headless`:
+When running `console`, `watch`, or `headless`:
 
-- **Streamer Web Console:** `http://127.0.0.1:4185`. Besides the toggles and overrides it has a **Cursor Speed** slider (Instant, then 0.25x to 3x; it takes effect on the next cursor movement, mid-build included) and a **Cursor** badge: *working* while a build or a window is being operated, *ready* in between, *instant* at speed 0, and *off* with the reason on a stock or headless game
-- **OBS Browser Source Overlay:** `http://127.0.0.1:4185/overlay`
+- **Streamer Web Console:** `http://127.0.0.1:4185` (or your LAN IP when using `--console-host=0.0.0.0`). Supports remote **Start / Stop / Restart** of OpenRCT2 (with scenario, GUI/headless, single/versus, and Mock/Neuro SDK selection), **Pause / Resume**, one-click **1x / 2x / 4x / 8x** simulation speed buttons, a **Cursor Speed** slider (Instant, then 0.25x to 3x), a **Cursor** badge (*working*, *ready*, *instant*, *off*), agent nudges, and versus spotlight controls
+- **OBS Browser Source Overlay:** `http://127.0.0.1:4185/overlay` (append `?token=...` when `CONSOLE_TOKEN` is set)
 - **In-Window Retro HUD:** Toggleable native OpenRCT2 window inside the game UI
 
 ## Repository Layout
@@ -103,7 +118,7 @@ When running `watch` or `headless`:
   - `solver/`: pure planners that turn a grid into `BuildPlan`s (sites, A\* paths, flat rides, `.td6` coasters, path extensions, furnishing, scenery, terraforming, colour themes)
   - `coaster/`: the custom coaster builder: macro element catalog, 3D return-to-station router, diagnostics and fixes, station sites, the live `CoasterDraftSession`, spatial attractors, dueling helpers and the two-station transport route planner
   - `stage/`: camera, tile highlight, and build pacing (headless and GUI implementations)
-  - `motor/`: the virtual cursor: kinematics, the serialized `MotorEngine`, gesture `Choreographer`, `MotorStage`, `UiBuild`, which builds rides, stalls, prebuilt designs and paths by clicking through the game's own windows, `UiManagement`, which does the same for ride, staff and money changes, and `controls.ts`, the registry of window controls behind `npm run audit:windows`
+  - `motor/`: the virtual cursor: kinematics, the serialized `MotorEngine`, gesture `Choreographer`, `MotorStage`, `UiBuild` (rides, stalls, prebuilt designs, paths), `UiManagement` (ride, staff, guest, and money windows), `UiLandscaping` (`clear_scenery`, `land`, `water`, and `scenery` windows), and `controls.ts`, the registry of window controls behind `npm run audit:windows`
   - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine (`live-engine.ts` facade over `live/`), build executor, auto-camera, `MockDirector`
   - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
 - `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)

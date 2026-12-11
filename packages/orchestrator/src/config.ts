@@ -24,7 +24,9 @@ export interface AppConfig {
   ipcPort: number;
   hostPort: number;
   neuroSdkWsUrl: string;
+  consoleHost: string;
   consolePort: number;
+  consoleToken?: string;
   defaultScenario: string;
   /** Starting pace of the on-screen cursor (`MOTOR_SPEED`): 1 is human speed, 0 skips the motion. */
   motorSpeed: number;
@@ -157,8 +159,13 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     hostPort: overrides.hostPort ?? parseIntOrDefault(read("HOST_PORT"), 11799),
     neuroSdkWsUrl:
       overrides.neuroSdkWsUrl ?? read("NEURO_SDK_WS_URL") ?? "ws://127.0.0.1:8000",
+    consoleHost: overrides.consoleHost ?? read("CONSOLE_HOST") ?? "127.0.0.1",
     consolePort:
       overrides.consolePort ?? parseIntOrDefault(read("CONSOLE_PORT"), 4185),
+    ...(() => {
+      const token = (overrides.consoleToken ?? read("CONSOLE_TOKEN"))?.trim();
+      return token ? { consoleToken: token } : {};
+    })(),
     defaultScenario,
     motorSpeed: overrides.motorSpeed ?? (read("MOTOR_SPEED") ? parseMotorSpeedText(read("MOTOR_SPEED")!, "MOTOR_SPEED") : 1),
   };

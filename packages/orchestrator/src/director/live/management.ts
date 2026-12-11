@@ -332,16 +332,18 @@ export async function guestAction(
     if (!target) {
       return { ok: false, message: guestMessages.noPathInZone(zone.name) };
     }
-    const res = await ctx.client.executeBatch([
-      {
-        action: "peeppickup",
-        args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 },
-      },
-      {
-        action: "peeppickup",
-        args: { type: PeepPickupType.PLACE, id: guest.id, x: target.x, y: target.y, z: target.z, playerId: 0 },
-      },
-    ]);
+    const res = await ctx.scenes.scene("guest move", () =>
+      ctx.scenes.act([
+        {
+          action: "peeppickup",
+          args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 },
+        },
+        {
+          action: "peeppickup",
+          args: { type: PeepPickupType.PLACE, id: guest.id, x: target.x, y: target.y, z: target.z, playerId: 0 },
+        },
+      ]),
+    );
     return res.completedCount === 2
       ? { ok: true, message: guestMessages.moved(guest.name, zone.name) }
       : { ok: false, message: guestMessages.moveFailed(describeEngineError(res.results)) };
@@ -351,16 +353,18 @@ export async function guestAction(
   if (!water) {
     return { ok: false, message: guestMessages.noWater() };
   }
-  const res = await ctx.client.executeBatch([
-    {
-      action: "peeppickup",
-      args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 },
-    },
-    {
-      action: "peeppickup",
-      args: { type: PeepPickupType.PLACE, id: guest.id, x: water.x, y: water.y, z: water.z, playerId: 0 },
-    },
-  ]);
+  const res = await ctx.scenes.scene("guest drop", () =>
+    ctx.scenes.act([
+      {
+        action: "peeppickup",
+        args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 },
+      },
+      {
+        action: "peeppickup",
+        args: { type: PeepPickupType.PLACE, id: guest.id, x: water.x, y: water.y, z: water.z, playerId: 0 },
+      },
+    ]),
+  );
   return res.completedCount === 2
     ? { ok: true, message: guestMessages.dropped(guest.name) }
     : { ok: false, message: guestMessages.dropFailed(describeEngineError(res.results)) };

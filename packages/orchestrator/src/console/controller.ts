@@ -59,6 +59,7 @@ export interface AgentConsoleState {
   mode: string;
   chaosEnabled: boolean;
   autoPauseOnModal: boolean;
+  hasSpotlight: boolean;
   ridesOwned: number;
   totalCustomers: number;
   totalProfitTenths: number;
@@ -77,13 +78,48 @@ export interface ReservationConsoleSummary {
   expiresInSec: number;
 }
 
+export type StreamPhase = "stopped" | "starting" | "running" | "stopping" | "error";
+
+export interface StreamLaunchConfig {
+  scenarioPath: string;
+  headless: boolean;
+  versus: boolean;
+  mock: boolean;
+  mockEvil: boolean;
+  neuroWsUrl: string;
+  evilWsUrl: string;
+  thinkMs: number;
+  chaosEnabled: boolean;
+  hudVisible: boolean;
+  autoCamera: boolean;
+  autoPauseOnModal: boolean;
+  motorSpeed: number;
+  gameSpeed: GameSpeed;
+}
+
+export interface StreamScenarioOption {
+  name: string;
+  path: string;
+}
+
+export interface StreamLifecycleSnapshot {
+  phase: StreamPhase;
+  canControlLifecycle: boolean;
+  startedAt: number | null;
+  lastError: string | null;
+  config: StreamLaunchConfig;
+  scenarios: StreamScenarioOption[];
+}
+
 export interface ConsoleStateSnapshot {
   multiAgent: boolean;
   cameraFocus: string;
+  spotlightAgentId: string | null;
   neuroConnected: boolean;
   motor: MotorStatus;
   mode: string;
   settings: SessionSettings;
+  stream?: StreamLifecycleSnapshot;
   agents: AgentConsoleState[];
   players: Array<{ id: number; name: string }>;
   reservations: ReservationConsoleSummary[];
@@ -126,7 +162,25 @@ export type OverrideCommand =
   | { type: "hire_mechanic"; agentId?: string }
   | { type: "open_park"; agentId?: string }
   | { type: "toggle_pause"; agentId?: string }
-  | { type: "focus_agent"; agentId: string };
+  | { type: "set_paused"; paused: boolean; agentId?: string }
+  | { type: "set_speed"; speed: GameSpeed; agentId?: string }
+  | { type: "focus_agent"; agentId: string }
+  | { type: "cycle_spotlight" };
+
+export interface ConsoleBackend {
+  getStateSnapshot(): ConsoleStateSnapshot;
+  onStateChange(listener: (state: ConsoleStateSnapshot) => void): () => void;
+  updateSettings(
+    patch: Partial<Record<keyof SessionSettings, unknown>> & { cameraFocus?: unknown },
+    agentId?: string,
+  ): Promise<ConsoleStateSnapshot>;
+  sendNudge(message: string, agentId?: string): { ok: boolean };
+  runOverride(cmd: OverrideCommand): Promise<ActionExecutionFeedback>;
+  startGame?(patch?: Partial<StreamLaunchConfig>): Promise<ActionExecutionFeedback>;
+  stopGame?(): Promise<ActionExecutionFeedback>;
+  restartGame?(patch?: Partial<StreamLaunchConfig>): Promise<ActionExecutionFeedback>;
+  dispose?(): void;
+}
 
 export interface ManagedAgent {
   id: string;
@@ -147,6 +201,7 @@ export interface SessionControllerOptions {
   cameraFocus?: {
     get(): string;
     set(target: string): void;
+    getActiveHolder?(): string | null;
   };
   /** Live soft-reservation readout for the console. */
   getReservations?: () => ReservationConsoleSummary[];
@@ -193,11 +248,15 @@ function toMenuSnapshot(menu: PlacementMenu | null): AgentActiveMenuSnapshot | n
  * to render, settings to change, and overrides to run. Overrides go through
  * the director so they take their turn with Neuro's actions.
  */
-export class SessionController {
+export class SessionController implements ConsoleBackend {
   private readonly director: ParkDirector;
   private readonly settings: SettingsStore;
   private readonly agents: Array<Required<ManagedAgent>>;
-  private readonly cameraFocusControl: { get(): string; set(target: string): void };
+  private readonly cameraFocusControl: {
+    get(): string;
+    set(target: string): void;
+    getActiveHolder?: () => string | null;
+  };
   private readonly getReservations: () => ReservationConsoleSummary[];
   private readonly getPlayers: () => Array<{ id: number; name: string }>;
   private listeners = new Set<(state: ConsoleStateSnapshot) => void>();
@@ -325,6 +384,10 @@ export class SessionController {
       };
     });
 
+    const focus = this.cameraFocusControl.get();
+    const activeHolder = focus !== "auto" ? focus : (this.cameraFocusControl.getActiveHolder?.() ?? null);
+    const singleAgent = this.agents.length === 1;
+
     const agentStates: AgentConsoleState[] = this.agents.map((agent) => {
       const agentSettings = agent.settings.get();
       const menu = toMenuSnapshot(agent.director.getActiveMenu());
@@ -341,6 +404,7 @@ export class SessionController {
         mode: agent.director.getMode(),
         chaosEnabled: agentSettings.chaosEnabled,
         autoPauseOnModal: agentSettings.autoPauseOnModal,
+        hasSpotlight: singleAgent || activeHolder === agent.id,
         ridesOwned: ownedRides.length,
         totalCustomers,
         totalProfitTenths,
@@ -364,7 +428,8 @@ export class SessionController {
 
     return {
       multiAgent: this.agents.length > 1,
-      cameraFocus: this.cameraFocusControl.get(),
+      cameraFocus: focus,
+      spotlightAgentId: this.agents.length > 1 ? activeHolder : (this.agents[0]?.id ?? null),
       neuroConnected: primaryState.connected,
       motor: this.getMotorStatus(),
       mode: primaryState.mode,
@@ -466,25 +531,41 @@ export class SessionController {
     return result;
   }
 
-  private dispatchOverride(cmd: OverrideCommand): Promise<ActionExecutionFeedback> {
+  private async dispatchOverride(cmd: OverrideCommand): Promise<ActionExecutionFeedback> {
+    if (cmd.type === "cycle_spotlight") {
+      if (this.agents.length === 0) {
+        return { ok: false, message: "No agents available." };
+      }
+      const focus = this.cameraFocusControl.get();
+      const current = focus !== "auto" ? focus : (this.cameraFocusControl.getActiveHolder?.() ?? null);
+      const idx = this.agents.findIndex((a) => a.id === current);
+      const next = this.agents[(idx + 1) % this.agents.length]!;
+      return this.dispatchOverride({ type: "focus_agent", agentId: next.id });
+    }
+
     if (cmd.type === "focus_agent") {
       if (cmd.agentId === "auto") {
         this.cameraFocusControl.set("auto");
-        return Promise.resolve({ ok: true, message: "Camera focus set to auto." });
+        return { ok: true, message: "Camera spotlight set to auto." };
       }
       const target = this.resolveAgent(cmd.agentId);
       if (!target) {
-        return Promise.resolve({ ok: false, message: `Unknown agent "${cmd.agentId}".` });
+        return { ok: false, message: `Unknown agent "${cmd.agentId}".` };
       }
       this.cameraFocusControl.set(target.id);
+      const draftRideId = target.director.getActiveCoasterDraft()?.rideId;
+      const worldRides = target.director.getWorldView()?.rides ?? [];
       const owned = target.director.getOwnedRideIds();
-      const firstRideId = [...owned][0];
-      if (firstRideId !== undefined) {
-        return target.director.runOperatorAction(`Focus ${target.name}`, (engine, world) =>
-          engine.focusCamera({ targetType: "ride", targetId: firstRideId, world }),
+      const latestOwnedWorldRideId = worldRides
+        .filter((r) => (r.owner?.kind === "agent" && r.owner.id === target.id) || owned.has(r.id))
+        .at(-1)?.id;
+      const focusRideId = draftRideId ?? latestOwnedWorldRideId ?? [...owned].at(-1);
+      if (focusRideId !== undefined) {
+        return target.director.runOperatorAction(`Spotlight ${target.name}`, (engine, world) =>
+          engine.focusCamera({ targetType: "ride", targetId: focusRideId, world }),
         );
       }
-      return Promise.resolve({ ok: true, message: `Camera focus locked on ${target.name}.` });
+      return { ok: true, message: `Spotlight locked on ${target.name}.` };
     }
 
     const target = this.resolveAgent(cmd.agentId) ?? this.resolvePrimaryAgent();
@@ -511,8 +592,19 @@ export class SessionController {
         return director.runOperatorAction("Open park", (engine) => engine.setParkOpen(true));
       case "toggle_pause":
         return director.runOperatorAction("Pause", (engine, world) => engine.setPaused(!world.snapshot.paused));
+      case "set_paused":
+        return director.runOperatorAction(cmd.paused ? "Pause" : "Resume", (engine) =>
+          engine.setPaused(Boolean(cmd.paused)),
+        );
+      case "set_speed": {
+        if (!isGameSpeed(cmd.speed)) {
+          return { ok: false, message: "Invalid game speed (expected 1..4)." };
+        }
+        await this.settings.update({ gameSpeed: cmd.speed });
+        return director.runOperatorAction("Game speed", (engine) => engine.setGameSpeed(cmd.speed));
+      }
       default:
-        return Promise.resolve({ ok: false, message: "Unknown override command." });
+        return { ok: false, message: "Unknown override command." };
     }
   }
 }

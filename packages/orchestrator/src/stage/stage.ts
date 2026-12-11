@@ -87,6 +87,16 @@ export interface Stage {
   /** Ends a scene of `performActions` calls: puts away what they left on screen. */
   settle?(): Promise<void>;
 
+  /**
+   * Executes staged landscaping / drafting steps through native windows when
+   * possible, falling back to `presentBuildStep` + direct actions per step.
+   */
+  performAreaSteps?(
+    steps: readonly BuildStep[],
+    stopOnError: boolean,
+    signal?: AbortSignal,
+  ): Promise<ExecuteBatchResult>;
+
   /** Opens a ride window on a chosen tab (`main`, `colour`, or `measurements`) for the audience. */
   inspectRide?(rideId: number, page?: RideInspectPage, holdMs?: number, signal?: AbortSignal): Promise<void>;
 

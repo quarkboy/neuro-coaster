@@ -88,7 +88,7 @@ export interface MultiAgentSession {
   close(): Promise<void>;
 }
 
-interface SpotlightLease {
+export interface SpotlightLease {
   getFocus(): string;
   getHolder(): string | null;
   acquire(agentId: string): () => void;
@@ -156,6 +156,20 @@ export class ScopedStage implements Stage {
       return this.sharedStage.performActions(calls, stopOnError, signal);
     }
     return this.ipc.executeBatch(calls, stopOnError);
+  }
+
+  performAreaSteps(
+    steps: readonly BuildStep[],
+    stopOnError: boolean,
+    signal?: AbortSignal,
+  ): Promise<ExecuteBatchResult> {
+    if (this.hasSpotlight() && this.sharedStage.performAreaSteps) {
+      return this.sharedStage.performAreaSteps(steps, stopOnError, signal);
+    }
+    return this.ipc.executeBatch(
+      steps.map((s) => s.call),
+      stopOnError,
+    );
   }
 
   async settle(): Promise<void> {
@@ -226,18 +240,23 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
   let cameraFocus = "auto";
   let spotlightHolder: string | null = null;
   let spotlightDepth = 0;
+  let notifyLeaseChange = (): void => {};
 
   const lease: SpotlightLease = {
     getFocus: () => cameraFocus,
     getHolder: () => spotlightHolder,
     acquire: (agentId: string) => {
-      if (spotlightHolder === null) {
+      const prevHolder = spotlightHolder;
+      if (spotlightHolder === null || cameraFocus === agentId) {
         spotlightHolder = agentId;
-        spotlightDepth = 1;
+        spotlightDepth = spotlightHolder === prevHolder ? spotlightDepth + 1 : 1;
       } else if (spotlightHolder === agentId) {
         spotlightDepth++;
       } else {
         return () => {};
+      }
+      if (spotlightHolder !== prevHolder) {
+        notifyLeaseChange();
       }
       let released = false;
       return () => {
@@ -245,7 +264,10 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
         released = true;
         if (spotlightHolder === agentId) {
           spotlightDepth = Math.max(0, spotlightDepth - 1);
-          if (spotlightDepth === 0) spotlightHolder = null;
+          if (spotlightDepth === 0) {
+            spotlightHolder = null;
+            notifyLeaseChange();
+          }
         }
       };
     },
@@ -331,9 +353,15 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     })),
     cameraFocus: {
       get: () => cameraFocus,
+      getActiveHolder: () => spotlightHolder,
       set: (target: string) => {
         if (target === "auto" || agents.some((a) => a.id === target)) {
           cameraFocus = target;
+          if (target !== "auto" && spotlightHolder !== null && spotlightHolder !== target) {
+            spotlightHolder = null;
+            spotlightDepth = 0;
+          }
+          notifyLeaseChange();
         }
       },
     },
@@ -378,8 +406,12 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     const world = agents[0]?.director.getWorldView();
     if (!world || closed) return;
     const snap = controller.getStateSnapshot();
+    const spotlightLabel =
+      snap.spotlightAgentId
+        ? (snap.agents.find((a) => a.id === snap.spotlightAgentId)?.name ?? snap.spotlightAgentId)
+        : "Auto";
     const scoreboardLines = snap.agents.map(
-      (a) => `${a.name} [${a.mode}] ${a.ridesOwned}R ${a.totalProfitFormatted}`,
+      (a) => `${a.hasSpotlight ? "* " : ""}${a.name} [${a.mode}] ${a.ridesOwned}R ${a.totalProfitFormatted}`,
     );
     const activityLines = snap.activity
       .slice(0, 4)
@@ -387,7 +419,7 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     try {
       await primaryIpc.updateHud({
         mode: agents.find((a) => a.director.getMode() !== "PARK_DIRECTOR")?.director.getMode() ?? "PARK_DIRECTOR",
-        status: snap.agents.map((a) => `${a.name}:${a.ridesOwned}R`).join(" vs "),
+        status: `${snap.agents.map((a) => `${a.name}:${a.ridesOwned}R`).join(" vs ")} | Spotlight: ${spotlightLabel}`,
         kpiLine: `${world.snapshot.parkName} | ${formatDollars(world.snapshot.cash)} | G:${world.snapshot.guests} | R:${world.snapshot.rating}`,
         lines: [...scoreboardLines, "---", ...activityLines],
         visible: settings.get().hudVisible,
@@ -395,6 +427,12 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     } catch {
       // HUD sync is best-effort.
     }
+  };
+
+  notifyLeaseChange = () => {
+    if (closed) return;
+    controller.broadcastState();
+    void syncSharedHud();
   };
 
   const findEventOwnerAgent = (rideId: number | undefined): ManagedAgentHandle => {

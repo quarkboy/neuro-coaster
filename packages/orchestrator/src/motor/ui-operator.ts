@@ -280,7 +280,7 @@ export class UiOperator {
     kind: MotorWindowKind,
     number: number | undefined,
     key: string,
-    entry: Pick<MotorLocateParams, "index" | "text" | "value">,
+    entry: Pick<MotorLocateParams, "index" | "text" | "value" | "terrainSurface">,
     signal: AbortSignal,
   ): Promise<boolean> {
     const { engine, choreographer } = this;

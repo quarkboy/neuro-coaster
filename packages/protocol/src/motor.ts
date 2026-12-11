@@ -313,6 +313,8 @@ export interface MotorUiState {
   textInput: { text: string; maxLength: number } | null;
   /** Game speed, 1 (normal) to 4, or 8 for hyper speed. */
   speed: number;
+  /** Land window state: current brush size and selected surface object index (`-1` when none). */
+  land?: { size: number; surface: number };
   errorOpen: boolean;
   placement: { z: number; pathSlope: number } | null;
 }
@@ -354,6 +356,13 @@ export interface MotorLocateParams {
   legacy?: boolean;
   /** `dropdown`, while the toolbar's view menu is open: the entry of a see-through option. */
   viewOption?: MotorSeeThrough;
+  /** `dropdown`, while Land's surface style dropdown is open: terrain surface object index. */
+  terrainSurface?: number;
+  /** `scenery`: scenery type (`SceneryType`) and object entry index. */
+  sceneryType?: number;
+  sceneryObject?: number;
+  /** `scenery`: locate the group tab owning the item instead of its grid tile. */
+  tab?: boolean;
   /** Scroll the list so the entry can be clicked. */
   scroll?: boolean;
 }

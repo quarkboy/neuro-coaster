@@ -22,10 +22,10 @@ Phase 3 is in progress. Milestone numbers refer to [phase-3-plan.md](phase-3-pla
 
 | Milestone | Status | Summary |
 |---|---|---|
-| 3.1 Upkeep, scenery, terraforming | Done, with rough edges | All three actions are registered, planned by pure functions and tested offline and live. Each edit is shown with its tool cursor, though not through the game's own windows. The Excitement delta rarely appears. |
+| 3.1 Upkeep, scenery, terraforming | Done | All three actions are registered, planned by pure functions and tested offline and live. Supported square/single-tile edits run through the native `clear_scenery`, `land`, `water`, and `scenery` windows (`UiLandscaping`), falling back cleanly on non-square shapes or unsupported removals. The Excitement delta rarely appears. |
 | 3.2 Transport, attractors, dueling | Partly done | Two-station transport loops work (Monorail verified live). Attractors and dueling are heuristic labels, not the verified, simulated features PLAN.md describes. |
 | 3.3 Colour themes, motor-driven coaster building | Done | Themes work on `choose_site` and `finish_coaster`. Draft pieces, fixes and tuning all go through the stage. |
-| 3.4 Multiplayer and twin-Neuro | Done | IPC v11 edit attribution, ride ownership, TTL/disconnect-safe soft site reservations, `createMultiAgentSession` (`ScopedStage`), CLI `--versus`/`--attach`, and multi-agent Versus console + `/overlay` (verified offline & live headless). |
+| 3.4 Multiplayer and twin-Neuro | Done | IPC v12 edit attribution, ride ownership, TTL/disconnect-safe soft site reservations, `createMultiAgentSession` (`ScopedStage`), CLI `--versus`/`--attach`, and multi-agent Versus console + `/overlay` (verified offline & live headless). |
 
 Milestone 3.4 is wholly outstanding and 3.2 is partly delivered. PLAN.md marks what is unbuilt as *(planned)*. When a feature lands, remove its marker and update the milestone's open list in phase-3-plan.md in the same change.
 
@@ -75,7 +75,7 @@ orchestrator (Node 22, runs TypeScript directly)
      ├─ world/world-model        map cache kept fresh by plugin dirty events (with actor attribution)
      ├─ bridge/ipc-client        typed NDJSON client; bridge/launcher starts the game
      └─ console/*                streamer web console and overlay (single & Versus multi-agent)
-        │ TCP 127.0.0.1:11753, NDJSON, protocol v11
+        │ TCP 127.0.0.1:11753, NDJSON, protocol v12
         ▼
 plugin (packages/plugin, bundled to dist/plugin/neuro-coaster.js, ES2020)
   main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ multiplayer.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts
@@ -216,12 +216,12 @@ Optional `Stage` methods mark what only the motor can do: `beginBuild`, `perform
 
 `stage/run-steps.ts` holds `executeStagedSteps`, which runs steps that are not part of a `BuildPlan` (coaster draft pieces, landscaping): the stage presents each step, then it executes; an instant stage gets one batch.
 
-Inside `motor/`: `engine.ts` serialises cursor work, `choreographer.ts` composes gestures, `ui-operator.ts` operates widgets, `ui-builder.ts` builds plans through the game's windows, `ui-management.ts` performs management actions through windows, and `controls.ts` is the registry behind [window-audit.md](window-audit.md).
+Inside `motor/`: `engine.ts` serialises cursor work, `choreographer.ts` composes gestures, `ui-operator.ts` operates widgets, `ui-builder.ts` builds plans through the game's windows, `ui-management.ts` performs management actions through windows, `ui-landscaping.ts` operates `clear_scenery`/`land`/`water`/`scenery` windows, and `controls.ts` is the registry behind [window-audit.md](window-audit.md).
 
 ### 4.8 Session, console, bench, scripts
 
-- `session/session.ts`, `session/multi-session.ts`: `createSession()` (single-agent) and `createMultiAgentSession()` (Twin-Neuro `--versus` with `ScopedStage` cursor/camera spotlight arbitration) construct and wire everything. `settings.ts` (beside `config.ts`) holds operator settings that components subscribe to, and `errors.ts` holds `errorText`.
-- `console/`: HTTP and WebSocket server, controller, and the single-file UI in `ui.html.ts`.
+- `session/session.ts`, `session/multi-session.ts`, `session/stream-manager.ts`: `createSession()` (single-agent), `createMultiAgentSession()` (Twin-Neuro `--versus` with `ScopedStage` cursor/camera spotlight arbitration), and `StreamManager` (remote Start/Stop/Restart stream lifecycle for the web console) construct and wire everything. `settings.ts` (beside `config.ts`) holds operator settings that components subscribe to (`consoleHost`/`consoleToken`), and `errors.ts` holds `errorText`.
+- `console/`: HTTP and WebSocket server (`server.ts`, with optional bearer token auth and `/api/game/{start,stop,restart}`), `controller.ts` (`SessionController` + `ConsoleBackend`), and the single-file UI in `ui.html.ts` (Stream Control Deck, Pause/Speed controls, HUD/Versus controls).
 - `bench/runner.ts`: the headless scorecard run.
 - `scripts/`: `doctor.ts` (environment check), `build-openrct2.sh` (patched build), `setup-openrct2.sh`, `motor-selftest.sh`, `gary.sh`, `window-audit.ts`.
 
@@ -327,7 +327,7 @@ Unbuilt features are listed in §1. This section is what remains in the code tha
 
 ### Behaviour to know about
 
-- **Landscaping is not done through the game's windows.** `runAreaPlan` shows each edit with its tool cursor and then runs it as a direct game action. `motor/ui-builder.ts` could perform these through the Scenery and Land windows, as it does for rides. The cursor path has not been watched on the patched build.
+- **Landscaping drives native windows with clean fallbacks.** `UiLandscaping` (`performAreaSteps` on `MotorStage`) drives `clear_scenery`, `land` (`mountain_mode`, `paint_mode`, `size`, `floor`), `water` (`size`), and `scenery` (tab + grid selection) windows for supported single-tile and square patches (`FakeGame`-verified), falling back cleanly to direct execution for non-square `surfacesetstyle` zones or `footpathadditionremove`. Live visual watching under Xvfb has not been run yet.
 - **Two meanings of "water".** `hasWater` in `world/tile-grid.ts` (water level above the land) is what terraforming, attractors and the drowning-crisis lookup use. `isClearForBuilding` and `effectiveGroundZ` treat any water level as water, deliberately: they err towards not building.
 - **The first `get_ride_tracks` call scans the map.** The plugin keeps placed track in a per-tile cache (`refreshTrackCache` in `reader.ts`) and re-reads only dirtied tiles, but a load or an unbounded action such as `ridedemolish` forces one full scan.
 - **The draft re-reads its surroundings every step.** Other rides' track and guest heat come through `CoasterDraftDeps.readSurroundings`, about 25 ms per step on a 100x100 map.

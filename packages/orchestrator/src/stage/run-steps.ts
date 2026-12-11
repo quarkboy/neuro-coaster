@@ -25,6 +25,9 @@ export async function executeStagedSteps(
       stopOnError,
     );
   }
+  if (stage.performAreaSteps) {
+    return stage.performAreaSteps(steps, stopOnError, signal);
+  }
   const results: EngineActionResult[] = [];
   let completedCount = 0;
   try {

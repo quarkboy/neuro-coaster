@@ -3,6 +3,7 @@ import {
   tileToWorld,
   type CameraFocusParams,
   type EngineActionCall,
+  type EngineActionResult,
   type ExecuteBatchResult,
   type MotorCursor,
   type TileXY,
@@ -15,6 +16,7 @@ import { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
 import type { Rng } from "./trajectories.ts";
 import { UiBuild } from "./ui-builder.ts";
+import { UiLandscaping } from "./ui-landscaping.ts";
 import { UiManagement } from "./ui-management.ts";
 import { UiOperator } from "./ui-operator.ts";
 
@@ -65,6 +67,7 @@ export class MotorStage extends BaseStage {
   private readonly getParkBounds: NonNullable<ViewportStageOptions["getParkBounds"]>;
   private readonly onNote: (message: string) => void;
   private readonly management: UiManagement;
+  private readonly landscaping: UiLandscaping;
 
   constructor(client: IpcClient, engine: MotorEngine, options: MotorStageOptions = {}) {
     super(options);
@@ -74,7 +77,14 @@ export class MotorStage extends BaseStage {
     this.fallback = new ViewportStage(client, options);
     this.getParkBounds = options.getParkBounds ?? (() => null);
     this.onNote = options.onNote ?? (() => {});
-    this.management = new UiManagement(new UiOperator(engine, this.choreographer), client, this.onNote);
+    const operator = new UiOperator(engine, this.choreographer);
+    this.management = new UiManagement(operator, client, this.onNote);
+    this.landscaping = new UiLandscaping(
+      operator,
+      client,
+      (step, ctx) => this.presentBuildStep(step, ctx),
+      this.onNote,
+    );
   }
 
   get instant(): boolean {
@@ -119,6 +129,36 @@ export class MotorStage extends BaseStage {
 
   settle(): Promise<void> {
     return this.management.settle();
+  }
+
+  async performAreaSteps(
+    steps: readonly BuildStep[],
+    stopOnError: boolean,
+    signal?: AbortSignal,
+  ): Promise<ExecuteBatchResult> {
+    if (this.instant || !this.management.active) {
+      const results: EngineActionResult[] = [];
+      let completedCount = 0;
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i]!;
+        await this.presentBuildStep(step, { index: i, total: steps.length, signal });
+        const res = (await this.client.executeBatch([step.call], true)).results[0] ?? {
+          ok: false,
+          error: 1,
+          cost: 0,
+        };
+        results.push(res);
+        if (res.ok) completedCount++;
+        else if (stopOnError) break;
+      }
+      return { results, completedCount };
+    }
+    const release = this.hold("landscaping");
+    try {
+      return await this.landscaping.performSteps(steps, stopOnError, signal);
+    } finally {
+      release();
+    }
   }
 
   async inspectRide(

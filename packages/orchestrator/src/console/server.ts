@@ -1,14 +1,16 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import type net from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { errorText } from "../errors.ts";
-import type { OverrideCommand, SessionController } from "./controller.ts";
+import type { ConsoleBackend, OverrideCommand } from "./controller.ts";
 import { renderConsoleHtml, renderOverlayHtml } from "./ui.html.ts";
 
 export interface ConsoleServerOptions {
   host?: string;
   port: number;
-  controller: SessionController;
+  controller: ConsoleBackend;
+  authToken?: string;
 }
 
 function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -49,10 +51,17 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(payload);
 }
 
+function safeEqualToken(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 export class ConsoleServer {
   private readonly host: string;
   private readonly requestedPort: number;
-  private readonly controller: SessionController;
+  private readonly controller: ConsoleBackend;
+  private readonly authToken: string | undefined;
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private wsClients = new Set<WebSocket>();
@@ -63,6 +72,22 @@ export class ConsoleServer {
     this.host = options.host ?? "127.0.0.1";
     this.requestedPort = options.port;
     this.controller = options.controller;
+    const trimmed = options.authToken?.trim();
+    this.authToken = trimmed || undefined;
+  }
+
+  private isAuthorized(req: http.IncomingMessage, url: URL): boolean {
+    if (!this.authToken) return true;
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization.trim() : "";
+    if (authHeader.toLowerCase().startsWith("bearer ")) {
+      const provided = authHeader.slice(7).trim();
+      if (safeEqualToken(this.authToken, provided)) return true;
+    }
+    const queryToken = url.searchParams.get("token");
+    if (queryToken !== null && safeEqualToken(this.authToken, queryToken)) {
+      return true;
+    }
+    return false;
   }
 
   getUrl(): string {
@@ -81,7 +106,12 @@ export class ConsoleServer {
 
     const wss = new WebSocketServer({ server, path: "/ws" });
     this.wss = wss;
-    wss.on("connection", (ws) => {
+    wss.on("connection", (ws, req) => {
+      const url = new URL(req.url ?? "/ws", `http://${this.host}`);
+      if (!this.isAuthorized(req, url)) {
+        ws.close(1008, "Unauthorized");
+        return;
+      }
       this.wsClients.add(ws);
       ws.on("close", () => this.wsClients.delete(ws));
       ws.send(JSON.stringify(this.controller.getStateSnapshot()));
@@ -124,8 +154,45 @@ export class ConsoleServer {
         return;
       }
 
+      if (url.pathname.startsWith("/api/") && !this.isAuthorized(req, url)) {
+        sendJson(res, 401, { ok: false, error: "Unauthorized" });
+        return;
+      }
+
       if (req.method === "GET" && url.pathname === "/api/state") {
         sendJson(res, 200, this.controller.getStateSnapshot());
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/game/start") {
+        if (!this.controller.startGame) {
+          sendJson(res, 501, { ok: false, message: "Game lifecycle control is not enabled." });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this.controller.startGame(body);
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/game/stop") {
+        if (!this.controller.stopGame) {
+          sendJson(res, 501, { ok: false, message: "Game lifecycle control is not enabled." });
+          return;
+        }
+        const result = await this.controller.stopGame();
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/game/restart") {
+        if (!this.controller.restartGame) {
+          sendJson(res, 501, { ok: false, message: "Game lifecycle control is not enabled." });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await this.controller.restartGame(body);
+        sendJson(res, result.ok ? 200 : 400, result);
         return;
       }
 
@@ -154,6 +221,21 @@ export class ConsoleServer {
         }
         const result = await this.controller.runOverride(body as unknown as OverrideCommand);
         sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/spotlight") {
+        const body = await readJsonBody(req);
+        const target = typeof body.agentId === "string" && body.agentId.trim() ? body.agentId.trim() : "next";
+        const cmd: OverrideCommand =
+          target === "next" ? { type: "cycle_spotlight" } : { type: "focus_agent", agentId: target };
+        const result = await this.controller.runOverride(cmd);
+        const snap = this.controller.getStateSnapshot();
+        sendJson(res, result.ok ? 200 : 400, {
+          ...result,
+          cameraFocus: snap.cameraFocus,
+          spotlightAgentId: snap.spotlightAgentId,
+        });
         return;
       }
 

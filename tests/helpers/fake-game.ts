@@ -107,6 +107,22 @@ export class FakeGame implements MotorLink, ManagementLink {
   /** When false the price arrows of ride windows are disabled, as in a pay-for-entry park. */
   ridePricesEditable = true;
   cash = 1_000_000;
+  /** Landscaping tool state for `FakeGame`. */
+  landSize = 1;
+  landSurface = -1;
+  landPaintMode = false;
+  landMountainMode = false;
+  clearFlags = 1;
+  sceneryItems: Array<{ sceneryType: number; sceneryObject: number; tab: number; name: string }> = [
+    { sceneryType: 0, sceneryObject: 2, tab: 0, name: "Oak Tree" },
+    { sceneryType: 1, sceneryObject: 4, tab: 1, name: "Wooden Bench" },
+  ];
+  footpaths: Array<{ x: number; y: number }> = [];
+  terrainSurfaces: Array<{ index: number; name: string }> = [
+    { index: 0, name: "Grass" },
+    { index: 1, name: "Sand" },
+  ];
+  blockWorldPickupPlace = false;
 
   readonly requests: Array<{ method: IpcMethod; params: unknown }> = [];
   /** Widget clicks that landed, as `kind.key`, in order. */
@@ -126,6 +142,10 @@ export class FakeGame implements MotorLink, ManagementLink {
   private prompt: { text: string; maxLength: number; done: (text: string) => void } | null = null;
   private tool: { window: MotorWindowKind; key: string } | null = null;
   private pressedOn: { window: FakeWindow; key: string } | null = null;
+  private dragTool: { window: MotorWindowKind; startY: number } | null = null;
+  private pickedGuestId: number | null = null;
+  private selectedScenery: { sceneryType: number; sceneryObject: number } | null = null;
+  private sceneryTab = 0;
   private nextStaffId = 500;
   private seq = 0;
   private slot = 0;
@@ -172,7 +192,10 @@ export class FakeGame implements MotorLink, ManagementLink {
         const last = p.path.at(-1);
         // Like the plugin: the answer comes first, the animation ends a moment later.
         setImmediate(() => {
-          if (last) this.cursor = { x: last.x, y: last.y };
+          if (last) {
+            this.cursor = { x: last.x, y: last.y };
+            this.handleDrag(last.y);
+          }
           this.idle.enabled = false;
           if (p.then === "click") {
             this.press();
@@ -422,6 +445,20 @@ export class FakeGame implements MotorLink, ManagementLink {
         else guest.name = args.name as string;
         break;
       }
+      case "peeppickup": {
+        const guest = this.guests.find((g) => g.id === args.id);
+        if (!guest) fail("no such guest");
+        else if (args.type === 0) {
+          this.pickedGuestId = guest.id;
+        } else if (args.type === 2) {
+          this.pickedGuestId = null;
+          guest.at = { x: args.x as number, y: args.y as number, z: args.z as number };
+          if (this.tool?.window === "guest") this.tool = null;
+        } else {
+          this.pickedGuestId = null;
+        }
+        break;
+      }
       default:
         break;
     }
@@ -492,10 +529,25 @@ export class FakeGame implements MotorLink, ManagementLink {
       ["staff", "staff_list"],
       ["finances", "finances"],
       ["research", "research"],
+      ["land", "land"],
+      ["water", "water"],
+      ["clear_scenery", "clear_scenery"],
+      ["scenery", "scenery"],
     ];
     const window: FakeWindow = { kind: "top_toolbar", number: 0, page: 0, rect: { left: 0, top: 0, right: this.screen.width, bottom: 27 }, widgets: {} };
     keys.forEach(([key, kind], i) => {
-      window.widgets[key] = { left: 300 + i * 30, top: 0, right: 327 + i * 30, bottom: 27, click: () => void this.open(kind) };
+      window.widgets[key] = {
+        left: 300 + i * 30,
+        top: 0,
+        right: 327 + i * 30,
+        bottom: 27,
+        click: () => {
+          const opened = this.open(kind);
+          if (opened && (kind === "land" || kind === "water" || kind === "clear_scenery" || kind === "scenery")) {
+            this.tool = { window: kind, key: kind };
+          }
+        },
+      };
     });
     return window;
   }
@@ -666,7 +718,22 @@ export class FakeGame implements MotorLink, ManagementLink {
             hidden: this.campaigns.some((c) => c.type === type),
             click: () => {
               let weeks = 2;
+              let selectedItem = 0;
               const dialog = this.build("new_campaign", 0, [
+                [
+                  "ride_dropdown",
+                  {
+                    hidden: type !== 1 && type !== 5,
+                    menu: () =>
+                      this.rides.map((r) => ({
+                        text: r.name,
+                        value: r.id,
+                        pick: () => {
+                          selectedItem = r.id;
+                        },
+                      })),
+                  },
+                ],
                 ["weeks_increase", { click: () => (weeks = Math.min(12, weeks + 1)) }],
                 ["weeks_decrease", { click: () => (weeks = Math.max(2, weeks - 1)) }],
                 [
@@ -674,7 +741,7 @@ export class FakeGame implements MotorLink, ManagementLink {
                   {
                     click: () => {
                       this.close(dialog);
-                      this.run("parkmarketing", { type, item: 0, duration: weeks }, true);
+                      this.run("parkmarketing", { type, item: selectedItem, duration: weeks }, true);
                     },
                   },
                 ],
@@ -743,8 +810,94 @@ export class FakeGame implements MotorLink, ManagementLink {
         if (!guest) return null;
         const window: FakeWindow = this.build("guest", guest.id, [
           ...this.tabs(7, () => window),
+          [
+            "pickup",
+            {
+              page: 0,
+              click: () => {
+                const entry = this.run("peeppickup", { type: 0, id: guest.id, x: guest.at.x, y: 0, z: 0, playerId: 0 }, true);
+                if (entry.ok) this.tool = { window: "guest", key: "pickup" };
+              },
+            },
+          ],
           ["rename", { page: 0, click: () => this.openPrompt(guest.name, (name) => void this.run("guestsetname", { peep: guest.id, name }, true)) }],
         ]);
+        return window;
+      }
+      case "land": {
+        this.landSurface = -1;
+        this.landPaintMode = false;
+        this.landMountainMode = false;
+        return this.build("land", 0, [
+          ["mountain_mode", { click: () => (this.landMountainMode = !this.landMountainMode) }],
+          ["paint_mode", { click: () => (this.landPaintMode = !this.landPaintMode) }],
+          ["size", { click: () => this.openPrompt(String(this.landSize), (v) => (this.landSize = Math.max(1, Math.min(64, Number(v) || 1)))) }],
+          ["size_increase", { click: () => (this.landSize = Math.min(64, this.landSize + 1)) }],
+          ["size_decrease", { click: () => (this.landSize = Math.max(1, this.landSize - 1)) }],
+          [
+            "floor",
+            {
+              menu: () =>
+                this.terrainSurfaces.map((s) => ({
+                  text: s.name,
+                  value: s.index,
+                  pick: () => {
+                    this.landSurface = s.index;
+                  },
+                })),
+            },
+          ],
+        ]);
+      }
+      case "water": {
+        return this.build("water", 0, [
+          ["size", { click: () => this.openPrompt(String(this.landSize), (v) => (this.landSize = Math.max(1, Math.min(64, Number(v) || 1)))) }],
+          ["size_increase", { click: () => (this.landSize = Math.min(64, this.landSize + 1)) }],
+          ["size_decrease", { click: () => (this.landSize = Math.max(1, this.landSize - 1)) }],
+        ]);
+      }
+      case "clear_scenery": {
+        const toggle = (flag: number): Omit<FakeWidget, keyof Rect> => ({
+          click: () => {
+            this.clearFlags ^= flag;
+          },
+        });
+        return this.build("clear_scenery", 0, [
+          ["size", { click: () => this.openPrompt(String(this.landSize), (v) => (this.landSize = Math.max(1, Math.min(64, Number(v) || 1)))) }],
+          ["size_increase", { click: () => (this.landSize = Math.min(64, this.landSize + 1)) }],
+          ["size_decrease", { click: () => (this.landSize = Math.max(1, this.landSize - 1)) }],
+          ["small_scenery", toggle(1)],
+          ["large_scenery", toggle(2)],
+          ["footpath", toggle(4)],
+          ["walls", toggle(8)],
+          ["footpath_additions", toggle(16)],
+        ]);
+      }
+      case "scenery": {
+        const itemsForTab = () => this.sceneryItems.filter((s) => s.tab === this.sceneryTab);
+        const window: FakeWindow = this.build(
+          "scenery",
+          0,
+          [
+            ["repaint", {}],
+            ["eyedropper", {}],
+            ["build_cluster", {}],
+            ...Array.from({ length: 2 }, (_, t): [string, Omit<FakeWidget, keyof Rect>] => [
+              `tab_${t + 1}`,
+              { click: () => (this.sceneryTab = t) },
+            ]),
+          ],
+          {
+            rows: () =>
+              itemsForTab().map((item) => ({
+                id: item.sceneryObject,
+                page: 0,
+                click: () => {
+                  this.selectedScenery = { sceneryType: item.sceneryType, sceneryObject: item.sceneryObject };
+                },
+              })),
+          },
+        );
         return window;
       }
       default:
@@ -762,6 +915,12 @@ export class FakeGame implements MotorLink, ManagementLink {
       return (this.research.priorities & (1 << bit)) !== 0;
     }
     if (key === "show_patrol_area") return this.tool?.key === "show_patrol_area";
+    if (window.kind === "land" && key === "paint_mode") return this.landPaintMode;
+    if (window.kind === "land" && key === "mountain_mode") return this.landMountainMode;
+    if (window.kind === "clear_scenery") {
+      const bitMap: Record<string, number> = { small_scenery: 1, large_scenery: 2, footpath: 4, walls: 8, footpath_additions: 16 };
+      if (key in bitMap) return (this.clearFlags & bitMap[key]!) !== 0;
+    }
     return window.widgets[key]?.pressed === true;
   }
 
@@ -807,14 +966,34 @@ export class FakeGame implements MotorLink, ManagementLink {
       if (!this.dropdown) return null;
       const index =
         params.index ??
-        this.dropdown.items.findIndex((item) =>
-          params.text !== undefined ? item.text.toLowerCase() === params.text.toLowerCase() : item.value === params.value,
-        );
+        this.dropdown.items.findIndex((item) => {
+          if (params.terrainSurface !== undefined) return item.value === params.terrainSurface;
+          return params.text !== undefined ? item.text.toLowerCase() === params.text.toLowerCase() : item.value === params.value;
+        });
       const item = this.dropdown.items[index];
       if (!item) return null;
       return { page: 0, index, visible: true, ready: !item.disabled, left: item.left, top: item.top, right: item.right, bottom: item.bottom };
     }
     const window = this.find(params.kind);
+    if (params.kind === "scenery") {
+      if (!window) return null;
+      const found = this.sceneryItems.find(
+        (s) => s.sceneryType === params.sceneryType && s.sceneryObject === params.sceneryObject,
+      );
+      if (!found) return null;
+      if (params.tab) {
+        const tw = window.widgets[`tab_${found.tab + 1}`];
+        return tw
+          ? { page: found.tab, index: found.tab, visible: true, ready: true, left: tw.left, top: tw.top, right: tw.right, bottom: tw.bottom }
+          : null;
+      }
+      if (this.sceneryTab !== found.tab) {
+        return { page: found.tab, index: -1, visible: false, ready: true };
+      }
+      const inTab = this.sceneryItems.filter((s) => s.tab === found.tab);
+      const idx = inTab.indexOf(found);
+      return { page: found.tab, index: idx, visible: true, ready: true, ...this.rowRect(window, idx) };
+    }
     if (!window?.rows) return null;
     const rows = window.rows().filter((row) => row.page === window.page);
     const index = rows.findIndex((row) => row.id === params.id);
@@ -839,7 +1018,10 @@ export class FakeGame implements MotorLink, ManagementLink {
     if (cover) return { type: "none", overWorld: false, window: cover.kind, windowNumber: cover.number };
     const ride = this.rideAt(point);
     if (ride) return { type: "ride", overWorld: true, x: point.x, y: point.y, z: 0, ride: ride.id, ghost: false };
-    return { type: "terrain", overWorld: true, x: point.x, y: point.y, z: 0 };
+    const tx = Math.floor(point.x / 32) * 32;
+    const ty = Math.floor(point.y / 32) * 32;
+    const onPath = this.footpaths.some((p) => p.x === tx && p.y === ty);
+    return { type: onPath ? "footpath" : "terrain", overWorld: true, x: tx, y: ty, z: 0 };
   }
 
   private uiState(): MotorUiState {
@@ -863,6 +1045,7 @@ export class FakeGame implements MotorLink, ManagementLink {
         : null,
       textInput: this.prompt ? { text: this.prompt.text, maxLength: this.prompt.maxLength } : null,
       speed: 1,
+      land: { size: this.landSize, surface: this.landSurface },
       errorOpen: false,
       placement: null,
     };
@@ -881,6 +1064,16 @@ export class FakeGame implements MotorLink, ManagementLink {
     const window = this.windowAt(this.cursor);
     if (!window) {
       // A click in the park opens what is clicked, unless a tool is armed.
+      if (this.tool?.window === "land" && !this.landPaintMode) {
+        this.dragTool = { window: "land", startY: this.cursor.y };
+        this.pressedOn = null;
+        return;
+      }
+      if (this.tool?.window === "water") {
+        this.dragTool = { window: "water", startY: this.cursor.y };
+        this.pressedOn = null;
+        return;
+      }
       const ride = this.tool ? null : this.rideAt(this.cursor);
       if (ride) this.open("ride", ride.id);
       this.pressedOn = null;
@@ -918,9 +1111,26 @@ export class FakeGame implements MotorLink, ManagementLink {
     }
   }
 
+  private handleDrag(nextY: number): void {
+    if (!this.dragTool || !this.captured) return;
+    const delta = nextY - this.dragTool.startY;
+    if (Math.abs(delta) < 12) return;
+    this.dragTool.startY = nextY;
+    const wx = Math.floor(this.cursor.x / 32) * 32;
+    const wy = Math.floor(this.cursor.y / 32) * 32;
+    if (this.dragTool.window === "land") {
+      this.run(delta < 0 ? "landraise" : "landlower", { x: wx, y: wy, x1: wx, y1: wy, x2: wx, y2: wy, selectionType: 4 }, true);
+    } else if (this.dragTool.window === "water") {
+      this.run(delta < 0 ? "waterraise" : "waterlower", { x1: wx, y1: wy, x2: wx, y2: wy }, true);
+    }
+  }
+
   private release(): void {
+    const drag = this.dragTool;
+    this.dragTool = null;
     const pressed = this.pressedOn;
     this.pressedOn = null;
+    if (drag) return;
     if (this.dropdown) {
       const item = this.dropdown.items.find((entry) => inside(entry, this.cursor));
       this.dropdown = null;
@@ -930,11 +1140,43 @@ export class FakeGame implements MotorLink, ManagementLink {
       }
       return;
     }
+    if (!pressed && this.captured && this.tool && !this.windowAt(this.cursor)) {
+      this.useWorldTool();
+      return;
+    }
     if (!pressed) return;
     const { window, key } = pressed;
     const widget = window.widgets[key];
     if (!this.windows.includes(window) || !inside(widget, this.cursor)) return;
     this.clicks.push(`${window.kind}.${key}`);
     widget.click?.();
+  }
+
+  private useWorldTool(): void {
+    if (!this.tool) return;
+    const wx = Math.floor(this.cursor.x / 32) * 32;
+    const wy = Math.floor(this.cursor.y / 32) * 32;
+    switch (this.tool.window) {
+      case "guest":
+        if (this.tool.key === "pickup" && this.pickedGuestId !== null && !this.blockWorldPickupPlace) {
+          const dropY = Math.floor((this.cursor.y + 16) / 32) * 32;
+          this.run("peeppickup", { type: 2, id: this.pickedGuestId, x: wx, y: dropY, z: 0, playerId: 0 }, true);
+        }
+        return;
+      case "clear_scenery":
+        this.run("clearscenery", { x1: wx, y1: wy, x2: wx, y2: wy, itemsToClear: this.clearFlags }, true);
+        return;
+      case "land":
+        if (this.landPaintMode && this.landSurface >= 0) {
+          this.run("surfacesetstyle", { x1: wx, y1: wy, x2: wx, y2: wy, surfaceStyle: this.landSurface, edgeStyle: 65535 }, true);
+        }
+        return;
+      case "scenery":
+        if (this.selectedScenery) {
+          const action = this.selectedScenery.sceneryType === 0 ? "smallsceneryplace" : "footpathadditionplace";
+          this.run(action, { x: wx, y: wy, z: 0, object: this.selectedScenery.sceneryObject }, true);
+        }
+        return;
+    }
   }
 }

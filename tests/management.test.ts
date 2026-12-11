@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { MOTOR_WINDOW_KINDS, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
+import { AdCampaignType, ClearableItemFlag, MOTOR_WINDOW_KINDS, PeepPickupType, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
+import type { BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { PresenceDirector } from "../packages/orchestrator/src/director/presence-director.ts";
 import type { DirectorWorldView } from "../packages/orchestrator/src/world/world-view.ts";
 import { Choreographer } from "../packages/orchestrator/src/motor/choreographer.ts";
@@ -503,4 +504,170 @@ test("LiveDirectorEngine tidies the stage after any management action, also one 
   log.length = 0;
   await engine.demolishRide(4);
   assert.deepEqual(log, ["hold ride demolition", "perform ridedemolish", "settle", "release"]);
+});
+
+test("MotorStage drives ride_voucher campaign through new_campaign ride_dropdown", async () => {
+  const game = new FakeGame();
+  game.rides.push({ id: 7, name: "Launch Coaster", price: [40, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
+  const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+  await engine.init();
+  const stage = makeStageFrom(game, engine);
+
+  const res = await stage.performActions(
+    [call("parkmarketing", { type: AdCampaignType.ride_voucher, item: 7, duration: 2 })],
+    false,
+  );
+  assert.equal(res.results[0]?.ok, true);
+  assert.deepEqual(game.direct, []);
+  assert.equal(game.log.some((a) => a.action === "parkmarketing" && a.args?.type === 1 && a.args?.item === 7), true);
+  assert.equal(game.campaigns.some((c) => c.type === 1 && c.weeks === 2), true);
+  await stage.settle();
+  assert.deepEqual(game.openKinds(), []);
+});
+
+test("MotorStage drives peeppickup pair through guest pickup and world click, with direct-PLACE safety net", async () => {
+  // 1) Normal window path: open guest, click pickup, click destination world coordinates.
+  {
+    const game = new FakeGame();
+    game.guests.push({ id: 9, name: "Bob", at: { x: 128, y: 128, z: 0 } });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+    const res = await stage.performActions(
+      [
+        call("peeppickup", { type: PeepPickupType.PICKUP, id: 9, x: -32768, y: 0, z: 0, playerId: 0 }),
+        call("peeppickup", { type: PeepPickupType.PLACE, id: 9, x: 192, y: 160, z: 14, playerId: 0 }),
+      ],
+      false,
+    );
+    assert.equal(res.results[0]?.ok, true);
+    assert.equal(res.results[1]?.ok, true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.guests[0]?.at.x, 192);
+    assert.equal(game.guests[0]?.at.y, 160);
+    await stage.settle();
+    assert.deepEqual(game.openKinds(), []);
+  }
+
+  // 2) Stranding safety net: if world click misses PLACE, UiManagement issues direct PLACE so guest is never left held.
+  {
+    const game = new FakeGame();
+    game.blockWorldPickupPlace = true;
+    game.guests.push({ id: 9, name: "Bob", at: { x: 128, y: 128, z: 0 } });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+    const res = await stage.performActions(
+      [
+        call("peeppickup", { type: PeepPickupType.PICKUP, id: 9, x: -32768, y: 0, z: 0, playerId: 0 }),
+        call("peeppickup", { type: PeepPickupType.PLACE, id: 9, x: 192, y: 160, z: 14, playerId: 0 }),
+      ],
+      false,
+    );
+    assert.equal(res.results[0]?.ok, true);
+    assert.equal(res.results[1]?.ok, true);
+    assert.equal(game.direct.some((a) => a.action === "peeppickup" && a.args?.type === PeepPickupType.PLACE), true);
+    assert.deepEqual(game.guests[0]?.at, { x: 192, y: 160, z: 14 });
+    await stage.settle();
+    assert.deepEqual(game.openKinds(), []);
+  }
+});
+
+function makeStageFrom(game: FakeGame, engine: MotorEngine): MotorStage {
+  const client = {
+    executeBatch: game.executeBatch.bind(game),
+    setHighlight: async () => ({ ok: true }),
+    focusCamera: async () => ({ ok: true }),
+    getRides: game.getRides.bind(game),
+    getStaff: game.getStaff.bind(game),
+    getSnapshot: game.getSnapshot.bind(game),
+    getResearch: game.getResearch.bind(game),
+    getGuestsSummary: game.getGuestsSummary.bind(game),
+  } as unknown as IpcClient;
+  return new MotorStage(client, engine, { rng: () => 0.5 });
+}
+
+test("MotorStage performAreaSteps drives native clear_scenery, land, water, and scenery windows with clean fallbacks", async () => {
+  const game = new FakeGame();
+  game.footpaths.push({ x: 224, y: 160 }, { x: 256, y: 160 });
+  const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+  await engine.init();
+  const stage = makeStageFrom(game, engine);
+
+  const steps: BuildStep[] = [
+    {
+      kind: "terrain",
+      call: call("clearscenery", { x1: 128, y1: 128, x2: 160, y2: 160, itemsToClear: ClearableItemFlag.SMALL_SCENERY }),
+      usesRide: false,
+    },
+    {
+      kind: "paint",
+      call: call("surfacesetstyle", { x1: 128, y1: 128, x2: 160, y2: 160, surfaceStyle: 1 }),
+      usesRide: false,
+    },
+    {
+      kind: "terrain",
+      call: call("landraise", { x1: 128, y1: 128, x2: 128, y2: 128, selectionType: 4 }),
+      usesRide: false,
+    },
+    {
+      kind: "terrain",
+      call: call("landlower", { x1: 128, y1: 128, x2: 128, y2: 128, selectionType: 4 }),
+      usesRide: false,
+    },
+    {
+      kind: "water",
+      call: call("waterraise", { x1: 128, y1: 128, x2: 160, y2: 160 }),
+      usesRide: false,
+    },
+    {
+      kind: "water",
+      call: call("waterlower", { x1: 128, y1: 128, x2: 160, y2: 160 }),
+      usesRide: false,
+    },
+    {
+      kind: "scenery",
+      call: call("smallsceneryplace", { x: 160, y: 128, z: 0, direction: 0, object: 2, quadrant: 0 }),
+      usesRide: false,
+    },
+    {
+      kind: "furnish",
+      call: call("footpathadditionplace", { x: 224, y: 160, z: 0, object: 4 }),
+      usesRide: false,
+    },
+    {
+      kind: "furnish",
+      call: call("footpathadditionplace", { x: 256, y: 160, z: 0, object: 4 }),
+      usesRide: false,
+    },
+    {
+      kind: "paint",
+      call: call("surfacesetstyle", { x1: 128, y1: 128, x2: 192, y2: 160, surfaceStyle: 1 }),
+      usesRide: false,
+    },
+    {
+      kind: "furnish",
+      call: call("footpathadditionremove", { x: 224, y: 160, z: 0 }),
+      usesRide: false,
+    },
+  ];
+
+  const out = await stage.performAreaSteps(steps, false);
+  assert.equal(out.completedCount, steps.length);
+  assert.equal(out.results.every((r) => r.ok), true);
+
+  // All square/single-tile supported landscaping actions ran through windows (logged), never direct.
+  for (const act of ["clearscenery", "landraise", "landlower", "waterraise", "waterlower", "smallsceneryplace", "footpathadditionplace"]) {
+    assert.equal(game.log.some((a) => a.action === act), true, `expected ${act} to be logged via window`);
+    assert.equal(game.direct.some((a) => a.action === act), false, `expected ${act} not to use direct fallback`);
+  }
+  assert.equal(game.log.some((a) => a.action === "surfacesetstyle"), true, "expected square surfacesetstyle via land window");
+  // Benches ran twice cleanly.
+  assert.equal(game.log.filter((a) => a.action === "footpathadditionplace").length, 2);
+  // Unsupported / non-square actions fell back cleanly to direct execution.
+  assert.equal(game.direct.some((a) => a.action === "surfacesetstyle"), true);
+  assert.equal(game.direct.some((a) => a.action === "footpathadditionremove"), true);
+  // Tool windows should be closed after settle().
+  await stage.settle();
+  assert.deepEqual(game.openKinds(), []);
 });

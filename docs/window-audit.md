@@ -18,10 +18,6 @@ by the orchestrator automatically, so Neuro has no say in them.
 - **Top toolbar**
   - Pause — `pause`
   - Game speed — `fastforward`
-  - Land tool — `land`
-  - Water tool — `water`
-  - Scenery — `scenery`
-  - Clear scenery — `clear_scenery`
   - Footpaths *(we use it)* — `path`
 - **Ride**
   - Simulate (grey light) (Main) — `simulate_light`
@@ -84,7 +80,6 @@ by the orchestrator automatically, so Neuro has no say in them.
 - **Finances**
   - Research funding level (Research) — `research_funding_dropdown`
 - **New marketing campaign**
-  - Which ride or which item the campaign is for — `ride_dropdown`
   - Length in weeks (2 to 12) — `weeks`
 - **Research**
   - Research funding level (Funding) — `research_funding_dropdown`
@@ -122,22 +117,8 @@ by the orchestrator automatically, so Neuro has no say in them.
   - Build this piece *(we use it)* — `construct`
   - Remove the last piece — `remove`
 - **Land**
-  - Mountain tool — `mountain_mode`
-  - Paint mode (surface only, no height) — `paint_mode`
-  - Tool size — `size`
-  - Ground surface to paint — `floor`
   - Cliff edge to paint — `wall`
-- **Water**
-  - Tool size — `size`
-- **Clear scenery**
-  - Tool size — `size`
-  - Clear small scenery — `small_scenery`
-  - Clear large scenery — `large_scenery`
-  - Clear footpaths — `footpath`
-  - Clear walls — `walls`
-  - Clear path additions — `footpath_additions`
 - **Scenery**
-  - The scenery of the open tab; a click arms the placement tool — `list`
   - Rotate the object — `rotate`
   - Repaint scenery already placed — `repaint`
   - First colour — `primary_colour`
@@ -150,7 +131,7 @@ Partly exposed: Neuro can reach these, but not every value.
 
 - Ride status: open, close and test, not simulate.
 - Research: one priority category at a time, always at Normal funding.
-- Marketing: four of the six campaigns (none of the ride-specific ones), always two weeks, with the game's default item.
+- Marketing: five campaigns including ride vouchers (ride ads remain unused), always two weeks.
 - Loan: a change in dollars, clamped to the scenario's limit.
 - Staff: hire one of each kind and fire by id; orders, costume, name and patrol area are ours or nobody's.
 
@@ -164,10 +145,8 @@ Parts of keyed windows that have no key or no playbook:
 - **New ride:** The Research page's funding controls (the same ones are keyed in the Research and Finances windows).
 - **Track designs:** The filter box.
 - **Ride construction:** The track builder: piece shape, slope, banking, chain lift, special pieces, previous/next and demolish. Planned for Phase 2; prebuilt designs are placed whole until then.
-- **Land:** Raising and lowering land: a press and vertical drag in the park, which no playbook performs yet.
-- **Water:** Raising and lowering water: a press and vertical drag in the park.
-- **Scenery:** The scenery group tabs (one per loaded group, so they have no fixed keys) and finding an object in the grid.
-- **Scenery:** Typing into the filter box.
+- **Land:** Square patches raise, lower and paint through the Land window; non-square zone surface paints fall back to direct action.
+- **Scenery:** Typing into the filter box; tab switching and grid selection locate objects directly.
 - **Map:** The scenario editor's map size, land rights and entrance tools.
 - **Recent messages:** The notification checkboxes of the Options page, and the buttons on each message.
 
@@ -202,10 +181,10 @@ Opened by: Always on screen.
 | `rotate_clockwise` | Rotate view clockwise |  | button | view |  |  | Builds turn the view to see a spot. |  |
 | `view_menu` | View options (see-through, heights, underground) |  | dropdown | view |  |  | Builds tick the see-through options to click behind things. |  |
 | `map` | Map |  | button | nav |  |  |  |  |
-| `land` | Land tool |  | button | tool |  |  |  |  |
-| `water` | Water tool |  | button | tool |  |  |  |  |
-| `scenery` | Scenery |  | button | tool |  |  |  |  |
-| `clear_scenery` | Clear scenery |  | button | tool |  |  |  |  |
+| `land` | Land tool |  | button | tool |  | terraform_zone |  |  |
+| `water` | Water tool |  | button | tool |  | terraform_zone.operation=dig_lake\|fill_water |  |  |
+| `scenery` | Scenery |  | button | tool |  | furnish_area / decorate_area |  |  |
+| `clear_scenery` | Clear scenery |  | button | tool |  | terraform_zone.operation=clear_trees |  |  |
 | `path` | Footpaths |  | button | tool |  |  | Builds open it for paths and queues. |  |
 | `construct_ride` | New ride |  | button | nav |  | start_build / choose_site |  |  |
 | `rides` | Rides list |  | button | nav |  | update_ride / demolish_ride |  |  |
@@ -457,7 +436,7 @@ Opened by: A campaign button on the Marketing page of Finances.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
 | `ride` | Which ride or which item the campaign is for (current choice) |  | dropdown | view |  |  |  |  |
-| `ride_dropdown` | Which ride or which item the campaign is for |  | dropdown | setting | `parkmarketing` |  |  |  |
+| `ride_dropdown` | Which ride or which item the campaign is for |  | dropdown | setting | `parkmarketing` | manage_finances.ad_campaign=ride_voucher (ride_id) |  |  |
 | `weeks` | Length in weeks (2 to 12) |  | spinner | setting | `parkmarketing` |  |  | Neuro's campaigns always run two weeks. |
 | `weeks_increase` | Length in weeks (2 to 12) + |  | button | setting | `parkmarketing` |  |  | Neuro's campaigns always run two weeks. |
 | `weeks_decrease` | Length in weeks (2 to 12) - |  | button | setting | `parkmarketing` |  |  | Neuro's campaigns always run two weeks. |
@@ -634,12 +613,12 @@ Opened by: Land button on the toolbar.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
-| `mountain_mode` | Mountain tool |  | toggle | setting |  |  |  |  |
-| `paint_mode` | Paint mode (surface only, no height) |  | toggle | setting |  |  |  |  |
-| `size` | Tool size |  | spinner | setting |  |  |  |  |
-| `size_increase` | Tool size + |  | button | setting |  |  |  |  |
-| `size_decrease` | Tool size - |  | button | setting |  |  |  |  |
-| `floor` | Ground surface to paint |  | dropdown | setting | `surfacesetstyle` |  |  |  |
+| `mountain_mode` | Mountain tool |  | toggle | setting |  | terraform_zone |  |  |
+| `paint_mode` | Paint mode (surface only, no height) |  | toggle | setting |  | terraform_zone.operation=paint_ground |  |  |
+| `size` | Tool size |  | spinner | setting |  | terraform_zone |  |  |
+| `size_increase` | Tool size + |  | button | setting |  | terraform_zone |  |  |
+| `size_decrease` | Tool size - |  | button | setting |  | terraform_zone |  |  |
+| `floor` | Ground surface to paint |  | dropdown | setting | `surfacesetstyle` | terraform_zone.ground_style |  |  |
 | `wall` | Cliff edge to paint |  | dropdown | setting | `surfacesetstyle` |  |  |  |
 
 ### Water (`water`)
@@ -649,9 +628,9 @@ Opened by: Water button on the toolbar.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
-| `size` | Tool size |  | spinner | setting |  |  |  |  |
-| `size_increase` | Tool size + |  | button | setting |  |  |  |  |
-| `size_decrease` | Tool size - |  | button | setting |  |  |  |  |
+| `size` | Tool size |  | spinner | setting |  | terraform_zone.operation=dig_lake\|fill_water |  |  |
+| `size_increase` | Tool size + |  | button | setting |  | terraform_zone.operation=dig_lake\|fill_water |  |  |
+| `size_decrease` | Tool size - |  | button | setting |  | terraform_zone.operation=dig_lake\|fill_water |  |  |
 
 ### Clear scenery (`clear_scenery`)
 
@@ -660,14 +639,14 @@ Opened by: Clear scenery button on the toolbar.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
-| `size` | Tool size |  | spinner | setting |  |  |  |  |
-| `size_increase` | Tool size + |  | button | setting |  |  |  |  |
-| `size_decrease` | Tool size - |  | button | setting |  |  |  |  |
-| `small_scenery` | Clear small scenery |  | toggle | setting | `clearscenery` |  |  |  |
-| `large_scenery` | Clear large scenery |  | toggle | setting | `clearscenery` |  |  |  |
-| `footpath` | Clear footpaths |  | toggle | setting | `clearscenery` |  |  |  |
-| `walls` | Clear walls |  | toggle | setting | `clearscenery` |  |  |  |
-| `footpath_additions` | Clear path additions |  | toggle | setting | `clearscenery` |  |  |  |
+| `size` | Tool size |  | spinner | setting |  | terraform_zone.operation=clear_trees |  |  |
+| `size_increase` | Tool size + |  | button | setting |  | terraform_zone.operation=clear_trees |  |  |
+| `size_decrease` | Tool size - |  | button | setting |  | terraform_zone.operation=clear_trees |  |  |
+| `small_scenery` | Clear small scenery |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
+| `large_scenery` | Clear large scenery |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
+| `footpath` | Clear footpaths |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
+| `walls` | Clear walls |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
+| `footpath_additions` | Clear path additions |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
 
 ### Scenery (`scenery`)
 
@@ -676,7 +655,7 @@ Opened by: Scenery button on the toolbar.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
-| `list` | The scenery of the open tab; a click arms the placement tool |  | list | tool | `smallsceneryplace / largesceneryplace / wallplace / footpathadditionplace / bannerplace` |  |  |  |
+| `list` | The scenery of the open tab; a click arms the placement tool |  | list | tool | `smallsceneryplace / largesceneryplace / wallplace / footpathadditionplace / bannerplace` | furnish_area / decorate_area |  |  |
 | `rotate` | Rotate the object |  | button | setting |  |  |  |  |
 | `repaint` | Repaint scenery already placed |  | toggle | tool |  |  |  |  |
 | `primary_colour` | First colour |  | colour | setting |  |  |  |  |

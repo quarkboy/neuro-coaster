@@ -1,7 +1,9 @@
 import {
+  PeepPickupType,
   RideModifyType,
   RideStatus,
   StaffType,
+  TILE_SIZE,
   type EngineActionCall,
   type EngineActionResult,
   type ExecuteBatchResult,
@@ -155,8 +157,29 @@ export class UiManagement {
     };
 
     try {
-      for (const call of calls) {
+      for (let i = 0; i < calls.length; i++) {
         signal?.throwIfAborted();
+        const call = calls[i]!;
+        const next = calls[i + 1];
+        if (
+          this.operator.usable &&
+          next &&
+          call.action === "peeppickup" &&
+          next.action === "peeppickup" &&
+          num(call.args.type) === PeepPickupType.PICKUP &&
+          num(next.args.type) === PeepPickupType.PLACE &&
+          num(call.args.id) !== undefined &&
+          num(call.args.id) === num(next.args.id)
+        ) {
+          if (!(await flush())) return finish(results);
+          const pairOutcome = await this.runPairFlow(call, next, signal);
+          if (pairOutcome) {
+            results.push(...pairOutcome);
+            i++;
+            if (stopOnError && pairOutcome.some((r) => !r.ok)) return finish(results);
+            continue;
+          }
+        }
         const flow = this.operator.usable ? this.flowFor(call) : null;
         if (!flow || !(await this.worthShowing(call))) {
           direct.push(call);
@@ -619,9 +642,17 @@ export class UiManagement {
   private async startCampaign(call: EngineActionCall, signal: AbortSignal): Promise<FlowOutcome> {
     const op = this.operator;
     const type = num(call.args.type);
+    const item = num(call.args.item);
     const weeks = num(call.args.duration);
-    // Ride-targeted campaigns (ride_voucher=1, ride_ads=5) need `ride_dropdown`; fall back to direct execution.
-    if (type === undefined || type < 0 || type > 5 || type === 1 || type === 5 || weeks === undefined) return null;
+    if (type === undefined || type < 0 || type > 5 || weeks === undefined) return null;
+    const needsRide = type === 1 || type === 5;
+    let ride: RideSummary | undefined;
+    if (needsRide) {
+      if (item === undefined) return null;
+      ride = (await this.link.getRides()).find((r) => r.id === item);
+      if (!ride) return null;
+    }
+
     await op.openFromToolbar("finances", "finances", signal);
     await op.selectTab("finances", undefined, FINANCES_PAGE_MARKETING, signal);
     const button = `campaign_${type + 1}`;
@@ -630,6 +661,13 @@ export class UiManagement {
     await op.click("finances", undefined, button, signal);
     await op.need("the campaign window opening", () => op.inspect("new_campaign"), signal);
     op.adopt("new_campaign");
+
+    if (ride) {
+      if (!(await op.clickable("new_campaign", undefined, "ride_dropdown"))) return null;
+      if (!(await op.chooseFromDropdown("new_campaign", undefined, "ride_dropdown", { text: ride.name }, signal))) {
+        throw new UiFlowError(`ride "${ride.name}" is not offered in the campaign list`);
+      }
+    }
 
     const extra = weeks - CAMPAIGN_DEFAULT_WEEKS;
     if (extra > 0) {
@@ -640,12 +678,35 @@ export class UiManagement {
       }
     }
     await op.engine.wait(MOTOR_TIMING.readPauseMs / 2, signal);
-    const entry = await op.clickForAction("new_campaign", undefined, "start", "parkmarketing", signal, (e) => argEquals(e, "type", type));
+    const entry = await op.clickForAction("new_campaign", undefined, "start", "parkmarketing", signal, (e) =>
+      argEquals(e, "type", type),
+    );
     if (!entry) return null;
-    return !entry.ok || argEquals(entry, "duration", weeks) ? resultOf(entry) : null;
+    return !entry.ok || (argEquals(entry, "duration", weeks) && (!ride || argEquals(entry, "item", item)))
+      ? resultOf(entry)
+      : null;
   }
 
   // --- Guests --------------------------------------------------------------
+
+  private async openGuest(id: number, signal: AbortSignal): Promise<void> {
+    const op = this.operator;
+    op.adopt("guest", id);
+    if (await op.inspect("guest", id)) return;
+    const guest = (await this.link.getGuestsSummary()).sampleGuests.find((g) => g.id === id);
+    let opened = false;
+    if (guest && !(await op.engine.uiState())?.tool) {
+      // Guests walk, so look again right before the click.
+      const spot = await op.findInWorld(guest, (p) => p.entity === id, signal, { entities: true, reach: 12 });
+      if (spot) {
+        await op.clickAt(spot, signal);
+        opened = (await op.engine.waitFor(() => op.inspect("guest", id), 1000, signal)) !== null;
+      }
+    }
+    if (!opened && !(await op.engine.openWindow({ kind: "guest", id }))) {
+      throw new UiFlowError(`the window of guest #${id} did not open`);
+    }
+  }
 
   private async renameGuest(call: EngineActionCall, signal: AbortSignal): Promise<FlowOutcome> {
     const op = this.operator;
@@ -653,28 +714,109 @@ export class UiManagement {
     const name = call.args.name;
     if (id === undefined || typeof name !== "string") return null;
 
-    op.adopt("guest", id);
-    if (!(await op.inspect("guest", id))) {
-      const guest = (await this.link.getGuestsSummary()).sampleGuests.find((g) => g.id === id);
-      let opened = false;
-      if (guest && !(await op.engine.uiState())?.tool) {
-        // Guests walk, so look again right before the click.
-        const spot = await op.findInWorld(guest, (p) => p.entity === id, signal, { entities: true, reach: 12 });
-        if (spot) {
-          await op.clickAt(spot, signal);
-          opened = (await op.engine.waitFor(() => op.inspect("guest", id), 1000, signal)) !== null;
-        }
-      }
-      if (!opened && !(await op.engine.openWindow({ kind: "guest", id }))) {
-        throw new UiFlowError(`the window of guest #${id} did not open`);
-      }
-    }
+    await this.openGuest(id, signal);
     await op.selectTab("guest", id, GUEST_PAGE_OVERVIEW, signal);
     const mark = await op.engine.actionMark();
     await op.click("guest", id, "rename", signal);
     await op.typeAndConfirm(name, signal);
     const entry = await op.awaitAction(mark, "guestsetname", signal, (e) => argEquals(e, "peep", id));
     return entry && (!entry.ok || entry.args.name === name) ? resultOf(entry) : null;
+  }
+
+  private async runPairFlow(
+    pickupCall: EngineActionCall,
+    placeCall: EngineActionCall,
+    signal?: AbortSignal,
+  ): Promise<EngineActionResult[] | null> {
+    try {
+      return await this.operator.engine.run(async (s) => {
+        await this.operator.prepare(s);
+        return this.moveGuestPair(pickupCall, placeCall, s);
+      }, signal);
+    } catch (err) {
+      if (!(err instanceof UiFlowError)) throw err;
+      this.note(`peeppickup: not done through the game's windows (${err.message}); done directly.`);
+      return null;
+    }
+  }
+
+  private async moveGuestPair(
+    pickupCall: EngineActionCall,
+    placeCall: EngineActionCall,
+    signal: AbortSignal,
+  ): Promise<EngineActionResult[] | null> {
+    const op = this.operator;
+    const id = num(pickupCall.args.id);
+    const destX = num(placeCall.args.x);
+    const destY = num(placeCall.args.y);
+    const destZ = num(placeCall.args.z);
+    if (id === undefined || destX === undefined || destY === undefined || destZ === undefined) return null;
+
+    await this.openGuest(id, signal);
+    await op.selectTab("guest", id, GUEST_PAGE_OVERVIEW, signal);
+    if (!(await op.clickable("guest", id, "pickup"))) return null;
+
+    const pickupEntry = await op.clickForAction(
+      "guest",
+      id,
+      "pickup",
+      "peeppickup",
+      signal,
+      (e) => argEquals(e, "id", id) && argEquals(e, "type", PeepPickupType.PICKUP),
+    );
+    if (!pickupEntry) return null;
+    const pickupResult = resultOf(pickupEntry);
+    if (!pickupEntry.ok) {
+      return [pickupResult, { ok: false, error: 1, cost: 0, errorMessage: "Guest could not be picked up." }];
+    }
+
+    // Never leave a guest dangling in the hand if the window drop misses.
+    const placeDirectly = async (): Promise<EngineActionResult[]> => {
+      const fallback = await this.link.executeBatch([placeCall], true);
+      const placeResult = fallback.results[0] ?? { ok: false, error: 1, cost: 0 };
+      return [pickupResult, placeResult];
+    };
+
+    try {
+      await op.need(
+        "guest pickup tool arming",
+        async () => {
+          const tool = (await op.engine.uiState())?.tool;
+          return tool?.window === "guest" && tool?.key === "pickup" ? tool : null;
+        },
+        signal,
+      );
+      const targetPoint = { x: destX + TILE_SIZE / 2, y: destY + TILE_SIZE / 2, z: destZ };
+      const spot = await op.findInWorld(
+        targetPoint,
+        (p) => p.type === "footpath" || p.type === "water" || p.type === "terrain",
+        signal,
+        { reach: 16 },
+      );
+      if (!spot) {
+        return await placeDirectly();
+      }
+      // OpenRCT2 `Guest.cpp` checks coordinates 16px below the pointer when placing a held guest.
+      const clickPoint = { x: spot.x, y: Math.max(1, spot.y - 16) };
+      const mark = await op.engine.actionMark();
+      await op.clickAt(clickPoint, signal);
+      const placeEntry = await op.awaitAction(
+        mark,
+        "peeppickup",
+        signal,
+        (e) => argEquals(e, "id", id) && argEquals(e, "type", PeepPickupType.PLACE),
+      );
+      if (!placeEntry) {
+        return await placeDirectly();
+      }
+      return [pickupResult, resultOf(placeEntry)];
+    } catch (err) {
+      if (err instanceof UiFlowError) {
+        return await placeDirectly();
+      }
+      await placeDirectly().catch(() => {});
+      throw err;
+    }
   }
 }
 

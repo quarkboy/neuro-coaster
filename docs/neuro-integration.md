@@ -407,7 +407,7 @@ To watch the exchange by hand, run `npm start -- watch --mock` and open the cons
 - **Offline context queue is bounded.** When the Neuro socket drops, up to `maxQueuedContexts` (20 by default) unsent `context` messages are buffered and flushed on reconnect; older queued messages are dropped if a disconnect lasts long enough to exceed the buffer, and in-flight `action/result` replies from before the drop are never resent.
 - **Guest actions target sampled guests only.** `guest_action` requires a `guest_id` that appears in the `inspect_park("guests")` sample (up to 8 guests, prioritized by urgent needs or lost status) and fails with `Guest #id not found in recent sample` otherwise.
 - **`ride_breakdown` choice 1 always hires a new mechanic.** It does not dispatch an already-hired mechanic specifically to the broken ride (the game engine dispatches nearby mechanics automatically).
-- **Motor window flows for `ride_voucher` and `move_to_zone` fall back to direct execution.** `parkmarketing` for ride-targeted campaigns (`ride_voucher`) and `peeppickup` placement for `move_to_zone` bypass the native cursor windows and execute via `GameAction` directly.
+- **Non-square landscaping surface paints and addition removals fall back to direct execution.** Supported single-tile/square landscaping (`clear_scenery`, `land`, `water`, `scenery`), `ride_voucher` campaigns (`new_campaign.ride_dropdown`), and `guest` pickup/placement (`move_to_zone`, `drop_in_water`, with a direct-`PLACE` safety net if the world click misses) all drive OpenRCT2's native windows; non-square `surfacesetstyle` patches and `footpathadditionremove` fall back directly.
 
 ---
 

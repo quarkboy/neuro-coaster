@@ -16,6 +16,7 @@
     "doctor": "node scripts/doctor.ts",
     "audit:windows": "node scripts/window-audit.ts",
     "bench": "node packages/orchestrator/src/cli.ts bench --days=5",
+    "console": "node packages/orchestrator/src/cli.ts console",
     "start": "node packages/orchestrator/src/cli.ts"
   },
   "dependencies": {

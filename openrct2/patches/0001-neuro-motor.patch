@@ -86,10 +86,10 @@ index 18d6d2c..0ad281c 100644
                          break;
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.cpp b/src/openrct2-ui/scripting/NeuroMotor.cpp
 new file mode 100644
-index 0000000..36c77cf
+index 0000000..78d8c67
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.cpp
-@@ -0,0 +1,1822 @@
+@@ -0,0 +1,1849 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -104,6 +104,7 @@ index 0000000..36c77cf
 +#include "../CursorData.h"
 +#include "../input/MouseInput.h"
 +#include "../interface/Dropdown.h"
++#include "../interface/LandTool.h"
 +#include "../interface/Widget.h"
 +#include "../interface/Window.h"
 +#include "../windows/Windows.h"
@@ -1671,6 +1672,14 @@ index 0000000..36c77cf
 +            JS_SetPropertyStr(ctx, obj, "textInput", JS_NULL);
 +        }
 +        SetInt(ctx, obj, "speed", gGameSpeed);
++        {
++            JSValue land = JS_NewObject(ctx);
++            SetInt(ctx, land, "size", gLandToolSize);
++            SetInt(
++                ctx, land, "surface",
++                gLandToolTerrainSurface == kObjectEntryIndexNull ? -1 : static_cast<int32_t>(gLandToolTerrainSurface));
++            JS_SetPropertyStr(ctx, obj, "land", land);
++        }
 +
 +        SetBool(ctx, obj, "errorOpen", windowMgr->FindByClass(WindowClass::error) != nullptr);
 +        if (_state.forcedZ.has_value())
@@ -1754,6 +1763,10 @@ index 0000000..36c77cf
 +                        static_cast<uint16_t>(std::lround(*pathObject)));
 +                }
 +            }
++            else if (const auto terrainSurface = OptionalNumber(ctx, query, "terrainSurface"); terrainSurface.has_value())
++            {
++                index = Windows::NeuroMotorLandSurfaceDropdownIndex(static_cast<uint16_t>(std::lround(*terrainSurface)));
++            }
 +            const auto rect = Windows::NeuroMotorDropdownItemRect(index);
 +            if (!rect.has_value())
 +                return JS_NULL;
@@ -1804,6 +1817,20 @@ index 0000000..36c77cf
 +            const auto wanted = static_cast<int32_t>(std::lround(*id));
 +            item = kind->cls == WindowClass::staffList ? Windows::NeuroMotorStaffListLocate(*w, wanted, scroll)
 +                                                       : Windows::NeuroMotorRideListLocate(*w, wanted, scroll);
++        }
++        else if (kind->cls == WindowClass::scenery)
++        {
++            const auto sceneryType = OptionalNumber(ctx, query, "sceneryType");
++            const auto sceneryObject = OptionalNumber(ctx, query, "sceneryObject");
++            if (!sceneryType.has_value() || !sceneryObject.has_value() || *sceneryType < 0 || *sceneryObject < 0)
++            {
++                JS_ThrowTypeError(ctx, "locate('scenery') expects { sceneryType, sceneryObject }");
++                return JS_EXCEPTION;
++            }
++            const bool locateTab = OptionalBool(ctx, query, "tab").value_or(false);
++            item = Windows::NeuroMotorSceneryLocate(
++                *w, static_cast<uint8_t>(std::lround(*sceneryType)),
++                static_cast<uint16_t>(std::lround(*sceneryObject)), locateTab, scroll);
 +        }
 +        else
 +        {
@@ -1914,10 +1941,10 @@ index 0000000..36c77cf
 +#endif
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.h b/src/openrct2-ui/scripting/NeuroMotor.h
 new file mode 100644
-index 0000000..57b4ac0
+index 0000000..bee7e8d
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.h
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,227 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -2098,6 +2125,11 @@ index 0000000..57b4ac0
 +    int32_t NeuroMotorViewMenuIndex(std::string_view option);
 +    /** Rectangle of one entry of the open dropdown. */
 +    std::optional<NeuroMotor::Rect> NeuroMotorDropdownItemRect(int32_t index);
++    /** Entry of the Land surface dropdown that selects the given terrain surface object, or -1. */
++    int32_t NeuroMotorLandSurfaceDropdownIndex(uint16_t surfaceObjectIndex);
++    /** Finds a scenery item (or its group tab when `locateTab` is true) in the Scenery window. */
++    std::optional<NeuroMotor::ListItem> NeuroMotorSceneryLocate(
++        WindowBase& w, uint8_t sceneryType, uint16_t entryIndex, bool locateTab, bool scrollIntoView);
 +} // namespace OpenRCT2::Ui::Windows
 +
 +#ifdef ENABLE_SCRIPTING
@@ -2541,7 +2573,7 @@ index 988b7c3..53c8b0a 100644
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/Land.cpp b/src/openrct2-ui/windows/Land.cpp
-index 0e9a79d..b42e288 100644
+index 0e9a79d..8a7ab43 100644
 --- a/src/openrct2-ui/windows/Land.cpp
 +++ b/src/openrct2-ui/windows/Land.cpp
 @@ -14,6 +14,7 @@
@@ -2552,7 +2584,7 @@ index 0e9a79d..b42e288 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Context.h>
  #include <openrct2/GameState.h>
-@@ -956,4 +957,19 @@ namespace OpenRCT2::Ui::Windows
+@@ -956,4 +957,32 @@ namespace OpenRCT2::Ui::Windows
              gInputFlags.set(InputFlag::allowRightMouseRemoval);
          }
      }
@@ -2570,6 +2602,19 @@ index 0e9a79d..b42e288 100644
 +            { "wall", WIDX_WALL, NeuroMotor::kAnyPage },
 +        };
 +        return kKeys;
++    }
++    // neuro-coaster patch
++    int32_t NeuroMotorLandSurfaceDropdownIndex(uint16_t surfaceObjectIndex)
++    {
++        for (size_t i = 0; i < Dropdown::kItemsMaxSize; i++)
++        {
++            const auto found = LandTool::GetSurfaceStyleFromDropdownIndex(i);
++            if (found == kObjectEntryIndexNull)
++                break;
++            if (found == surfaceObjectIndex)
++                return static_cast<int32_t>(i);
++        }
++        return -1;
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/Map.cpp b/src/openrct2-ui/windows/Map.cpp
@@ -3129,7 +3174,7 @@ index 80f24d3..a57fb3b 100644
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/Scenery.cpp b/src/openrct2-ui/windows/Scenery.cpp
-index 7cf1635..cf39a84 100644
+index 7cf1635..fc2e4e3 100644
 --- a/src/openrct2-ui/windows/Scenery.cpp
 +++ b/src/openrct2-ui/windows/Scenery.cpp
 @@ -14,6 +14,7 @@
@@ -3140,7 +3185,95 @@ index 7cf1635..cf39a84 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Context.h>
  #include <openrct2/GameState.h>
-@@ -3585,4 +3586,22 @@ namespace OpenRCT2::Ui::Windows
+@@ -241,6 +242,87 @@ namespace OpenRCT2::Ui::Windows
+         std::vector<ProvisionalWallTile> _provisionalTiles{};
+ 
+     public:
++        // neuro-coaster patch
++        std::optional<NeuroMotor::ListItem> neuroMotorLocate(
++            uint8_t sceneryType, uint16_t entryIndex, bool locateTab, bool scrollIntoView)
++        {
++            const ScenerySelection sel{ sceneryType, static_cast<ObjectEntryIndex>(entryIndex) };
++            std::optional<size_t> tabIndex = FindTabWithScenery(sel);
++            if (!tabIndex.has_value())
++            {
++                for (size_t i = 0; i < _tabEntries.size(); i++)
++                {
++                    if (_tabEntries[i].IsAll() && _tabEntries[i].Contains(sel))
++                    {
++                        tabIndex = i;
++                        break;
++                    }
++                }
++            }
++            if (!tabIndex.has_value())
++                return std::nullopt;
++
++            NeuroMotor::ListItem result{};
++            result.page = static_cast<int16_t>(*tabIndex);
++            result.ready = true;
++
++            if (locateTab)
++            {
++                const WidgetIndex tabWidgetIdx = static_cast<WidgetIndex>(WIDX_SCENERY_TAB_1 + *tabIndex);
++                if (tabWidgetIdx >= widgets.size())
++                    return std::nullopt;
++                const auto& tw = widgets[tabWidgetIdx];
++                result.index = static_cast<int32_t>(*tabIndex);
++                result.visible = tw.isVisible();
++                result.rect = {
++                    windowPos.x + tw.left,
++                    windowPos.y + tw.top,
++                    windowPos.x + tw.right,
++                    windowPos.y + tw.bottom,
++                };
++                return result;
++            }
++
++            if (_activeTabIndex != *tabIndex)
++                return result;
++
++            int32_t foundIdx = -1;
++            for (size_t i = 0; i < _filteredSceneryTab.Entries.size(); i++)
++            {
++                if (_filteredSceneryTab.Entries[i] == sel)
++                {
++                    foundIdx = static_cast<int32_t>(i);
++                    break;
++                }
++            }
++            if (foundIdx < 0)
++                return result;
++
++            const int32_t cols = std::max(1, GetNumColumns());
++            const int32_t row = foundIdx / cols;
++            const int32_t col = foundIdx % cols;
++            const auto& list = widgets[WIDX_SCENERY_LIST];
++            const int32_t itemTop = row * kSceneryButtonHeight;
++            const int32_t itemLeft = col * kSceneryButtonWidth;
++            const int32_t viewHeight = list.bottom - list.top - 1;
++            auto& scroll = scrolls[kSceneryContentScrollIndex];
++
++            if (scrollIntoView
++                && (itemTop < scroll.contentOffsetY || itemTop + kSceneryButtonHeight > scroll.contentOffsetY + viewHeight))
++            {
++                const int32_t maxOffset = std::max(0, onScrollGetSize(kSceneryContentScrollIndex).height - viewHeight);
++                scroll.contentOffsetY = std::clamp(itemTop - (viewHeight - kSceneryButtonHeight) / 2, 0, maxOffset);
++                widgetScrollUpdateThumbs(*this, WIDX_SCENERY_LIST);
++                invalidate();
++            }
++
++            result.index = foundIdx;
++            NeuroMotor::ClipListItem(
++                result, *this, list, windowPos.x + list.left + 1 + itemLeft,
++                windowPos.y + list.top + 1 + itemTop - scroll.contentOffsetY, kSceneryButtonWidth, kSceneryButtonHeight);
++            return result;
++        }
++
+         void onOpen() override
+         {
+             init();
+@@ -3585,4 +3667,30 @@ namespace OpenRCT2::Ui::Windows
              gInputFlags.set(InputFlag::allowRightMouseRemoval);
          }
      }
@@ -3161,6 +3294,14 @@ index 7cf1635..cf39a84 100644
 +            { "filter_clear", WIDX_FILTER_CLEAR_BUTTON, NeuroMotor::kAnyPage },
 +        };
 +        return kKeys;
++    }
++    // neuro-coaster patch
++    std::optional<NeuroMotor::ListItem> NeuroMotorSceneryLocate(
++        WindowBase& w, uint8_t sceneryType, uint16_t entryIndex, bool locateTab, bool scrollIntoView)
++    {
++        if (w.classification != WindowClass::scenery)
++            return std::nullopt;
++        return static_cast<SceneryWindow&>(w).neuroMotorLocate(sceneryType, entryIndex, locateTab, scrollIntoView);
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/Staff.cpp b/src/openrct2-ui/windows/Staff.cpp

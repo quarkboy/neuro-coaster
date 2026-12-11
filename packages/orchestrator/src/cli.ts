@@ -1,12 +1,11 @@
+import os from "node:os";
 import { parseArgs } from "node:util";
-import { isGameSpeed, type PingResult } from "@neuro-coaster/protocol";
+import { isGameSpeed } from "@neuro-coaster/protocol";
 import { formatScorecard, runBenchmark } from "./bench/runner.ts";
-import { loadConfig, parseMotorSpeedText } from "./config.ts";
+import { loadConfig, parseMotorSpeedText, type AppConfig } from "./config.ts";
 import { ConsoleServer } from "./console/server.ts";
 import { errorText } from "./errors.ts";
-import { MockDirector } from "./director/mock.ts";
-import { createMultiAgentSession } from "./session/multi-session.ts";
-import { createSession } from "./session/session.ts";
+import { StreamManager } from "./session/stream-manager.ts";
 
 const HELP = `neuro-coaster CLI
 
@@ -14,6 +13,7 @@ Usage:
   npm start -- <command> [options]
 
 Commands:
+  console [options]   Launch the remote Stream Console web server (start/stop/pause/speed from a browser)
   watch [options]     Launch OpenRCT2 native SDL2 GUI + Neuro director + Stream Console
   headless [options]  Launch headless OpenRCT2 + Neuro director + Stream Console
   bench [options]     Run headless scenario benchmark using MockDirector & print scorecard
@@ -31,7 +31,11 @@ Options:
   --attach                Connect to an already-running OpenRCT2 plugin instead of launching OpenRCT2
   --ipc-port=<port>       Plugin TCP IPC port (default 11753)
   --think-ms=<ms>         Simulated decision delay for MockDirector (default 0 in bench, 2200 in watch)
+  --console-host=<ip>     Stream console bind address (default 127.0.0.1; use 0.0.0.0 for LAN/remote)
   --console-port=<port>   Streamer web console port (default 4185)
+  --console-token=<tok>   Optional bearer token protecting /api/* and /ws (recommended on 0.0.0.0)
+  --autostart             Start OpenRCT2 immediately on boot when running the "console" command
+  --headless              Default launch mode to headless OpenRCT2 when running the "console" command
   --chaos                 Enable optional chaos guest_action
   --no-hud                Start with in-window retro HUD hidden
   --no-auto-camera        Disable periodic auto-director camera panning
@@ -60,7 +64,11 @@ const FLAGS = {
   attach: { type: "boolean" },
   "ipc-port": { type: "string" },
   "think-ms": { type: "string" },
+  "console-host": { type: "string" },
   "console-port": { type: "string" },
+  "console-token": { type: "string" },
+  autostart: { type: "boolean" },
+  headless: { type: "boolean" },
   chaos: { type: "boolean" },
   "no-hud": { type: "boolean" },
   "no-auto-camera": { type: "boolean" },
@@ -92,93 +100,96 @@ function intFlag(
   return n;
 }
 
-async function runSession(headless: boolean, flags: Flags): Promise<void> {
+function logConsoleUrls(host: string, port: number, token?: string): void {
+  const tokenHint = token ? " (token auth enabled)" : "";
+  if (host === "0.0.0.0" || host === "::") {
+    console.log(`Stream console (local): http://127.0.0.1:${port}/${tokenHint}`);
+    for (const addrs of Object.values(os.networkInterfaces())) {
+      for (const addr of addrs ?? []) {
+        if (addr.family === "IPv4" && !addr.internal) {
+          console.log(`Stream console (LAN):   http://${addr.address}:${port}/`);
+        }
+      }
+    }
+    if (!token) {
+      console.log("Warning: console bound to all interfaces without --console-token / CONSOLE_TOKEN.");
+    }
+  } else {
+    console.log(`Stream console: http://${host}:${port}/${tokenHint}`);
+    if (host !== "127.0.0.1" && host !== "localhost" && !token) {
+      console.log("Warning: console bound to non-loopback host without --console-token / CONSOLE_TOKEN.");
+    }
+  }
+  const overlayQs = token ? `?token=${encodeURIComponent(token)}` : "";
+  const primaryHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  console.log(`Optional OBS overlay: http://${primaryHost}:${port}/overlay${overlayQs}`);
+}
+
+function buildConfigFromFlags(flags: Flags): AppConfig {
   const consolePort = intFlag(flags, "console-port");
   const ipcPort = intFlag(flags, "ipc-port");
-  const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
-  const attachOnly = flags.attach ?? false;
-  const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
-  const config = loadConfig({
+  const tokenRaw = flags["console-token"]?.trim();
+  return loadConfig({
     ...(flags.scenario ? { defaultScenario: flags.scenario } : {}),
     ...(flags.sdk ? { neuroSdkWsUrl: flags.sdk } : {}),
+    ...(flags["console-host"] ? { consoleHost: flags["console-host"].trim() } : {}),
     ...(consolePort ? { consolePort } : {}),
+    ...(tokenRaw ? { consoleToken: tokenRaw } : {}),
     ...(ipcPort ? { ipcPort } : {}),
     ...(flags["motor-speed"] !== undefined
       ? { motorSpeed: parseMotorSpeedText(flags["motor-speed"], "--motor-speed") }
       : {}),
   });
+}
 
-  const mocks: MockDirector[] = [];
-  let neuroMock: MockDirector | null = null;
-  let evilMock: MockDirector | null = null;
-  if (flags.mock) {
-    neuroMock = new MockDirector({ port: 0, thinkMs, stepIntervalMs: headless ? 400 : 2400, loop: true });
-    await neuroMock.start();
-    mocks.push(neuroMock);
-  }
-  if (versus && (flags["mock-evil"] || (flags.mock && !flags["evil-sdk"]))) {
-    evilMock = new MockDirector({ port: 0, thinkMs, stepIntervalMs: headless ? 500 : 2700, loop: true });
-    await evilMock.start();
-    mocks.push(evilMock);
-  }
-
-  const neuroWsUrl = neuroMock?.getWsUrl() ?? config.neuroSdkWsUrl;
-  const evilWsUrl = evilMock?.getWsUrl() ?? flags["evil-sdk"] ?? "ws://127.0.0.1:8001";
-
-  const baseSettings = {
-    chaosEnabled: flags.chaos ?? false,
-    hudVisible: !flags["no-hud"],
-    autoCamera: !flags["no-auto-camera"],
-    autoPauseOnModal: flags["auto-pause"] ?? false,
-    motorSpeed: config.motorSpeed,
-  };
+async function runConsoleCommand(flags: Flags): Promise<void> {
+  const headless = flags.headless ?? false;
+  const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
+  const ipcPort = intFlag(flags, "ipc-port");
+  const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
+  const mock = flags.mock ?? !flags.sdk;
+  const mockEvil = Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"]));
+  const config = buildConfigFromFlags(flags);
 
   let shuttingDown = false;
-  const closeAllMocks = async (): Promise<void> => {
-    await Promise.all(mocks.map((m) => m.close().catch(() => {})));
-  };
-
-  const session = versus
-    ? createMultiAgentSession({
-        config,
-        headless,
-        attachOnly,
-        settings: baseSettings,
-        agents: [
-          { id: "neuro", name: "Neuro", accent: "#ff5ca8", neuroWsUrl },
-          { id: "evil", name: "Evil", accent: "#a855f7", neuroWsUrl: evilWsUrl },
-        ],
-        onLog: (scope, agentId, message) => console.log(`[${agentId}:${scope}] ${message}`),
-      })
-    : createSession({
-        config,
-        headless,
-        neuroWsUrl,
-        attachOnly,
-        agent: {
-          id: flags["agent-id"]?.trim() || "neuro",
-          name: flags["agent-name"]?.trim() || "Neuro",
-        },
-        settings: baseSettings,
-        onLog: (scope, message) => console.log(`[${scope}] ${message}`),
-        onShutdownRequested: () => {
-          console.log("Neuro requested a graceful shutdown.");
-          void shutdown(0);
-        },
-      });
+  const manager = new StreamManager({
+    config,
+    attachOnly: flags.attach ?? false,
+    ...(ipcPort !== undefined ? { ipcPort } : {}),
+    agentId: flags["agent-id"]?.trim() || "neuro",
+    agentName: flags["agent-name"]?.trim() || "Neuro",
+    initialConfig: {
+      scenarioPath: config.defaultScenario,
+      headless,
+      versus,
+      mock,
+      mockEvil,
+      neuroWsUrl: config.neuroSdkWsUrl,
+      evilWsUrl: flags["evil-sdk"] ?? "ws://127.0.0.1:8001",
+      thinkMs,
+      chaosEnabled: flags.chaos ?? false,
+      hudVisible: !flags["no-hud"],
+      autoCamera: !flags["no-auto-camera"],
+      autoPauseOnModal: flags["auto-pause"] ?? false,
+      motorSpeed: config.motorSpeed,
+      gameSpeed: 1,
+    },
+    onLog: (scope, message) => console.log(`[${scope}] ${message}`),
+  });
 
   const consoleServer = new ConsoleServer({
-    host: "127.0.0.1",
+    host: config.consoleHost,
     port: config.consolePort,
-    controller: session.controller,
+    controller: manager,
+    ...(config.consoleToken ? { authToken: config.consoleToken } : {}),
   });
 
   const shutdown = async (exitCode: number): Promise<never> => {
     if (!shuttingDown) {
       shuttingDown = true;
       await consoleServer.close().catch(() => {});
-      await session.close().catch(() => {});
-      await closeAllMocks();
+      await manager.stopGame().catch(() => {});
+      manager.dispose();
     }
     process.exit(exitCode);
   };
@@ -186,39 +197,94 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
   process.on("SIGINT", () => void shutdown(0));
   process.on("SIGTERM", () => void shutdown(0));
 
-  let ping: PingResult;
-  try {
-    const connecting = session.connect();
-    if (!attachOnly) {
-      session.launcher.onExit((code) => {
-        if (shuttingDown) return;
-        if (code !== null && code !== 0) {
-          console.error(`OpenRCT2 exited with code ${code}`);
-        }
-        void shutdown(code ?? 0);
-      });
+  await consoleServer.start();
+  logConsoleUrls(config.consoleHost, consoleServer.getPort(), config.consoleToken);
+
+  if (flags.autostart) {
+    const started = await manager.startGame();
+    if (!started.ok) {
+      console.error(`Failed to auto-start game: ${started.message}`);
     }
-    ping = await connecting;
-  } catch (err) {
-    const logs = session.launcher.getRecentLogs();
-    if (logs.length > 0) {
-      console.error(`--- last OpenRCT2 output ---\n${logs.slice(-30).join("\n")}\n----------------------------`);
-    }
-    console.error(errorText(err));
-    return shutdown(1);
+  } else {
+    console.log("Stream Console standing by. Open the URL above and click Start Game to launch OpenRCT2.");
   }
-  console.log(`Connected to OpenRCT2 (api=${ping.apiVersion}, hasUi=${ping.hasUi}, park="${ping.parkName}")`);
+}
+
+async function runSession(headless: boolean, flags: Flags): Promise<void> {
+  const ipcPort = intFlag(flags, "ipc-port");
+  const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
+  const attachOnly = flags.attach ?? false;
+  const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
+  const mock = flags.mock ?? false;
+  const mockEvil = Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"]));
+  const config = buildConfigFromFlags(flags);
+
+  let shuttingDown = false;
+  let consoleServer: ConsoleServer | null = null;
+  let manager: StreamManager | null = null;
+
+  const shutdown = async (exitCode: number): Promise<never> => {
+    if (!shuttingDown) {
+      shuttingDown = true;
+      await consoleServer?.close().catch(() => {});
+      await manager?.stopGame().catch(() => {});
+      manager?.dispose();
+    }
+    process.exit(exitCode);
+  };
+
+  manager = new StreamManager({
+    config,
+    attachOnly,
+    ...(ipcPort !== undefined ? { ipcPort } : {}),
+    agentId: flags["agent-id"]?.trim() || "neuro",
+    agentName: flags["agent-name"]?.trim() || "Neuro",
+    initialConfig: {
+      scenarioPath: config.defaultScenario,
+      headless,
+      versus,
+      mock,
+      mockEvil,
+      neuroWsUrl: config.neuroSdkWsUrl,
+      evilWsUrl: flags["evil-sdk"] ?? "ws://127.0.0.1:8001",
+      thinkMs,
+      chaosEnabled: flags.chaos ?? false,
+      hudVisible: !flags["no-hud"],
+      autoCamera: !flags["no-auto-camera"],
+      autoPauseOnModal: flags["auto-pause"] ?? false,
+      motorSpeed: config.motorSpeed,
+      gameSpeed: 1,
+    },
+    onLog: (scope, message) => console.log(`[${scope}] ${message}`),
+    onUnexpectedExit: (code) => {
+      if (shuttingDown) return;
+      if (code !== null && code !== 0) {
+        console.error(`OpenRCT2 exited with code ${code}`);
+      }
+      void shutdown(code ?? 0);
+    },
+    onShutdownRequested: () => void shutdown(0),
+  });
+
+  consoleServer = new ConsoleServer({
+    host: config.consoleHost,
+    port: config.consolePort,
+    controller: manager,
+    ...(config.consoleToken ? { authToken: config.consoleToken } : {}),
+  });
+
+  process.on("SIGINT", () => void shutdown(0));
+  process.on("SIGTERM", () => void shutdown(0));
 
   await consoleServer.start();
-  console.log(`Stream console: ${consoleServer.getUrl()}`);
-  console.log(`Optional OBS overlay: ${consoleServer.getUrl()}overlay`);
-  if (versus) {
-    console.log(`Versus mode active: Neuro (${neuroWsUrl}) vs Evil (${evilWsUrl})`);
-  } else {
-    console.log(neuroMock ? `Director: built-in MockDirector (thinkMs=${thinkMs})` : `Neuro SDK target: ${neuroWsUrl}`);
+  logConsoleUrls(config.consoleHost, consoleServer.getPort(), config.consoleToken);
+
+  const started = await manager.startGame();
+  if (!started.ok) {
+    console.error(started.message);
+    return shutdown(1);
   }
 
-  await session.startDirector({ waitForNeuro: mocks.length > 0 });
   console.log(
     headless
       ? "Headless session running. Press Ctrl+C to stop."
@@ -254,6 +320,8 @@ async function main(): Promise<void> {
     case "-h":
       console.log(HELP);
       return;
+    case "console":
+      return runConsoleCommand(parseFlags(rest));
     case "headless":
       return runSession(true, parseFlags(rest));
     case "watch":

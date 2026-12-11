@@ -21,9 +21,9 @@ import { EngineCatalog } from "../packages/orchestrator/src/director/live/catalo
 import { SceneRunner, type LiveContext } from "../packages/orchestrator/src/director/live/context.ts";
 import { overlapsReservedTiles, proposeSites } from "../packages/orchestrator/src/director/live/proposals.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
-import { createMultiAgentSession } from "../packages/orchestrator/src/session/multi-session.ts";
+import { createMultiAgentSession, ScopedStage, type SpotlightLease } from "../packages/orchestrator/src/session/multi-session.ts";
 import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
-import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
+import { HeadlessStage, type Stage } from "../packages/orchestrator/src/stage/stage.ts";
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { makeStubWorld, StubDirectorEngine } from "./helpers/stub-engine.ts";
@@ -381,7 +381,7 @@ test("multi-agent SessionController + ConsoleServer handles independent toggles,
     await srvNeuro.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Build coasters"), neuroIdx);
     await srvEvil.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Build coasters"), evilIdx);
 
-    // Override focus_agent locks spotlight onto Evil.
+    // Override focus_agent locks spotlight onto Evil and pans to Evil's ride.
     const focusRes = await fetch(`${baseUrl}api/override`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -389,6 +389,45 @@ test("multi-agent SessionController + ConsoleServer handles independent toggles,
     });
     assert.equal(focusRes.status, 200);
     assert.equal(cameraFocus, "evil");
+    assert.deepEqual(evilEngine.cameraFocuses.at(-1), { targetType: "ride", targetId: 2 });
+
+    const snapEvilFocus = await (await fetch(`${baseUrl}api/state`)).json();
+    assert.equal(snapEvilFocus.cameraFocus, "evil");
+    assert.equal(snapEvilFocus.spotlightAgentId, "evil");
+    assert.equal(snapEvilFocus.agents.find((a: { id: string }) => a.id === "evil")?.hasSpotlight, true);
+    assert.equal(snapEvilFocus.agents.find((a: { id: string }) => a.id === "neuro")?.hasSpotlight, false);
+
+    // Override cycle_spotlight swaps spotlight from Evil -> Neuro.
+    const cycleRes = await fetch(`${baseUrl}api/override`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "cycle_spotlight" }),
+    });
+    assert.equal(cycleRes.status, 200);
+    assert.equal(cameraFocus, "neuro");
+    assert.deepEqual(neuroEngine.cameraFocuses.at(-1), { targetType: "ride", targetId: 1 });
+
+    // POST /api/spotlight swaps Neuro -> Evil, then returns to "auto".
+    const spotNext = await (
+      await fetch(`${baseUrl}api/spotlight`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId: "next" }),
+      })
+    ).json();
+    assert.equal(spotNext.ok, true);
+    assert.equal(spotNext.cameraFocus, "evil");
+    assert.equal(spotNext.spotlightAgentId, "evil");
+
+    const spotAuto = await (
+      await fetch(`${baseUrl}api/spotlight`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId: "auto" }),
+      })
+    ).json();
+    assert.equal(spotAuto.ok, true);
+    assert.equal(spotAuto.cameraFocus, "auto");
 
     // Evil enters PLACEMENT_MODE and cancel_build with agentId cancels only Evil.
     const evilBuildIdx = srvEvil.frames.length;
@@ -591,4 +630,81 @@ test("live Twin-Neuro (Neuro vs. Evil) multi-agent session builds concurrently w
     await session.close();
     await Promise.all([neuroMock.close(), evilMock.close()]);
   }
+});
+
+test("ScopedStage immediately transfers shared stage spotlight when cameraFocus switches between agents", async () => {
+  let focus = "neuro";
+  let holder: string | null = null;
+  let depth = 0;
+
+  const lease: SpotlightLease = {
+    getFocus: () => focus,
+    getHolder: () => holder,
+    acquire: (agentId: string) => {
+      if (holder === null || focus === agentId) {
+        holder = agentId;
+        depth = 1;
+      } else if (holder === agentId) {
+        depth++;
+      } else {
+        return () => {};
+      }
+      return () => {
+        if (holder === agentId) {
+          depth = Math.max(0, depth - 1);
+          if (depth === 0) holder = null;
+        }
+      };
+    },
+  };
+
+  const sharedCalls: string[] = [];
+  const directCalls: string[] = [];
+  const sharedStage = {
+    instant: false,
+    focus: async () => {},
+    setHighlight: async () => {},
+    presentBuildStep: async () => {},
+    performActions: async (calls: Array<{ action: string }>) => {
+      sharedCalls.push(...calls.map((c) => c.action));
+      return { results: calls.map(() => ({ ok: true, error: 0, cost: 0 })), completedCount: calls.length };
+    },
+    hold: () => () => {},
+    canAutoPan: () => true,
+    canIdle: () => true,
+  } as unknown as Stage;
+
+  const fakeIpc = {
+    executeBatch: async (calls: Array<{ action: string }>) => {
+      directCalls.push(...calls.map((c) => c.action));
+      return { results: calls.map(() => ({ ok: true, error: 0, cost: 0 })), completedCount: calls.length };
+    },
+  } as unknown as IpcClient;
+
+  const neuroStage = new ScopedStage({ agentId: "neuro", sharedStage, ipc: fakeIpc, lease });
+  const evilStage = new ScopedStage({ agentId: "evil", sharedStage, ipc: fakeIpc, lease });
+
+  // While spotlight is locked on Neuro, Neuro drives the shared stage and Evil batches directly.
+  const releaseNeuro = neuroStage.hold("build", "scripted");
+  assert.equal(neuroStage.instant, false);
+  assert.equal(evilStage.instant, true);
+
+  await neuroStage.performActions([{ action: "ridesetprice", args: {} }], false);
+  await evilStage.performActions([{ action: "staffhire", args: {} }], false);
+  assert.deepEqual(sharedCalls, ["ridesetprice"]);
+  assert.deepEqual(directCalls, ["staffhire"]);
+
+  // Switching focus to Evil immediately transfers spotlight to Evil even before Neuro releases.
+  focus = "evil";
+  assert.equal(neuroStage.instant, true);
+  assert.equal(evilStage.instant, false);
+
+  const releaseEvil = evilStage.hold("build", "scripted");
+  await evilStage.performActions([{ action: "parkmarketing", args: {} }], false);
+  await neuroStage.performActions([{ action: "loan", args: {} }], false);
+  assert.deepEqual(sharedCalls, ["ridesetprice", "parkmarketing"]);
+  assert.deepEqual(directCalls, ["staffhire", "loan"]);
+
+  releaseNeuro();
+  releaseEvil();
 });

@@ -167,6 +167,15 @@ const LOGGED_ACTIONS: Record<string, true> = {
   footpathplace: true,
   footpathremove: true,
   ridesetstatus: true,
+  clearscenery: true,
+  landraise: true,
+  landlower: true,
+  waterraise: true,
+  waterlower: true,
+  surfacesetstyle: true,
+  smallsceneryplace: true,
+  footpathadditionplace: true,
+  footpathadditionremove: true,
 };
 let actionSeq = 0;
 const actionLog: MotorActionEntry[] = [];
@@ -550,13 +559,24 @@ export function motorUiState(): MotorUiStateResult {
 export function motorLocate(params: Partial<MotorLocateParams>): MotorLocateResult {
   const kind = windowKind(params.kind);
   const query: Omit<MotorLocateParams, "kind"> = {};
-  for (const key of ["rideType", "rideObject", "index", "pathObject", "id", "value"] as const) {
+  for (const key of [
+    "rideType",
+    "rideObject",
+    "index",
+    "pathObject",
+    "id",
+    "value",
+    "terrainSurface",
+    "sceneryType",
+    "sceneryObject",
+  ] as const) {
     const value = optionalFinite(params[key], key);
     if (value !== undefined) query[key] = value;
   }
   if (typeof params.name === "string") query.name = params.name;
   if (typeof params.text === "string") query.text = params.text;
   if (typeof params.legacy === "boolean") query.legacy = params.legacy;
+  if (typeof params.tab === "boolean") query.tab = params.tab;
   if (params.viewOption !== undefined) {
     if (MOTOR_SEE_THROUGH.indexOf(params.viewOption) === -1) throw new BadParamsError("Unknown viewOption");
     query.viewOption = params.viewOption;
@@ -566,9 +586,12 @@ export function motorLocate(params: Partial<MotorLocateParams>): MotorLocateResu
   if (!motor) return { item: null };
   if (kind === "construct_ride" && query.rideType === undefined) throw new BadParamsError("Missing rideType");
   if (kind === "track_list" && query.name === undefined) throw new BadParamsError("Missing name");
+  if (kind === "scenery" && (query.sceneryType === undefined || query.sceneryObject === undefined)) {
+    throw new BadParamsError("Missing sceneryType or sceneryObject");
+  }
   const byId = kind === "ride_list" || kind === "staff_list";
   if (byId && query.id === undefined) throw new BadParamsError("Missing id");
-  if (kind !== "construct_ride" && kind !== "track_list" && kind !== "dropdown" && !byId) {
+  if (kind !== "construct_ride" && kind !== "track_list" && kind !== "dropdown" && kind !== "scenery" && !byId) {
     throw new BadParamsError(`Window kind ${kind} has no list`);
   }
   return { item: motor.locate(kind, query) };
