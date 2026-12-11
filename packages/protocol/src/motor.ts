@@ -1,5 +1,5 @@
 /**
- * Wire types for the Phase 1.5 motor: the virtual cursor, smooth camera pans
+ * Wire types for the motor: the virtual cursor, smooth camera pans
  * and native windows that the patched OpenRCT2 build exposes as
  * `globalThis.neuroMotor`.
  *

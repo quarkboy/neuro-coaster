@@ -30,13 +30,23 @@ const POINT_PAD_TILES = 6;
 const RANGE_PAD_TILES = 2;
 const MAX_RECTS = 12;
 
-let pendingFull = false;
-let pendingRects: TileRect[] = [];
+/** An accumulated set of tiles that may have changed since it was last taken. */
+interface DirtyRegion {
+  full: boolean;
+  rects: TileRect[];
+}
 
-function addRect(rect: TileRect): void {
+/** What the orchestrator has yet to be told about. */
+const forOrchestrator: DirtyRegion = { full: false, rects: [] };
+/** What the plugin's own cache of placed track has yet to re-read. */
+const forTrackCache: DirtyRegion = { full: true, rects: [] };
+const REGIONS = [forOrchestrator, forTrackCache];
+
+function addRectTo(region: DirtyRegion, rect: TileRect): void {
+  if (region.full) return;
   let merged = rect;
   const rest: TileRect[] = [];
-  for (const r of pendingRects) {
+  for (const r of region.rects) {
     if (rectsTouch(r, merged)) {
       merged = rectUnion(r, merged);
     } else {
@@ -44,7 +54,21 @@ function addRect(rect: TileRect): void {
     }
   }
   rest.push(merged);
-  pendingRects = rest.length > MAX_RECTS ? [rest.reduce(rectUnion)] : rest;
+  region.rects = rest.length > MAX_RECTS ? [rest.reduce(rectUnion)] : rest;
+}
+
+function addRect(rect: TileRect): void {
+  for (const region of REGIONS) addRectTo(region, rect);
+}
+
+function take(region: DirtyRegion): MapDirtyPayload | null {
+  if (!region.full && region.rects.length === 0) {
+    return null;
+  }
+  const payload: MapDirtyPayload = { full: region.full, rects: region.rects };
+  region.full = false;
+  region.rects = [];
+  return payload;
 }
 
 function isNum(v: unknown): v is number {
@@ -52,7 +76,7 @@ function isNum(v: unknown): v is number {
 }
 
 export function noteActionExecuted(action: string, args: Record<string, unknown>, ok: boolean): void {
-  if (!ok || pendingFull) {
+  if (!ok) {
     return;
   }
   if (UNBOUNDED_ACTIONS.has(action)) {
@@ -85,17 +109,18 @@ export function noteActionExecuted(action: string, args: Record<string, unknown>
 }
 
 export function markAllDirty(): void {
-  pendingFull = true;
-  pendingRects = [];
+  for (const region of REGIONS) {
+    region.full = true;
+    region.rects = [];
+  }
 }
 
-/** Returns and clears the accumulated dirty region, or null when nothing changed. */
+/** Returns and clears the region the orchestrator has not heard about, or null when nothing changed. */
 export function takeDirty(): MapDirtyPayload | null {
-  if (!pendingFull && pendingRects.length === 0) {
-    return null;
-  }
-  const payload: MapDirtyPayload = { full: pendingFull, rects: pendingRects };
-  pendingFull = false;
-  pendingRects = [];
-  return payload;
+  return take(forOrchestrator);
+}
+
+/** Returns and clears the region changed since the track cache last read the map, or null when nothing changed. */
+export function takeTrackDirty(): MapDirtyPayload | null {
+  return take(forTrackCache);
 }

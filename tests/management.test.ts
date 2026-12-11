@@ -5,7 +5,7 @@ import test from "node:test";
 import { MOTOR_WINDOW_KINDS, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { PresenceDirector } from "../packages/orchestrator/src/director/presence-director.ts";
-import type { DirectorWorldView } from "../packages/orchestrator/src/director/presenter.ts";
+import type { DirectorWorldView } from "../packages/orchestrator/src/world/world-view.ts";
 import { Choreographer } from "../packages/orchestrator/src/motor/choreographer.ts";
 import { findControl, renderWindowAudit, unexposedSettings, WINDOW_SPECS } from "../packages/orchestrator/src/motor/controls.ts";
 import { MotorEngine } from "../packages/orchestrator/src/motor/engine.ts";
@@ -278,7 +278,7 @@ test("MotorStage clicks management actions through the windows, and bypasses the
   assert.equal(instant.count("motor_cursor"), 0);
   assert.equal(instant.count("motor_capture"), 0);
 
-  // A build with the 1.5.2 patch only: no management windows, so direct as well.
+  // A patched build too old to have the management windows: direct as well.
   const older = await run(40, 2);
   assert.deepEqual(older.direct.map((c) => c.action), ["ridesetprice"]);
   assert.equal(older.count("motor_cursor"), 0);
@@ -471,6 +471,7 @@ test("the audit says what Neuro can and cannot reach, and docs/window-audit.md i
 
 test("LiveDirectorEngine tidies the stage after any management action, also one run outside a scene", async () => {
   const { LiveDirectorEngine } = await import("../packages/orchestrator/src/director/live-engine.ts");
+  const { SceneRunner } = await import("../packages/orchestrator/src/director/live/context.ts");
   const log: string[] = [];
   class WatchedStage extends HeadlessStage {
     override hold(reason: string, kind?: "scripted" | "waiting"): () => void {
@@ -489,15 +490,12 @@ test("LiveDirectorEngine tidies the stage after any management action, also one 
       log.push("settle");
     }
   }
-  const engine = new LiveDirectorEngine({
-    client: {} as IpcClient,
-    world: {} as never,
-    stage: new WatchedStage(),
-    tracksDir: "",
-  });
-  const act = (engine as unknown as { act(calls: EngineActionCall[], stopOnError?: boolean): Promise<unknown> }).act.bind(engine);
+  const stage = new WatchedStage();
+  const engine = new LiveDirectorEngine({ client: {} as IpcClient, world: {} as never, stage, tracksDir: "" });
+  const scenes = new SceneRunner({} as IpcClient, stage);
+  const act = scenes.act.bind(scenes);
 
-  // The patrol rebalance after a build is such a call: it once left the staff list open until a later action closed it.
+  // The patrol rebalance after a build is such a call: the staff list must not stay open after it.
   await act([call("staffsetpatrolarea", { id: 1 })]);
   assert.deepEqual(log, ["hold management", "perform staffsetpatrolarea", "settle", "release"]);
 

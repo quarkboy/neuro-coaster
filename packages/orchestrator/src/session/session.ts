@@ -3,6 +3,7 @@ import { PROTOCOL_VERSION, type PingResult } from "@neuro-coaster/protocol";
 import { IpcClient } from "../bridge/ipc-client.ts";
 import { OpenRct2Launcher, type LaunchOptions } from "../bridge/launcher.ts";
 import type { AppConfig } from "../config.ts";
+import { errorText } from "../errors.ts";
 import { SessionController } from "../console/controller.ts";
 import { CameraDirector } from "../director/camera-director.ts";
 import { PresenceDirector } from "../director/presence-director.ts";
@@ -13,7 +14,7 @@ import { MotorStage } from "../motor/motor-stage.ts";
 import { NeuroClient } from "../neuro/client.ts";
 import { HeadlessStage, type Stage } from "../stage/stage.ts";
 import { WorldModel } from "../world/world-model.ts";
-import { SettingsStore, type SessionSettings } from "./settings.ts";
+import { SettingsStore, type SessionSettings } from "../settings.ts";
 
 export interface SessionOptions {
   config: AppConfig;
@@ -74,7 +75,7 @@ export function createSession(options: SessionOptions): Session {
   });
   const world = new WorldModel(ipc);
   const motor = new MotorEngine({ client: ipc, getSpeed: () => settings.get().motorSpeed });
-  // MotorStage behaves like the Phase 1 viewport stage until `connect()` finds a motor.
+  // MotorStage behaves like the viewport stage until `connect()` finds a motor.
   const stage: Stage = headless
     ? new HeadlessStage()
     : new MotorStage(ipc, motor, {
@@ -222,6 +223,3 @@ export function createSession(options: SessionOptions): Session {
   };
 }
 
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}

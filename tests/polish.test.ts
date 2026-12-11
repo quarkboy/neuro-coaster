@@ -1,29 +1,30 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import test from "node:test";
 import {
   RctColour,
   RideSetAppearanceType,
   TrackElemType,
+  dirDelta,
+  tileToWorld,
   type CameraFocusParams,
-  type CoasterRideSpec,
   type CoasterSimResult,
   type EngineActionCall,
   type ExecuteBatchResult,
   type MotorCursorParams,
-  type TileSummary,
+  type RideTrackPieceInfo,
   type TileXY,
-  type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { CoasterDraftSession, planCustomCoasterStationSites } from "../packages/orchestrator/src/coaster/index.ts";
-import { loadConfig } from "../packages/orchestrator/src/config.ts";
+import {
+  CoasterDraftSession,
+  planCustomCoasterStationSites,
+  type CoasterBuilderView,
+} from "../packages/orchestrator/src/coaster/index.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import { MotorEngine, type MotorLink } from "../packages/orchestrator/src/motor/engine.ts";
 import { MotorStage } from "../packages/orchestrator/src/motor/motor-stage.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
-import { createSession } from "../packages/orchestrator/src/session/session.ts";
-import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
 import {
   withRideOptions,
   type BuildPlan,
@@ -34,142 +35,43 @@ import {
   buildRideAppearanceCalls,
   resolveColorTheme,
 } from "../packages/orchestrator/src/solver/color-themes.ts";
-import type { BuildStepContext, FocusSource, RideInspectPage, Stage } from "../packages/orchestrator/src/stage/stage.ts";
-import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
+import {
+  HeadlessStage,
+  type BuildStepContext,
+  type FocusSource,
+  type RideInspectPage,
+  type Stage,
+} from "../packages/orchestrator/src/stage/stage.ts";
 import { FakeGame } from "./helpers/fake-game.ts";
+import { withLiveDirector } from "./helpers/live-session.ts";
+import { parseOptions } from "./helpers/menu.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
+import { makeOfflineSegments, makeOfflineSpec, makeParkGrid } from "./helpers/offline-world.ts";
 import { StubDirectorEngine, makeStubCoasterDraft } from "./helpers/stub-engine.ts";
 
-const E = TrackElemType;
-
-function makeGrid(width = 48, height = 48, defaultZ = 112): TileGrid {
-  const tiles: TileSummary[] = [];
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      tiles.push({
-        x,
-        y,
-        surfaceZ: defaultZ,
-        slope: 0,
-        waterHeight: 0,
-        owned: x >= 2 && x < width - 2 && y >= 2 && y < height - 2,
-        hasRights: false,
-        hasPath: false,
-        pathZ: 0,
-        pathIsQueue: false,
-        pathSlopeDir: null,
-        pathEdges: 0,
-        hasTrack: false,
-        hasScenery: false,
-        hasEntrance: false,
-        spans: [],
-      });
-    }
-  }
-  return new TileGrid(width, height, tiles);
-}
-
-function makeOfflineSegments(): Map<number, TrackSegmentInfo> {
-  const segs: TrackSegmentInfo[] = [
-    { type: E.FLAT, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.END_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.BEGIN_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.MIDDLE_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.UP_25, beginZ: 0, endZ: 16, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.FLAT_TO_UP_25, beginZ: 0, endZ: 8, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.UP_25_TO_FLAT, beginZ: 0, endZ: 8, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.DOWN_25, beginZ: 16, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.FLAT_TO_DOWN_25, beginZ: 8, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.DOWN_25_TO_FLAT, beginZ: 8, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    {
-      type: E.LEFT_QUARTER_TURN_3_TILES,
-      beginZ: 0,
-      endZ: 0,
-      endX: -32,
-      endY: -32,
-      beginDirection: 0,
-      endDirection: 3,
-      elements: [{ x: 0, y: 0, z: 0 }, { x: -32, y: 0, z: 0 }, { x: -32, y: -32, z: 0 }],
-    },
-    {
-      type: E.RIGHT_QUARTER_TURN_3_TILES,
-      beginZ: 0,
-      endZ: 0,
-      endX: -32,
-      endY: 32,
-      beginDirection: 0,
-      endDirection: 1,
-      elements: [{ x: 0, y: 0, z: 0 }, { x: -32, y: 0, z: 0 }, { x: -32, y: 32, z: 0 }],
-    },
-  ];
-  return new Map(segs.map((s) => [s.type, s]));
-}
-
-function makeOfflineSpec(): CoasterRideSpec {
-  return {
-    rideType: 52,
-    rideObject: 0,
-    hasTrack: true,
-    isCoaster: true,
-    supportedTrackTypes: [
-      E.FLAT,
-      E.BEGIN_STATION,
-      E.MIDDLE_STATION,
-      E.END_STATION,
-      E.UP_25,
-      E.FLAT_TO_UP_25,
-      E.UP_25_TO_FLAT,
-      E.DOWN_25,
-      E.FLAT_TO_DOWN_25,
-      E.DOWN_25_TO_FLAT,
-      E.LEFT_QUARTER_TURN_3_TILES,
-      E.RIGHT_QUARTER_TURN_3_TILES,
-    ],
-    modes: [1],
-    defaultMode: 1,
-    liftSpeedMin: 4,
-    liftSpeedMax: 8,
-    liftSpeedDefault: 5,
-    minCarsPerTrain: 1,
-    maxCarsPerTrain: 6,
-    maxHeight: 20,
-    clearanceHeight: 4,
-    flags: {
-      chainLift: true,
-      steepLift: false,
-      bankedCurves: false,
-      brakes: false,
-      blockBrakes: false,
-      boosters: false,
-      verticalLoop: false,
-      corkscrew: false,
-      steepSlopes: false,
-      helix: false,
-    },
-  };
-}
-
-function parseOptions(state: string): Array<{ choice: number; text: string }> {
-  return state
-    .split("\n")
-    .map((line) => {
-      const m = line.match(/^(\d+)\.\s+(.+)$/);
-      return m ? { choice: Number.parseInt(m[1], 10), text: m[2]! } : null;
-    })
-    .filter((x): x is { choice: number; text: string } => x !== null);
-}
 
 test("color themes resolve valid palettes, build appearance calls, and inject before open in BuildPlan", () => {
-  const neon = resolveColorTheme("neon");
+  const neon = resolveColorTheme("neon", "any");
   assert.deepEqual(neon, COLOR_THEME_PALETTES.neon);
   assert.equal(neon.trackMain, RctColour.BRIGHT_PURPLE);
 
-  const randomPalette = resolveColorTheme("random", () => 0.42);
+  // Random colours belong to the site: the same every time there, different elsewhere.
+  const randomPalette = resolveColorTheme("random", "12,34");
+  assert.deepEqual(resolveColorTheme("random", "12,34"), randomPalette);
+  assert.notDeepEqual(resolveColorTheme("random", "40,7"), randomPalette);
+  const retried = withRideOptions(
+    { kind: "flat_ride", label: "X", site: { x: 12, y: 34 }, rotation: 0, baseZ: 0, footprint: [], ride: { rideType: 1, rideObject: 1 }, steps: [], queueTiles: 0, exitTiles: 0 },
+    { colorTheme: "random" },
+  );
+  assert.deepEqual(
+    retried.steps.map((st) => st.call.args.value),
+    buildRideAppearanceCalls(1, "random", "12,34").map((c) => c.args.value),
+  );
   for (const val of Object.values(randomPalette)) {
     assert.ok(Number.isInteger(val) && val >= 0 && val <= 31, `Expected valid 0..31 RCT colour, got ${val}`);
   }
 
-  const calls = buildRideAppearanceCalls(9, "goth");
+  const calls = buildRideAppearanceCalls(9, "goth", "any");
   assert.equal(calls.length, 6);
   assert.deepEqual(
     calls.map((c) => [c.args.type, c.args.value]),
@@ -298,9 +200,55 @@ test("ParkDirector forwards color_theme on choose_site and finish_coaster withou
   }
 });
 
+const simOk = (pieceCount: number): CoasterSimResult => ({
+  ok: true,
+  completedCircuit: true,
+  reachedEnd: true,
+  stalled: false,
+  crashed: false,
+  stationOverspeed: false,
+  ticksSimulated: 100,
+  rideTimeSeconds: 8,
+  rideLengthMeters: pieceCount * 4,
+  maxSpeedMph: 26,
+  averageSpeedMph: 14,
+  headSpeedMph: 18,
+  maxPositiveVerticalG: 2.1,
+  maxNegativeVerticalG: 0.2,
+  maxLateralG: 1.0,
+  drops: 1,
+  highestDropMeters: 6,
+  inversions: 0,
+  totalAirTimeHundredths: 0,
+  ratings: { excitement: 450, intensity: 480, nausea: 250 },
+  pieceStats: [],
+});
+
+const makeMockIpc = (): { client: IpcClient; executedActions: EngineActionCall[] } => {
+  const executedActions: EngineActionCall[] = [];
+  const client = {
+    coasterCapabilities: async () => ({ available: true, version: 1 }),
+    coasterSimulate: async (req: { pieces: unknown[] }) => simOk(req.pieces.length),
+    coasterExportTd6: async () => ({ ok: false, error: "disabled" }),
+    executeBatch: async (calls: EngineActionCall[]): Promise<ExecuteBatchResult> => {
+      executedActions.push(...calls);
+      return {
+        completedCount: calls.length,
+        results: calls.map((c) => ({
+          ok: true,
+          error: 0,
+          cost: 100,
+          data: c.action === "ridecreate" ? { ride: 77 } : undefined,
+        })),
+      };
+    },
+  } as unknown as IpcClient;
+  return { client, executedActions };
+};
+
 test("CoasterDraftSession drives Stage choreography when non-instant and MotorStage handles demolish + inspectRide", async () => {
   const segs = makeOfflineSegments();
-  const grid = makeGrid(48, 48, 112);
+  const grid = makeParkGrid(48, 48, 112);
   grid.applyTiles(
     Array.from({ length: 12 }, (_, i) => ({
       ...grid.get(12 + i, 13)!,
@@ -321,52 +269,6 @@ test("CoasterDraftSession drives Stage choreography when non-instant and MotorSt
   const sites = planCustomCoasterStationSites(grid, rideItem, spec, segs, { maxSites: 1 });
   assert.ok(sites.length >= 1, "Expected at least one offline station site");
   const site = sites[0]!;
-
-  const simOk = (pieceCount: number): CoasterSimResult => ({
-    ok: true,
-    completedCircuit: true,
-    reachedEnd: true,
-    stalled: false,
-    crashed: false,
-    stationOverspeed: false,
-    ticksSimulated: 100,
-    rideTimeSeconds: 8,
-    rideLengthMeters: pieceCount * 4,
-    maxSpeedMph: 26,
-    averageSpeedMph: 14,
-    headSpeedMph: 18,
-    maxPositiveVerticalG: 2.1,
-    maxNegativeVerticalG: 0.2,
-    maxLateralG: 1.0,
-    drops: 1,
-    highestDropMeters: 6,
-    inversions: 0,
-    totalAirTimeHundredths: 0,
-    ratings: { excitement: 450, intensity: 480, nausea: 250 },
-    pieceStats: [],
-  });
-
-  const makeMockIpc = (): { client: IpcClient; executedActions: EngineActionCall[] } => {
-    const executedActions: EngineActionCall[] = [];
-    const client = {
-      coasterCapabilities: async () => ({ available: true, version: 1 }),
-      coasterSimulate: async (req: { pieces: unknown[] }) => simOk(req.pieces.length),
-      coasterExportTd6: async () => ({ ok: false, error: "disabled" }),
-      executeBatch: async (calls: EngineActionCall[]): Promise<ExecuteBatchResult> => {
-        executedActions.push(...calls);
-        return {
-          completedCount: calls.length,
-          results: calls.map((c) => ({
-            ok: true,
-            error: 0,
-            cost: 100,
-            data: c.action === "ridecreate" ? { ride: 77 } : undefined,
-          })),
-        };
-      },
-    } as unknown as IpcClient;
-    return { client, executedActions };
-  };
 
   // 1. Non-instant stage: steps presented individually, performActions + inspectRide + settle called
   {
@@ -421,6 +323,14 @@ test("CoasterDraftSession drives Stage choreography when non-instant and MotorSt
     const view2 = started.session.getView();
     const liftOpt2 = view2.options.find((o) => o.category === "lift") ?? view2.options[0]!;
     await started.session.addElement(liftOpt2.choice);
+
+    // Tuning is done in view too, through the stage, not behind its back.
+    const directBefore = executedActions.length;
+    const tuned = await started.session.tune({ liftSpeedMph: 6 });
+    assert.equal(tuned.ok, true, tuned.message);
+    assert.ok(performed.some((a) => a.action === "ridesetsetting"));
+    assert.equal(executedActions.length, directBefore, "tune must not bypass the stage");
+
     const fin = await started.session.finish({ name: "Choreo Coaster", openImmediately: true, colorTheme: "neon" });
     assert.equal(fin.ok, true);
     assert.ok(presentedKinds.includes("entrance"));
@@ -516,29 +426,83 @@ test("CoasterDraftSession drives Stage choreography when non-instant and MotorSt
   }
 });
 
+test("CoasterDraftSession notices a ride built beside the draft after it was opened", async () => {
+  const segs = makeOfflineSegments();
+  const grid = makeParkGrid(48, 48, 112);
+  grid.applyTiles(
+    Array.from({ length: 12 }, (_, i) => ({
+      ...grid.get(12 + i, 13)!,
+      hasPath: true,
+      pathZ: 112,
+      pathEdges: 0b0101,
+    })),
+  );
+  const spec = makeOfflineSpec();
+  const rideItem = {
+    category: "rollercoaster",
+    rideType: spec.rideType,
+    objectIndex: 0,
+    identifier: "rct2.ride.co1",
+    legacyIdentifier: "CO1",
+    name: "Junior Coaster",
+  };
+  const site = planCustomCoasterStationSites(grid, rideItem, spec, segs, { maxSites: 1 })[0]!;
+  assert.ok(site, "Expected an offline station site");
+
+  const around: { tracks: RideTrackPieceInfo[]; heatCells: [] } = { tracks: [], heatCells: [] };
+  let reads = 0;
+  const started = await CoasterDraftSession.start(
+    {
+      client: makeMockIpc().client,
+      getGrid: async () => grid,
+      stage: new HeadlessStage(),
+      segmentsByType: segs,
+      pathStyle: { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false },
+      readSurroundings: async () => {
+        reads++;
+        return around;
+      },
+    },
+    site,
+    { name: "Neighbourly" },
+  );
+  assert.equal(started.ok, true);
+  if (!started.ok) return;
+  const nearMisses = (view: CoasterBuilderView) => view.options.filter((o) => o.label.includes("Track near-miss"));
+  assert.equal(reads, 1);
+  assert.equal(nearMisses(started.view).length, 0, "nothing stands beside the draft yet");
+
+  // Someone builds a line of track one tile to the side of the draft, all the way along it.
+  const { origin } = site;
+  const fwd = dirDelta(origin.direction);
+  const side = dirDelta((origin.direction + 1) & 3);
+  around.tracks = Array.from({ length: 24 }, (_, k) => ({
+    rideId: 5,
+    rideType: spec.rideType,
+    type: TrackElemType.FLAT,
+    x: origin.x + tileToWorld(fwd.dx * k + side.dx),
+    y: origin.y + tileToWorld(fwd.dy * k + side.dy),
+    z: origin.z,
+    direction: origin.direction,
+    station: null,
+    hasChain: false,
+    brakeSpeed: 0,
+  }));
+
+  const next = await started.session.addElement(1);
+  assert.equal(next.ok, true, next.message);
+  assert.equal(reads, 2, "the surroundings are read again for each new set of options");
+  assert.ok(nearMisses(next.draft!).length > 0, "the new neighbour earns near-miss stars");
+});
+
 test("Live headless OpenRCT2 applies color_theme palettes on flat rides and custom coasters", async () => {
-  const config = loadConfig();
-  const srv = await MockNeuroServer.start();
-  const session = createSession({
-    config,
-    headless: true,
-    neuroWsUrl: `ws://127.0.0.1:${srv.port}`,
-    ipcRequestTimeoutMs: 20_000,
-    launch: {
-      userDataPath: path.join(config.rootDir, "run/test-polish-user"),
-      ipcPort: 19864,
-      hostPort: 11905,
-    },
-    settings: {
-      autoPauseOnModal: false,
-    },
-  });
-
-  try {
-    await session.connect();
-    await session.startDirector();
-    await srv.waitForFrame((f) => f.command === "actions/register");
-
+  const game = {
+    userDir: "run/test-polish-user",
+    ipcPort: 19864,
+    hostPort: 11905,
+    settings: { autoPauseOnModal: false },
+  };
+  await withLiveDirector(game, async ({ session, srv }) => {
     let idx = srv.frames.length;
     srv.sendAction("p-loan", "manage_finances", { loan_delta_dollars: 25000 });
     await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("finances"), idx, 15_000);
@@ -645,8 +609,5 @@ test("Live headless OpenRCT2 applies color_theme palettes on flat rides and cust
       additional: RctColour.BORDEAUX_RED,
       supports: RctColour.DARK_PURPLE,
     });
-  } finally {
-    await session.close();
-    await srv.close();
-  }
+  });
 });

@@ -35,7 +35,7 @@ export class OpenRct2Launcher {
       );
     }
 
-    // Remove any leftover temporary smoke plugins and sync the compiled bundle.
+    // Sync the compiled bundle into the game's plugin folder.
     const destPlugin = path.join(pluginDir, "neuro-coaster.js");
     fs.copyFileSync(this.config.pluginBundlePath, destPlugin);
 

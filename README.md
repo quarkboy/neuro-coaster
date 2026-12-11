@@ -2,7 +2,11 @@
 
 OpenRCT2 (`v0.5.7`) + Neuro SDK v1 integration allowing Neuro-sama (or Gary / built-in `MockDirector`) to build, finance, staff, and manage a *RollerCoaster Tycoon 2* park live on stream.
 
-**Phase 1 (MVP) is complete and verified.** See [PLAN.md](PLAN.md) for the 3-phase architecture, [docs/phase-1-plan.md](docs/phase-1-plan.md) for Milestone 0–6 details, and [docs/protocol.md](docs/protocol.md) for the IPC and Neuro SDK protocol specification.
+**Status:** Phases 1, 1.5 and 2 are complete and verified. Phase 3 is in progress: landscaping (`furnish_area`, `decorate_area`, `terraform_zone`), colour themes and two-station transport rides are built; spatial attractors and dueling coasters are partial; multiplayer is not started.
+
+New here? [docs/overview.md](docs/overview.md) explains the project in plain language.
+
+See [PLAN.md](PLAN.md) for the architecture and design, the per-phase plans in [docs/](docs/) for what each milestone built ([phase 3](docs/phase-3-plan.md)), [docs/development-guide.md](docs/development-guide.md) for the code map and how to extend it, [docs/neuro-integration.md](docs/neuro-integration.md) for the actions, prompts and replies on the Neuro side, and [docs/protocol.md](docs/protocol.md) for the plugin IPC protocol.
 
 ## Prerequisites
 
@@ -16,9 +20,9 @@ You can fetch and extract the pinned OpenRCT2 `v0.5.7` AppImage into `./vendor/o
 ./scripts/setup-openrct2.sh
 ```
 
-### Patched OpenRCT2 build (Phase 1.5)
+### Patched OpenRCT2 build
 
-The Phase 1.5 virtual cursor needs a patch to OpenRCT2's UI, so the game is built from source. On the patched build the director's cursor is the game's pointer while it builds: it opens New Ride, picks the ride or design, rotates and places it, places the entrance and exit, and lays paths with the Footpaths tool. Management goes the same way: prices, renames, opening and closing, demolishing, hiring and firing staff, the loan, research and marketing are done in the ride, staff, finances and park windows. [docs/window-audit.md](docs/window-audit.md) lists every control the cursor can operate and which of them Neuro cannot reach yet. On a stock build the same plans are carried out as direct game actions. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
+The virtual cursor needs a patch to OpenRCT2's UI, so the game is built from source. On the patched build the director's cursor is the game's pointer while it builds: it opens New Ride, picks the ride or design, rotates and places it, places the entrance and exit, and lays paths with the Footpaths tool. Management goes the same way: prices, renames, opening and closing, demolishing, hiring and firing staff, the loan, research and marketing are done in the ride, staff, finances and park windows. [docs/window-audit.md](docs/window-audit.md) lists every control the cursor can operate and which of them Neuro cannot reach yet. On a stock build the same plans are carried out as direct game actions. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
 
 ```bash
 ./scripts/build-openrct2.sh     # clones v0.5.7, applies openrct2/patches/*.patch, builds into vendor/openrct2-build/
@@ -89,18 +93,20 @@ When running `watch` or `headless`:
 
 ## Repository Layout
 
-- `packages/protocol`: Shared TypeScript types for world state, the typed IPC method/event maps, coordinate helpers, named engine constants, the map-tile wire codec, and Phase 2 coaster groundwork
+- `packages/protocol`: Shared TypeScript types for world state, the typed IPC method/event maps, coordinate helpers, named engine constants, the map-tile wire codec, and the coaster simulator and motor types
 - `packages/plugin`: OpenRCT2 plugin (world reader, game-action executor, dirty-tile tracker, retro HUD, camera/highlight, socket transport)
 - `packages/orchestrator`: Node.js orchestrator
-  - `session/`: `createSession()` wires everything; `SettingsStore` holds operator settings
+  - `config.ts`, `settings.ts`, `errors.ts`: paths and ports, operator settings (`SettingsStore`), and `errorText`
+  - `session/`: `createSession()` wires everything
   - `bridge/`: IPC client and OpenRCT2 launcher
   - `world/`: incremental map cache (`WorldModel`), `TileGrid`, zones, park analysis
-  - `solver/`: pure planners that turn a grid into `BuildPlan`s (sites, A\* paths, flat rides, `.td6` coasters, path extensions)
+  - `solver/`: pure planners that turn a grid into `BuildPlan`s (sites, A\* paths, flat rides, `.td6` coasters, path extensions, furnishing, scenery, terraforming, colour themes)
+  - `coaster/`: the custom coaster builder: macro element catalog, 3D return-to-station router, diagnostics and fixes, station sites, the live `CoasterDraftSession`, spatial attractors, dueling helpers and the two-station transport route planner
   - `stage/`: camera, tile highlight, and build pacing (headless and GUI implementations)
-  - `motor/`: Phase 1.5 virtual cursor: kinematics, the serialized `MotorEngine`, gesture `Choreographer`, `MotorStage`, `UiBuild`, which builds rides, stalls, prebuilt designs and paths by clicking through the game's own windows, `UiManagement`, which does the same for ride, staff and money changes, and `controls.ts`, the registry of window controls behind `npm run audit:windows`
-  - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine, build executor, auto-camera, `MockDirector`
+  - `motor/`: the virtual cursor: kinematics, the serialized `MotorEngine`, gesture `Choreographer`, `MotorStage`, `UiBuild`, which builds rides, stalls, prebuilt designs and paths by clicking through the game's own windows, `UiManagement`, which does the same for ride, staff and money changes, and `controls.ts`, the registry of window controls behind `npm run audit:windows`
+  - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine (`live-engine.ts` facade over `live/`), build executor, auto-camera, `MockDirector`
   - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
 - `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
-- `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it, and the `neuroMotor` self-test plugin
-- `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests
-- `docs/`: Investigations, Phase 1 plan, and IPC/Neuro protocol notes
+- `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator), and the `neuroMotor` self-test plugin
+- `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests; shared fixtures in `tests/helpers/`
+- `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the IPC protocol, per-phase plans, and the generated window audit

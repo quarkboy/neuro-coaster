@@ -2,6 +2,7 @@ import {
   RctColour,
   RideSetAppearanceType,
   type EngineActionCall,
+  type TileXY,
 } from "@neuro-coaster/protocol";
 import type { BuildStep } from "./build-plan.ts";
 
@@ -92,11 +93,38 @@ function pickDistinct(pool: readonly number[], used: Set<number>, rng: () => num
   return chosen;
 }
 
-/** Resolves a named color theme (or generates a cohesive random 0..31 palette). */
-export function resolveColorTheme(theme: ColorTheme, rng: () => number = Math.random): RideColorPalette {
+/**
+ * A repeatable source of numbers in [0, 1) for `seed`: the same seed always
+ * gives the same sequence (FNV-1a to start, mulberry32 to continue).
+ */
+function seededRng(seed: string): () => number {
+  let state = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    state = Math.imul(state ^ seed.charCodeAt(i), 16777619);
+  }
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The seed for the `random` theme of a ride built at `site`. */
+export function siteColorSeed(site: TileXY): string {
+  return `${site.x},${site.y}`;
+}
+
+/**
+ * Resolves a named color theme. `random` makes up a cohesive palette from
+ * `seed`, so the same ride at the same place gets the same colours however
+ * often its build is retried, and a benchmark run can be repeated.
+ */
+export function resolveColorTheme(theme: ColorTheme, seed: string): RideColorPalette {
   if (theme !== "random") {
     return COLOR_THEME_PALETTES[theme];
   }
+  const rng = seededRng(seed);
   const used = new Set<number>();
   const trackMain = pickDistinct(RANDOM_VIBRANT_POOL, used, rng);
   const trackAdditional = pickDistinct(RANDOM_VIBRANT_POOL, used, rng);
@@ -107,8 +135,8 @@ export function resolveColorTheme(theme: ColorTheme, rng: () => number = Math.ra
   return { trackMain, trackAdditional, trackSupports, vehicleBody, vehicleTrim, vehicleTertiary };
 }
 
-function appearanceEntries(theme: ColorTheme, rng?: () => number): Array<[number, number]> {
-  const p = resolveColorTheme(theme, rng);
+function appearanceEntries(theme: ColorTheme, seed: string): Array<[number, number]> {
+  const p = resolveColorTheme(theme, seed);
   return [
     [RideSetAppearanceType.TRACK_COLOUR_MAIN, p.trackMain],
     [RideSetAppearanceType.TRACK_COLOUR_ADDITIONAL, p.trackAdditional],
@@ -120,20 +148,16 @@ function appearanceEntries(theme: ColorTheme, rng?: () => number): Array<[number
 }
 
 /** Emits `ridesetappearance` game actions applying all 6 palette channels on scheme index 0. */
-export function buildRideAppearanceCalls(
-  rideId: number,
-  theme: ColorTheme,
-  rng?: () => number,
-): EngineActionCall[] {
-  return appearanceEntries(theme, rng).map(([type, value]) => ({
+export function buildRideAppearanceCalls(rideId: number, theme: ColorTheme, seed: string): EngineActionCall[] {
+  return appearanceEntries(theme, seed).map(([type, value]) => ({
     action: "ridesetappearance",
     args: { ride: rideId, type, value, index: 0 },
   }));
 }
 
 /** Emits `BuildStep` entries applying `theme` before opening a ride in a `BuildPlan`. */
-export function buildRideAppearanceSteps(theme: ColorTheme, rng?: () => number): BuildStep[] {
-  return appearanceEntries(theme, rng).map(([type, value]) => ({
+export function buildRideAppearanceSteps(theme: ColorTheme, seed: string): BuildStep[] {
+  return appearanceEntries(theme, seed).map(([type, value]) => ({
     kind: "configure",
     call: { action: "ridesetappearance", args: { type, value, index: 0 } },
     usesRide: true,

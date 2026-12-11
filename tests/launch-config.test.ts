@@ -9,7 +9,7 @@ import { SessionController, type ConsoleStateSnapshot, type MotorStatus } from "
 import { renderConsoleHtml } from "../packages/orchestrator/src/console/ui.html.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
-import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
 import { StubDirectorEngine } from "./helpers/stub-engine.ts";
 
 const ENV_KEYS = ["OPENRCT2_BIN", "OPENRCT2_CLI_BIN", "MOTOR_SPEED"] as const;

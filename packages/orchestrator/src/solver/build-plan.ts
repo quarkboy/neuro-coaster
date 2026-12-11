@@ -4,7 +4,7 @@ import {
   type TileRect,
   type TileXY,
 } from "@neuro-coaster/protocol";
-import { buildRideAppearanceSteps, type ColorTheme } from "./color-themes.ts";
+import { buildRideAppearanceSteps, siteColorSeed, type ColorTheme } from "./color-themes.ts";
 
 /**
  * A build expressed as data: the ordered `GameAction`s that realise it, each
@@ -24,7 +24,13 @@ export type BuildStepKind =
   | "path"
   | "queue"
   | "configure"
-  | "open";
+  | "open"
+  // Landscaping (see `area-plan.ts`):
+  | "furnish"
+  | "scenery"
+  | "terrain"
+  | "water"
+  | "paint";
 
 export interface BuildStep {
   kind: BuildStepKind;
@@ -57,7 +63,19 @@ export interface BuildPlan {
   exitTiles: number;
 }
 
-const SPATIAL_KINDS: ReadonlySet<BuildStepKind> = new Set(["track", "demolish", "entrance", "exit", "path", "queue"]);
+const SPATIAL_KINDS: ReadonlySet<BuildStepKind> = new Set([
+  "track",
+  "demolish",
+  "entrance",
+  "exit",
+  "path",
+  "queue",
+  "furnish",
+  "scenery",
+  "terrain",
+  "water",
+  "paint",
+]);
 
 export function isSpatialStep(step: BuildStep): boolean {
   return SPATIAL_KINDS.has(step.kind);
@@ -115,7 +133,7 @@ export function withRideOptions(
     steps.push(step);
   }
   if (opts.colorTheme !== undefined) {
-    const themeSteps = buildRideAppearanceSteps(opts.colorTheme);
+    const themeSteps = buildRideAppearanceSteps(opts.colorTheme, siteColorSeed(plan.site));
     const openIdx = steps.findIndex((s) => s.kind === "open");
     if (openIdx >= 0) {
       steps.splice(openIdx, 0, ...themeSteps);

@@ -5,21 +5,12 @@ import test from "node:test";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
-import { createSession } from "../packages/orchestrator/src/session/session.ts";
-import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
 import { parseTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
+import { withLiveDirector } from "./helpers/live-session.ts";
+import { parseOptions } from "./helpers/menu.ts";
 import { StubDirectorEngine } from "./helpers/stub-engine.ts";
-
-function parseCoasterOptions(state: string): Array<{ choice: number; text: string }> {
-  return state
-    .split("\n")
-    .map((line) => {
-      const m = line.match(/^(\d+)\.\s+(.+)$/);
-      return m ? { choice: Number.parseInt(m[1], 10), text: m[2]! } : null;
-    })
-    .filter((x): x is { choice: number; text: string } => x !== null);
-}
 
 test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/fix/finish/scrap, and reconnects without action churn", async () => {
   const srv = await MockNeuroServer.start();
@@ -177,27 +168,13 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     fs.rmSync(tracksOutDir, { recursive: true, force: true });
   }
 
-  const srv = await MockNeuroServer.start();
-  const session = createSession({
-    config,
-    headless: true,
-    neuroWsUrl: `ws://127.0.0.1:${srv.port}`,
-    ipcRequestTimeoutMs: 20_000,
-    launch: {
-      userDataPath: testUserDir,
-      ipcPort: 19859,
-      hostPort: 11897,
-    },
-    settings: {
-      autoPauseOnModal: false,
-    },
-  });
-
-  try {
-    await session.connect();
-    await session.startDirector();
-    await srv.waitForFrame((f) => f.command === "actions/register");
-
+  const game = {
+    userDir: testUserDir,
+    ipcPort: 19859,
+    hostPort: 11897,
+    settings: { autoPauseOnModal: false },
+  };
+  await withLiveDirector(game, async ({ session, srv }) => {
     // Take a modest bank loan so track construction never stalls on Crazy Castle's tight starting cash
     let idx = srv.frames.length;
     srv.sendAction("live-loan", "manage_finances", { loan_delta_dollars: 15000 });
@@ -235,7 +212,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     const builtRideId = draft.rideId;
 
     // 4. Add lift hill
-    const liftOpt = parseCoasterOptions(currentState).find((o) => /lift/i.test(o.text)) ?? parseCoasterOptions(currentState)[0]!;
+    const liftOpt = parseOptions(currentState).find((o) => /lift/i.test(o.text)) ?? parseOptions(currentState)[0]!;
     idx = srv.frames.length;
     srv.sendAction("live-add-lift", "add_element", { step_id: draft.stepId, choice: liftOpt.choice });
     const afterLiftForce = await srv.waitForFrame(
@@ -258,7 +235,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     currentState = String(afterTuneForce.data?.state ?? afterLiftForce.data?.state ?? "");
 
     // 6. Add a drop, then test undo_elements(1), then re-add drop
-    const dropOpt = parseCoasterOptions(currentState).find((o) => /drop/i.test(o.text)) ?? parseCoasterOptions(currentState)[0]!;
+    const dropOpt = parseOptions(currentState).find((o) => /drop/i.test(o.text)) ?? parseOptions(currentState)[0]!;
     idx = srv.frames.length;
     srv.sendAction("live-add-drop-1", "add_element", { step_id: draft.stepId, choice: dropOpt.choice });
     await srv.waitForFrame(
@@ -267,6 +244,12 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
       15_000,
     );
     assert.equal(session.director.getActiveCoasterDraft()!.sectionCount, 2);
+
+    // The plugin keeps placed track in a cache it updates from executed actions; it has to follow every edit.
+    const liveRideId = session.director.getActiveCoasterDraft()!.rideId;
+    const trackCount = async (): Promise<number> => (await session.ipc.getRideTracks(liveRideId)).pieces.length;
+    const piecesBeforeUndo = await trackCount();
+    assert.ok(piecesBeforeUndo > 4, "the station and the added sections are all reported");
 
     idx = srv.frames.length;
     srv.sendAction("live-undo", "undo_elements", { count: 1 });
@@ -277,9 +260,10 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     );
     draft = session.director.getActiveCoasterDraft()!;
     assert.equal(draft.sectionCount, 1, "undo_elements must remove the last section");
+    assert.ok((await trackCount()) < piecesBeforeUndo, "undone track is gone from the plugin's track cache");
     currentState = String(afterUndoForce.data?.state ?? "");
 
-    const dropOpt2 = parseCoasterOptions(currentState).find((o) => /drop/i.test(o.text)) ?? parseCoasterOptions(currentState)[0]!;
+    const dropOpt2 = parseOptions(currentState).find((o) => /drop/i.test(o.text)) ?? parseOptions(currentState)[0]!;
     idx = srv.frames.length;
     srv.sendAction("live-add-drop-2", "add_element", { step_id: draft.stepId, choice: dropOpt2.choice });
     let loopForce = await srv.waitForFrame(
@@ -292,7 +276,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
 
     // 7. Add hill/turn if close circuit isn't ready or until close circuit is offered cleanly
     for (let step = 0; step < 4; step++) {
-      const opts = parseCoasterOptions(currentState);
+      const opts = parseOptions(currentState);
       const closeOpt = opts.find((o) => /Close circuit/i.test(o.text));
       if (closeOpt && draft.sectionCount >= 2) {
         idx = srv.frames.length;
@@ -380,14 +364,13 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Scrapped"), idx, 15_000);
     assert.equal(session.director.getMode(), "PARK_DIRECTOR");
 
+    assert.equal((await session.ipc.getRideTracks(scrapRideId)).pieces.length, 0, "no track of a scrapped ride remains");
+
     const ridesAfterScrap = await session.ipc.getRides();
     assert.equal(
       ridesAfterScrap.some((r) => r.id === scrapRideId),
       false,
       "Scrapped draft ride should be completely removed from the park",
     );
-  } finally {
-    await session.close();
-    await srv.close();
-  }
+  });
 });

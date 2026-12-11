@@ -5,9 +5,9 @@ import { SessionController } from "../packages/orchestrator/src/console/controll
 import { ConsoleServer } from "../packages/orchestrator/src/console/server.ts";
 import { CameraDirector } from "../packages/orchestrator/src/director/camera-director.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
-import type { DirectorWorldView } from "../packages/orchestrator/src/director/presenter.ts";
+import type { DirectorWorldView } from "../packages/orchestrator/src/world/world-view.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
-import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { StubDirectorEngine } from "./helpers/stub-engine.ts";

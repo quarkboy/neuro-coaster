@@ -8,7 +8,6 @@ import {
   type CoasterRideSpec,
   type CoasterSimPieceInput,
   type CoasterSimResult,
-  type TileSummary,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
@@ -30,68 +29,14 @@ import {
 } from "../packages/orchestrator/src/coaster/index.ts";
 import { walkTrack, type TrackHead } from "../packages/orchestrator/src/solver/track-walker.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
+import { makeGrid, makeOfflineSegments as makeBasicSegments } from "./helpers/offline-world.ts";
 
 const E = TrackElemType;
 
-function makeGrid(width: number, height: number, defaultZ = 112): TileGrid {
-  const tiles: TileSummary[] = [];
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      tiles.push({
-        x,
-        y,
-        surfaceZ: defaultZ,
-        slope: 0,
-        waterHeight: 0,
-        owned: true,
-        hasRights: false,
-        hasPath: false,
-        pathZ: 0,
-        pathIsQueue: false,
-        pathSlopeDir: null,
-        pathEdges: 0,
-        hasTrack: false,
-        hasScenery: false,
-        hasEntrance: false,
-        spans: [],
-      });
-    }
-  }
-  return new TileGrid(width, height, tiles);
-}
-
+/** The basic pieces plus large turns, banking, S-bends, brakes and boosters. */
 function makeOfflineSegments(): Map<number, TrackSegmentInfo> {
   const segs: TrackSegmentInfo[] = [
-    { type: E.FLAT, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.END_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.BEGIN_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.MIDDLE_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.UP_25, beginZ: 0, endZ: 16, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.FLAT_TO_UP_25, beginZ: 0, endZ: 8, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.UP_25_TO_FLAT, beginZ: 0, endZ: 8, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.DOWN_25, beginZ: 16, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.FLAT_TO_DOWN_25, beginZ: 8, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.DOWN_25_TO_FLAT, beginZ: 8, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    {
-      type: E.LEFT_QUARTER_TURN_3_TILES,
-      beginZ: 0,
-      endZ: 0,
-      endX: -32,
-      endY: -32,
-      beginDirection: 0,
-      endDirection: 3,
-      elements: [{ x: 0, y: 0, z: 0 }, { x: -32, y: 0, z: 0 }, { x: -32, y: -32, z: 0 }],
-    },
-    {
-      type: E.RIGHT_QUARTER_TURN_3_TILES,
-      beginZ: 0,
-      endZ: 0,
-      endX: -32,
-      endY: 32,
-      beginDirection: 0,
-      endDirection: 1,
-      elements: [{ x: 0, y: 0, z: 0 }, { x: -32, y: 0, z: 0 }, { x: -32, y: 32, z: 0 }],
-    },
+    ...makeBasicSegments().values(),
     {
       type: E.LEFT_QUARTER_TURN_5_TILES,
       beginZ: 0,

@@ -1,22 +1,10 @@
-# Neuro-Coaster IPC Protocol (v8)
+# Neuro-Coaster IPC Protocol (v9)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
 The TypeScript source of truth is `packages/protocol/src/ipc.ts`: `IpcMethodMap` (method -> params/result) and `IpcEventMap` (event -> payload). The plugin's handler table and the orchestrator's `IpcClient.request` are both typed from those maps, so a method added there does not compile until both sides implement it. This document describes the same surface for readers.
 
-**Changes from v7:** Added `get_ride_tracks` IPC for reading placed live track pieces per ride or across all rides (used by Phase 3.2 spatial attractors & synchronized dueling coasters).
-
-**Changes from v6:** Phase 3 footpath addition/vandalism tile flags (`PATH_HAS_ADDITION`, `PATH_ADDITION_BROKEN`), `terrain_surface`/`terrain_edge` object queries, and small-scenery/group metadata on `get_objects`.
-
-**Changes from v5:** Phase 2 custom coaster scratch simulator and `.td6` export (`coaster_capabilities`, `coaster_ride_spec`, `coaster_simulate`, `coaster_export_td6`, §3.2).
-
-**Changes from v4:** what operating the management windows needs: `motor_type_text`; `motor_pick` can name the ride or person under a point; `motor_locate` finds staff-list and ride-list rows and dropdown entries by text or value; `motor_ui_state` lists the open dropdown's entries, the open text prompt and the game speed; more window kinds (§3.1).
-
-**Changes from v3:** pointer capture and the methods for building through the game's own windows: `motor_capture`, `motor_placement`, `motor_ui_state`, `motor_locate`, `motor_pick`, `motor_actions` (§3.1).
-
-**Changes from v2:** new `motor_*` methods and the `motor_done` event (§3.1).
-
-**Changes from v1:** `get_map_tiles` returns columnar arrays instead of one object per tile; new `set_highlight` method; new `map_dirty` event; `execute_batch` no longer takes `stepDelayMs`; `focus_camera` and `update_hud` no longer take `highlightTiles`. A plugin and orchestrator on different versions reject each other's messages; the session checks `ping.protocolVersion` on connect and says to rebuild the plugin.
+The version is `PROTOCOL_VERSION` in that file, sent as `v` in every message. A plugin and an orchestrator on different versions reject each other's messages; the session checks `ping.protocolVersion` on connect and says to rebuild the plugin (`npm run build:plugin`). Any change to the wire bumps the version.
 
 ---
 
@@ -26,21 +14,21 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":3,"type":"req","id":1,"method":"ping","params":{}}
+{"v":9,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
 ```json
-{"v":3,"type":"res","id":1,"ok":true,"result":{...}}
+{"v":9,"type":"res","id":1,"ok":true,"result":{...}}
 ```
 Or on error:
 ```json
-{"v":3,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":9,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":3,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":9,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
@@ -48,7 +36,7 @@ Or on error:
 ## 2. Conventions
 
 - **Every request completes promptly.** A request is answered on the next game tick (about 25 ms at normal speed). Nothing holds a request open while something plays out on screen.
-- **Long-running work is paced by the orchestrator** as a series of short requests (an animated build is one short `execute_batch` per step, with the orchestrator's `Stage` deciding the delay), or is started by a request that returns at once and reports completion through an event. Either way, cancelling is "send nothing more" or one more short request. Phase 1.5's `motor_*` methods follow the second form.
+- **Long-running work is paced by the orchestrator** as a series of short requests (an animated build is one short `execute_batch` per step, with the orchestrator's `Stage` deciding the delay), or is started by a request that returns at once and reports completion through an event. Either way, cancelling is "send nothing more" or one more short request. The `motor_*` methods follow the second form.
 - **Coordinates:** tile coordinates (`TileXY`, `TileRect`) for anything about the map grid; world units (32 per tile, `WorldXY`) only where the engine wants them (`GameAction` args, camera targets). Helpers and named engine constants live in `packages/protocol/src/coords.ts` and `openrct2.ts`.
 - **One owner per UI surface:** `set_highlight` is the only writer of the tile-selection overlay; `focus_camera` only moves the viewport; `update_hud` only draws the HUD window.
 
@@ -60,13 +48,14 @@ Or on error:
 |---|---|---|---|
 | `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name. |
 | `get_snapshot` | `{}` | `ParkSnapshot` | Condensed park KPIs, date, scenario objective, weather, ride count, plugin ticks. |
-| `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, and stations. |
-| `get_objects` | `{ objectType }` | `{ objects: LoadedObjectSummary[] }` | Loaded objects of one type (`"ride"`, `"footpath_surface"`, `"footpath_railings"`, ...). |
+| `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations, colours, and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
+| `get_objects` | `{ objectType }` | `{ objects: LoadedObjectSummary[] }` | Loaded objects of one type (`"ride"`, `"footpath_surface"`, `"footpath_railings"`, `"footpath_addition"`, `"small_scenery"`, `"scenery_group"`, `"terrain_surface"`, `"terrain_edge"`, ...). Scenery carries `flags`, `price`, `height` and its groups; groups carry their `items`. |
 | `get_map_tiles` | `{ x0?, y0?, width?, height? }` | `MapTilesWire` | Columnar tile data for a rectangle (defaults to the whole map). See §5. |
 | `get_guests_summary` | `{}` | `GuestsSummary` | In-park guest needs, lost counts, top thoughts, 8×8 heat cells, sample guests. |
 | `get_staff` | `{}` | `{ staff: StaffSummary[] }` | Hired staff with type, location, and orders. |
 | `get_research` | `{}` | `ResearchSummary` | Research funding/priorities and invented ride objects. |
 | `get_track_segments` | `{ types?: number[] }` | `{ segments: TrackSegmentInfo[] }` | `TrackSegment` geometry for piece walking. |
+| `get_ride_tracks` | `{ rideId? }` | `{ pieces: RideTrackPieceInfo[] }` | Every placed track piece of one ride, or of all rides: type, world position, direction, station, chain and brake speed. The plugin answers from a per-tile cache that it refreshes only where executed actions dirtied the map. |
 | `query_batch` | `{ calls: EngineActionCall[] }` | `QueryBatchResult` | Runs `context.queryAction` for each call in one round-trip. Never mutates state. |
 | `execute_batch` | `{ calls: EngineActionCall[], stopOnError?: boolean }` | `ExecuteBatchResult` | Runs `context.executeAction` for each call. Stops on the first error when `stopOnError` is true (default). No pacing. |
 | `focus_camera` | `CameraFocusParams` (world `x`,`y`,`z?`) | `UiCallResult` | Pans `ui.mainViewport`. |
@@ -101,7 +90,7 @@ These drive the virtual cursor, camera glides and native windows of the patched 
 
 `motor_cursor` and `motor_pan` return at once and are followed by exactly one `motor_done` event carrying their `id`, when the animation ends or is cancelled. Without a motor (stock build, `openrct2-cli`) they answer `accepted: false` and no event follows; the window methods answer `null` / `false`, `motor_capture` answers `captured: false`, and `motor_ui_state` / `motor_locate` answer `null`. Nothing here needs a special case in the caller.
 
-### 3.2 Coaster Simulator Methods (Phase 2)
+### 3.2 Coaster Simulator Methods
 
 These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct2-cli`; `0002-neuro-coaster-sim.patch`). Types are in `packages/protocol/src/coaster.ts`.
 
@@ -141,7 +130,8 @@ interface MapTilesWire {
   surfaceZ: number[];
   slope: number[];
   waterHeight: number[];
-  flags: number[];     // TileFlag bits: owned, rights, path, queue, track, scenery, entrance, park entrance
+  flags: number[];     // TileFlag bits: owned, rights, path, queue, track, scenery, entrance, park entrance,
+                       // path addition, broken addition, small scenery
   pathZ: number[];
   pathBits: number[];  // pathEdges | (pathSlopeDir + 1) << 4 | wallEdges << 8
   spans: number[];     // flat quads [tileIndex, kindCode, baseZ, clearanceZ] per stacked element
@@ -150,13 +140,7 @@ interface MapTilesWire {
 
 `spans` lists every non-surface element on a tile with its Z extent (path, track, scenery, entrance, wall, banner), which is what 3D searches (bridges, tunnels, track routing) need; the flag bits are the 2D summary. `encodeMapTiles` / `decodeMapTiles` / `MapTilesEncoder` in `packages/protocol/src/map-codec.ts` are the only code that knows this layout.
 
-Measured on Crazy Castle (100×100), headless:
-
-| | v1 (object per tile) | v2 (columnar) |
-|---|---|---|
-| Full map payload | 2,240 KB | 192 KB |
-| Full map round-trip | ~76 ms (three ticks) | ~25 ms (one tick) |
-| 8×8 dirty rectangle | 14 KB | 1.2 KB |
+Measured on Crazy Castle (100×100), headless: the full map is about 192 KB and one tick (~25 ms) to fetch; an 8×8 dirty rectangle is about 1.2 KB. One object per tile, the obvious alternative, measured 2,240 KB and three ticks for the full map.
 
 After the initial load the orchestrator normally reads only dirty rectangles.
 

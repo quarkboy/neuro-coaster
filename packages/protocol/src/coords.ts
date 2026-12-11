@@ -17,6 +17,10 @@ export const TILE_SIZE = 32;
 export const LAND_STEP_Z = 16;
 /** Vertical clearance a footpath or track piece occupies, in world Z units. */
 export const CLEARANCE_Z = 32;
+/** Height of a ride entrance or exit hut (`kRideEntranceHeight`, 7 * `kCoordsZStep`). */
+export const RIDE_ENTRANCE_HEIGHT_Z = 56;
+/** Highest a hut is planned above the ground it stands on. */
+export const MAX_HUT_HEIGHT_Z = 64;
 
 export interface TileXY {
   x: number;
@@ -48,14 +52,6 @@ export function tileToWorld(tile: number): number {
 /** Tile index containing a world coordinate. */
 export function worldToTile(world: number): number {
   return Math.floor(world / TILE_SIZE);
-}
-
-export function tileXYToWorld(t: TileXY): WorldXY {
-  return { x: t.x * TILE_SIZE, y: t.y * TILE_SIZE };
-}
-
-export function worldXYToTile(w: WorldXY): TileXY {
-  return { x: Math.floor(w.x / TILE_SIZE), y: Math.floor(w.y / TILE_SIZE) };
 }
 
 export function tileKey(x: number, y: number): string {
@@ -100,10 +96,6 @@ export function rotateXY(x: number, y: number, dir: number): { x: number; y: num
     default:
       return { x, y };
   }
-}
-
-export function rectContains(r: TileRect, x: number, y: number): boolean {
-  return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
 }
 
 export function rectUnion(a: TileRect, b: TileRect): TileRect {

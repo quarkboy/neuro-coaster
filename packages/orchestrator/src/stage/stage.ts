@@ -48,8 +48,8 @@ export interface StagedBuild {
  *
  * It is the single owner of those three. The engine and directors say what
  * should be shown; the stage decides how and how fast. Headless runs use a
- * stage that does nothing, the Phase 1 GUI uses `ViewportStage`, and the
- * Phase 1.5 motor (virtual cursor, native windows, `motorSpeed`) is another
+ * stage that does nothing, the stock GUI uses `ViewportStage`, and the
+ * motor (virtual cursor, native windows, `motorSpeed`) is another
  * implementation of this interface rather than a parallel mechanism.
  */
 export interface Stage {

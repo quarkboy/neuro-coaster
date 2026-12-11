@@ -1,9 +1,16 @@
 import type { AdCampaign, ResearchFocus } from "@neuro-coaster/protocol";
-import type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions } from "../coaster/session.ts";
-import type { ColorTheme } from "../solver/color-themes.ts";
-import type { DecorateDensity, DecorateTargetType } from "../solver/scenery.ts";
-import type { GroundStyle, TerraformOperation } from "../solver/terraform.ts";
-import type { FurnishItemKind, FurnishTargetType } from "../solver/upkeep.ts";
+import type {
+  CoasterBuilderView,
+  CoasterModeName,
+  CoasterTuneOptions,
+  ColorTheme,
+  DecorateDensity,
+  DecorateTargetType,
+  FurnishItemKind,
+  FurnishTargetType,
+  GroundStyle,
+  TerraformOperation,
+} from "./options.ts";
 import type { NeuroActionDef } from "../neuro/types.ts";
 import type {
   ActionExecutionFeedback,
@@ -18,7 +25,8 @@ import type {
   SiteProposal,
   StaffAction,
 } from "./engine.ts";
-import { formatBuildCatalog, formatInspectReport, type DirectorWorldView } from "./presenter.ts";
+import { formatBuildCatalog, formatInspectReport } from "./presenter.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 import {
   ACTION_ADD_ELEMENT,
   ACTION_APPLY_FIX,

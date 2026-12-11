@@ -6,6 +6,7 @@ import {
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import { isSpatialStep, type BuildStep } from "../solver/build-plan.ts";
 import type { TileBounds } from "../world/tile-grid.ts";
+import { sleep } from "./sleep.ts";
 import { BaseStage, type BuildStepContext, type FocusSource, type StageTimingOptions } from "./stage.ts";
 
 export interface ViewportStageOptions extends StageTimingOptions {
@@ -18,7 +19,7 @@ export interface ViewportStageOptions extends StageTimingOptions {
 }
 
 /**
- * Phase 1 GUI stage: pans the native viewport, highlights the tile being
+ * GUI stage for a stock build: pans the native viewport, highlights the tile being
  * built, and spaces build steps out so a ride goes up over a few seconds.
  */
 export class ViewportStage extends BaseStage {
@@ -70,18 +71,4 @@ export function clampToPark(target: CameraFocusParams, bounds: TileBounds | null
     x: Math.max(tileToWorld(bounds.minX), Math.min(tileToWorld(bounds.maxX), target.x)),
     y: Math.max(tileToWorld(bounds.minY), Math.min(tileToWorld(bounds.maxY), target.y)),
   };
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      reject(signal?.reason instanceof Error ? signal.reason : new Error("Aborted"));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }

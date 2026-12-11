@@ -29,7 +29,7 @@ import {
   quadraticBezier,
   scaleMs,
 } from "../packages/orchestrator/src/motor/trajectories.ts";
-import { parseMotorSpeed, SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { parseMotorSpeed, SettingsStore } from "../packages/orchestrator/src/settings.ts";
 import type { BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 
 /** Returns the given values in turn, then repeats the last one. */
@@ -513,7 +513,7 @@ test("MotorStage walks the cursor through build steps, glides the camera, and fa
     engine.dispose();
   }
 
-  // Without a motor it is the Phase 1 viewport stage: highlight and pause, plain camera calls.
+  // Without a motor it is the viewport stage: highlight and pause, plain camera calls.
   {
     const plugin = new FakeMotorPlugin();
     plugin.available = false;

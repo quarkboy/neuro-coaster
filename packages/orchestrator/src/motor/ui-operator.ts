@@ -40,7 +40,8 @@ export interface OpenWindow {
   number?: number;
 }
 
-function num(value: unknown): number | undefined {
+/** `value` when it is a finite number. */
+export function num(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 

@@ -3,7 +3,6 @@ import {
   RideStatus,
   RideType,
   TrackElemType,
-  dirDelta,
   reverseDir,
   tileKey,
   tileToWorld,
@@ -17,12 +16,11 @@ import { configureStep, type BuildPlan, type BuildStep } from "./build-plan.ts";
 import { findCandidateSites, type CandidateSite, type RelativeTileOffset } from "./footprints.ts";
 import {
   findPath,
-  pathTileToActionCall,
   pathToSimulatedSteps,
   type FootpathStyleConfig,
-  type PathEndpoint,
   type PlannedPathTile,
 } from "./pathfinder.ts";
+import { hutDoorstep, hutStep, pathSteps } from "./track-steps.ts";
 
 export interface FlatRideSpec {
   trackType: number;
@@ -202,13 +200,6 @@ function blockedSet(...groups: TileXY[][]): Set<string> {
   return s;
 }
 
-/** The tile just outside a hut, where its path starts, as a pathfinder endpoint. */
-function hutDoorstep(hut: HutSpot, z: number): PathEndpoint {
-  const outDir = reverseDir(hut.direction);
-  const d = dirDelta(outDir);
-  return { x: hut.x + d.dx, y: hut.y + d.dy, z, fromDir: outDir };
-}
-
 /**
  * Plans a flat ride (base height, hut pair, exit path, queue) or a walk-up
  * stall (facing, connector path) at `site`. Returns null when the site cannot
@@ -272,8 +263,8 @@ export function planFlatRideOrStallAtSite(
     }
 
     for (const pair of findEntranceExitPairs(grid, site.tiles, z, site, spec.hutSides)) {
-      const qStart = hutDoorstep(pair.entrance, z);
-      const eStart = hutDoorstep(pair.exit, z);
+      const qStart = hutDoorstep({ ...pair.entrance, z });
+      const eStart = hutDoorstep({ ...pair.exit, z });
 
       const exitPath = findPath(grid, eStart, [], {
         isQueue: false,
@@ -339,41 +330,6 @@ function planStallFacing(
   return null;
 }
 
-/**
- * Paths are planned from the hut out to the park's paths, and built the other
- * way round: each piece then continues from one that exists, which is the
- * only way the game's path tools can build off the ground.
- */
-function pathSteps(path: PlannedPathTile[], style: FootpathStyleConfig): BuildStep[] {
-  return [...path].reverse().map((p) => ({
-    kind: p.isQueue ? "queue" : "path",
-    tile: { x: p.x, y: p.y },
-    z: p.baseZ,
-    call: pathTileToActionCall(p, style),
-    usesRide: false,
-  }));
-}
-
-function hutStep(hut: HutSpot, isExit: boolean, baseZ: number): BuildStep {
-  return {
-    kind: isExit ? "exit" : "entrance",
-    tile: { x: hut.x, y: hut.y },
-    // Huts sit at the ride's own height, which is what the cursor has to aim at.
-    z: baseZ,
-    call: {
-      action: "rideentranceexitplace",
-      args: {
-        x: tileToWorld(hut.x),
-        y: tileToWorld(hut.y),
-        direction: hut.direction,
-        station: 0,
-        isExit,
-      },
-    },
-    usesRide: true,
-  };
-}
-
 /** Turns a site plan into the ordered actions that build, price and open the attraction. */
 export function flatRideBuildPlan(
   site: FlatRideSite,
@@ -411,7 +367,9 @@ export function flatRideBuildPlan(
   ];
   const huts: TileXY[] = [];
   if (plan.chosenPair) {
-    steps.push(hutStep(plan.chosenPair.entrance, false, plan.baseZ), hutStep(plan.chosenPair.exit, true, plan.baseZ));
+    // Huts sit at the ride's own height, which is what the cursor has to aim at.
+    const { entrance, exit } = plan.chosenPair;
+    steps.push(hutStep({ ...entrance, z: plan.baseZ }, 0, false), hutStep({ ...exit, z: plan.baseZ }, 0, true));
     huts.push(plan.chosenPair.entrance, plan.chosenPair.exit);
   }
   steps.push(...pathSteps(plan.planExit, pathStyle), ...pathSteps(plan.planQueue, pathStyle));

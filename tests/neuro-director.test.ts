@@ -16,8 +16,8 @@ import { formatInspectReport } from "../packages/orchestrator/src/director/prese
 import { ACTION_CANCEL_BUILD, getStableActions } from "../packages/orchestrator/src/director/schemas.ts";
 import { validateArgs } from "../packages/orchestrator/src/director/validate.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
-import { createSession } from "../packages/orchestrator/src/session/session.ts";
-import { SettingsStore } from "../packages/orchestrator/src/session/settings.ts";
+import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
+import { withLiveDirector } from "./helpers/live-session.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { StubDirectorEngine, makeStubWorld } from "./helpers/stub-engine.ts";
 
@@ -187,71 +187,59 @@ test("ParkDirector triggers crisis actions/force on rain and falls back cleanly 
 });
 
 test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a ride and hire staff", async () => {
-  const config = loadConfig();
-  const testUserDir = path.join(config.rootDir, "run/test-director-e2e");
-  const ipcPort = 19855;
-  const hostPort = 11901;
-
-  const srv = await MockNeuroServer.start();
-  const session = createSession({
-    config,
-    headless: true,
-    neuroWsUrl: `ws://127.0.0.1:${srv.port}`,
-    launch: { userDataPath: testUserDir, ipcPort, hostPort },
+  const game = {
+    userDir: "run/test-director-e2e",
+    ipcPort: 19855,
+    hostPort: 11901,
     ipcRequestTimeoutMs: 15_000,
-  });
-  const { ipc, director } = session;
-
+  };
   try {
-    await session.connect();
-    await session.startDirector();
+    await withLiveDirector(game, async ({ session, srv }) => {
+      const { ipc, director } = session;
 
-    await srv.waitForFrame((f) => f.command === "actions/register");
+      // 1. Inspect research
+      let idx = srv.frames.length;
+      srv.sendAction("e2e-1", "inspect_park", { topic: "research" });
+      await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Invented rides"), idx);
 
-    // 1. Inspect research
-    let idx = srv.frames.length;
-    srv.sendAction("e2e-1", "inspect_park", { topic: "research" });
-    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Invented rides"), idx);
+      // 2. Start build gentle_ride #1 -> PLACEMENT_MODE -> choose_site #1
+      idx = srv.frames.length;
+      srv.sendAction("e2e-2", "start_build", { category: "gentle_ride", item_number: 1 });
+      await srv.waitForFrame((f) => f.command === "actions/force", idx);
+      const menuId = director.getActiveMenu()!.menuId;
 
-    // 2. Start build gentle_ride #1 -> PLACEMENT_MODE -> choose_site #1
-    idx = srv.frames.length;
-    srv.sendAction("e2e-2", "start_build", { category: "gentle_ride", item_number: 1 });
-    await srv.waitForFrame((f) => f.command === "actions/force", idx);
-    const menuId = director.getActiveMenu()!.menuId;
+      idx = srv.frames.length;
+      srv.sendAction("e2e-3", "choose_site", {
+        menu_id: menuId,
+        choice: 1,
+        name: "Neuro Carousel",
+        price_dollars: 2,
+      });
+      const builtCtx = await srv.waitForFrame(
+        (f) => f.command === "context" && String(f.data?.message).includes("Neuro Carousel"),
+        idx,
+        10_000,
+      );
+      assert.equal(String(builtCtx.data?.message).includes("Built"), true);
 
-    idx = srv.frames.length;
-    srv.sendAction("e2e-3", "choose_site", {
-      menu_id: menuId,
-      choice: 1,
-      name: "Neuro Carousel",
-      price_dollars: 2,
+      // 3. Hire a handyman
+      idx = srv.frames.length;
+      srv.sendAction("e2e-4", "manage_staff", { action: "hire_handyman" });
+      await srv.waitForFrame(
+        (f) => f.command === "context" && String(f.data?.message).includes("Handyman"),
+        idx,
+      );
+
+      const [rides, staff] = await Promise.all([ipc.getRides(), ipc.getStaff()]);
+      const builtRide = rides.find((r) => r.name === "Neuro Carousel");
+      assert.ok(builtRide, "Expected Neuro Carousel in live OpenRCT2 rides");
+      assert.equal(builtRide.status, "open");
+      assert.equal(builtRide.stations[0]?.hasEntrance, true);
+      assert.equal(builtRide.stations[0]?.hasExit, true);
+      assert.equal(staff.some((s) => s.staffType === "handyman"), true);
     });
-    const builtCtx = await srv.waitForFrame(
-      (f) => f.command === "context" && String(f.data?.message).includes("Neuro Carousel"),
-      idx,
-      10_000,
-    );
-    assert.equal(String(builtCtx.data?.message).includes("Built"), true);
-
-    // 3. Hire a handyman
-    idx = srv.frames.length;
-    srv.sendAction("e2e-4", "manage_staff", { action: "hire_handyman" });
-    await srv.waitForFrame(
-      (f) => f.command === "context" && String(f.data?.message).includes("Handyman"),
-      idx,
-    );
-
-    const [rides, staff] = await Promise.all([ipc.getRides(), ipc.getStaff()]);
-    const builtRide = rides.find((r) => r.name === "Neuro Carousel");
-    assert.ok(builtRide, "Expected Neuro Carousel in live OpenRCT2 rides");
-    assert.equal(builtRide.status, "open");
-    assert.equal(builtRide.stations[0]?.hasEntrance, true);
-    assert.equal(builtRide.stations[0]?.hasExit, true);
-    assert.equal(staff.some((s) => s.staffType === "handyman"), true);
   } finally {
-    await session.close();
-    await srv.close();
-    fs.rmSync(testUserDir, { recursive: true, force: true });
+    fs.rmSync(path.resolve(loadConfig().rootDir, game.userDir), { recursive: true, force: true });
   }
 });
 

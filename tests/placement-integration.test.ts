@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { DIR_DELTAS, type InventedRideInfo } from "@neuro-coaster/protocol";
-import { resolveFootpathStyle } from "../packages/orchestrator/src/bridge/footpath-style.ts";
+import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live/footpath-style.ts";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
@@ -111,7 +111,7 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     assert.equal(flatOutcome.queueTiles > 0, true);
     assert.equal(flatOutcome.exitTiles > 0, true);
 
-    // 2b. Place a thrill ride (preferring Swinging Ship / Pirate Ship, rideType 26) to regression-test fences near open areas.
+    // 2b. Place a thrill ride (preferring Swinging Ship / Pirate Ship, rideType 26) to check fences near open areas.
     const thrillItem =
       research.inventedRides.find((r) => r.rideType === 26 && FLAT_RIDE_SPECS[r.rideType]) ??
       research.inventedRides.find((r) => r.category === "thrill" && FLAT_RIDE_SPECS[r.rideType]?.needsEntranceExit === true);
@@ -160,7 +160,7 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     assert.equal(monorailOutcome.queueTiles > 0, true);
     assert.equal(monorailOutcome.exitTiles > 0, true);
 
-    // 3c. Place Mine Mania + Ghost Train (regressions from live playtest).
+    // 3c. Place Mine Mania + Ghost Train.
     const mineManiaEntry = candidateTd6.find((x) => /^mine mania$/i.test(x.td6.name));
     assert.ok(mineManiaEntry, "Expected Mine Mania TD6 candidate in Crazy Castle");
     const mineManiaOutcome = await placeTd6(mineManiaEntry.td6, mineManiaEntry.rideItem, "Neuro Mine Mania");

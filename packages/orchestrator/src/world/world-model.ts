@@ -99,10 +99,12 @@ export class WorldModel {
   }
 
   /**
-   * True when any refresh applied after `revision` touched `rect` (or the
-   * history needed to answer has been discarded).
+   * True when `rect` was touched after `revision`: by a refresh applied since
+   * then, or by dirt the plugin has reported that no refresh has read yet (or
+   * the history needed to answer has been discarded).
    */
   changedSince(revision: number, rect: TileRect): boolean {
+    if (this.pendingFull || this.pendingRects.some((r) => rectsTouch(r, rect))) return true;
     if (revision >= this.revision) return false;
     const oldest = this.changes[0];
     if (!oldest || oldest.revision > revision + 1) return true;

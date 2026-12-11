@@ -1,5 +1,5 @@
 /**
- * Phase 2 protocol types (Custom Coaster Engine).
+ * Protocol types for the custom coaster engine.
  * Aligned with OpenRCT2 `TrackElemType.h`, `RideRatings.h`, and `NeuroCoaster.cpp`.
  */
 

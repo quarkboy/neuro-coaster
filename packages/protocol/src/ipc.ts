@@ -67,21 +67,11 @@ import type {
 } from "./state.ts";
 
 /**
- * v2: columnar `get_map_tiles`, `set_highlight`, `map_dirty` events; removed
- * `execute_batch.stepDelayMs` and the `highlightTiles` side channels.
- * v3: `motor_*` methods and the `motor_done` event.
- * v4: pointer capture and the calls that drive the game's own construction
- * windows (`motor_capture`, `motor_placement`, `motor_ui_state`,
- * `motor_locate`, `motor_pick`, `motor_actions`).
- * v5: the management windows: more window kinds, list and dropdown entries by
- * id, text or value, dropdown contents and the text prompt in
- * `motor_ui_state`, `motor_type_text`, rides and people in `motor_pick`.
- * v6: Phase 2 custom coaster scratch simulator and `.td6` export (`coaster_*`).
- * v7: Phase 3 footpath addition & vandalism flags (`PATH_HAS_ADDITION`,
- * `PATH_ADDITION_BROKEN`), terrain object queries, and scenery metadata.
- * v8: `get_ride_tracks` IPC for multi-ride spatial attractors & dueling coasters.
+ * Sent as `v` in every message. A plugin and an orchestrator on different
+ * versions reject each other, so bump this on any change to the wire: a
+ * method, an event, or a field of a params, result or payload type.
  */
-export const PROTOCOL_VERSION = 8 as const;
+export const PROTOCOL_VERSION = 9 as const;
 
 type NoParams = Record<string, never>;
 

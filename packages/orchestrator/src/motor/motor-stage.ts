@@ -32,10 +32,15 @@ const STEP_CURSORS: Partial<Record<BuildStepKind, MotorCursor>> = {
   exit: "entrance_down",
   path: "path_down",
   queue: "path_down",
+  furnish: "bench_down",
+  scenery: "tree_down",
+  terrain: "dig_down",
+  water: "water_down",
+  paint: "paint_down",
 };
 
 /** Steps laid in long runs; they are clicked without a hover pause in between. */
-const QUICK_STEPS: ReadonlySet<BuildStepKind> = new Set(["track", "demolish", "path", "queue"]);
+const QUICK_STEPS: ReadonlySet<BuildStepKind> = new Set(["track", "demolish", "path", "queue", "furnish", "scenery"]);
 
 /** How long an auto-director pan glides, at speed 1. */
 const AUTO_PAN_MS = 1200;
@@ -47,7 +52,7 @@ const MANUAL_PAN_MS = 700;
  * (`UiBuild`). A step the windows cannot do is walked to and clicked by the
  * cursor for show, and then executed by the caller.
  *
- * It falls back to the Phase 1 `ViewportStage` whenever the game has no motor
+ * It falls back to `ViewportStage` whenever the game has no motor
  * (stock build), so the same session works with either binary. At
  * `motorSpeed` 0 it reports itself `instant` and builds are batched as in
  * headless runs.

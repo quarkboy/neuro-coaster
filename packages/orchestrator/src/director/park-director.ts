@@ -2,7 +2,8 @@ import type { IpcEvent } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { NeuroClient } from "../neuro/client.ts";
 import type { NeuroActionCall, NeuroForcePriority } from "../neuro/types.ts";
-import { SettingsStore, type SessionSettings } from "../session/settings.ts";
+import { errorText } from "../errors.ts";
+import { SettingsStore, type SessionSettings } from "../settings.ts";
 import {
   ACTION_HANDLERS,
   NO_COASTER_MESSAGE,
@@ -27,8 +28,8 @@ import {
   formatDollars,
   formatParkBrief,
   formatPlacementMenu,
-  type DirectorWorldView,
 } from "./presenter.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 import { getStableActions, type BuildCategory, type DirectorMode } from "./schemas.ts";
 import { validateArgs } from "./validate.ts";
 
@@ -834,6 +835,3 @@ export class ParkDirector {
 
 function noop(): void {}
 
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}

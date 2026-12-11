@@ -6,12 +6,20 @@ import type {
   ResearchFocus,
   TileXY,
 } from "@neuro-coaster/protocol";
-import type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions } from "../coaster/session.ts";
-import type { ColorTheme } from "../solver/color-themes.ts";
-import type { DecorateDensity, DecorateTargetType } from "../solver/scenery.ts";
-import type { GroundStyle, TerraformOperation } from "../solver/terraform.ts";
-import type { FurnishItemKind, FurnishTargetType } from "../solver/upkeep.ts";
-import type { BuildMenuOption, DirectorWorldView } from "./presenter.ts";
+import type {
+  CoasterBuilderView,
+  CoasterTuneOptions,
+  ColorTheme,
+  DecorateDensity,
+  DecorateTargetType,
+  DraftResult,
+  FurnishItemKind,
+  FurnishTargetType,
+  GroundStyle,
+  TerraformOperation,
+} from "./options.ts";
+import type { BuildMenuOption } from "./presenter.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 import type { BuildCategory } from "./schemas.ts";
 
 /** One pre-verified place to build, as offered in a placement menu. */
@@ -59,10 +67,8 @@ export interface CommitSiteFeedback extends ActionExecutionFeedback {
   coasterDraft?: CoasterBuilderView;
 }
 
-export interface CoasterDraftFeedback extends ActionExecutionFeedback {
-  /** Present whenever the custom coaster draft remains open after the action. */
-  draft?: CoasterBuilderView;
-}
+/** Feedback from an action on the custom coaster draft; `draft` is present while it stays open. */
+export type CoasterDraftFeedback = DraftResult;
 
 export const STAFF_ACTIONS = [
   "hire_handyman",

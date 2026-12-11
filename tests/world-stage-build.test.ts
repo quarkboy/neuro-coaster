@@ -170,6 +170,9 @@ test("WorldModel loads in row bands, then re-reads only dirty rectangles and tra
   // Another player builds a path; the plugin reports it; only that rectangle is re-read.
   map.edit(10, 12, { hasPath: true, pathZ: 112 });
   assert.equal(grid.get(10, 12)?.hasPath, false, "not yet refreshed");
+  // Reported but not yet re-read: a plan over that area already counts as stale.
+  assert.equal(world.changedSince(loaded, { x0: 9, y0: 11, x1: 12, y1: 13 }), true);
+  assert.equal(world.changedSince(loaded, { x0: 20, y0: 20, x1: 25, y1: 25 }), false);
   const same = await world.getGrid();
   assert.equal(same, grid, "the grid object is updated in place");
   assert.equal(grid.get(10, 12)?.hasPath, true);

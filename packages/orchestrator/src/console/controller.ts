@@ -2,9 +2,10 @@ import { isGameSpeed, type GameSpeed } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { ActionExecutionFeedback, PlacementMenu } from "../director/engine.ts";
 import type { ActivityEntry, ParkDirector } from "../director/park-director.ts";
-import { formatDate, formatDollars, type DirectorWorldView } from "../director/presenter.ts";
+import { formatDate, formatDollars } from "../director/presenter.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 import type { NeuroClient } from "../neuro/client.ts";
-import { parseMotorSpeed, type SessionSettings, type SettingsStore } from "../session/settings.ts";
+import { parseMotorSpeed, type SessionSettings, type SettingsStore } from "../settings.ts";
 
 /** What the on-screen cursor is doing, for the console's indicator. */
 export interface MotorStatus {

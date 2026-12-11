@@ -1,6 +1,6 @@
 import { HEAT_CELL_TILES, tileToWorld, type CameraFocusParams } from "@neuro-coaster/protocol";
 import type { Stage } from "../stage/stage.ts";
-import type { DirectorWorldView } from "./presenter.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 
 export interface CameraTarget {
   label: string;

@@ -20,6 +20,7 @@ import {
   type PingResult,
   type QueryObjectType,
   type ResearchSummary,
+  type RideOperation,
   type RideSummary,
   type RideTrackPieceInfo,
   type SampleGuestInfo,
@@ -27,6 +28,7 @@ import {
   type TileSpanKind,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
+import { takeTrackDirty } from "./dirty.ts";
 
 export const PLUGIN_VERSION = "0.2.0";
 
@@ -119,8 +121,38 @@ export function readRideSummaries(): RideSummary[] {
           hasEntrance: Boolean(st.entrance && st.entrance.x >= 0),
           hasExit: Boolean(st.exit && st.exit.x >= 0),
         })),
+      operation: readRideOperation(ride),
     };
   });
+}
+
+/** Most cars a train is followed for when counting them. */
+const MAX_CARS_COUNTED = 64;
+
+function readRideOperation(ride: Ride): RideOperation {
+  const operation: RideOperation = {
+    objectIndex: ride.object.index,
+    mode: ride.mode,
+    liftHillSpeed: ride.liftHillSpeed,
+  };
+  // One head car per train; a ride that has never run has none.
+  const heads = ride.vehicles.filter((id) => typeof id === "number" && id >= 0 && id !== 0xffff);
+  if (heads.length === 0) return operation;
+  operation.numTrains = heads.length;
+  try {
+    let cars = 0;
+    let id: number | null = heads[0]!;
+    while (id !== null && cars < MAX_CARS_COUNTED) {
+      const car = map.getEntity(id) as Car | null;
+      if (!car || car.type !== "car") break;
+      cars++;
+      id = car.nextCarOnTrain;
+    }
+    if (cars > 0) operation.numCarsPerTrain = cars;
+  } catch (_e) {
+    // The trains are not on the map (being rebuilt); the count is simply unknown.
+  }
+  return operation;
 }
 
 export function readLoadedObjects(objectType: QueryObjectType): LoadedObjectSummary[] {
@@ -226,7 +258,9 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
           }
         } else if (el.type === "track") {
           flags |= TileFlag.HAS_TRACK;
-        } else if (el.type === "small_scenery" || el.type === "large_scenery") {
+        } else if (el.type === "small_scenery") {
+          flags |= TileFlag.HAS_SCENERY | TileFlag.HAS_SMALL_SCENERY;
+        } else if (el.type === "large_scenery") {
           flags |= TileFlag.HAS_SCENERY;
         } else if (el.type === "entrance") {
           flags |= TileFlag.HAS_ENTRANCE;
@@ -446,36 +480,76 @@ export function readTrackSegments(types?: number[]): TrackSegmentInfo[] {
   }));
 }
 
-/** Reads all placed origin track pieces (`sequence === 0`) on the map, optionally filtered by `rideId`. */
-export function readRideTracks(params: GetRideTracksParams = {}): GetRideTracksResult {
+/** Origin track pieces (`sequence === 0`) on one tile. */
+function readTrackPiecesAt(tx: number, ty: number): RideTrackPieceInfo[] {
   const pieces: RideTrackPieceInfo[] = [];
+  const tile = map.getTile(tx, ty);
+  for (let i = 0; i < tile.numElements; i++) {
+    const el = tile.getElement(i);
+    if (el.type !== "track" || el.isGhost) continue;
+    if (el.sequence !== null && el.sequence !== 0) continue;
+    pieces.push({
+      rideId: el.ride,
+      rideType: el.rideType,
+      type: el.trackType,
+      x: tileToWorld(tx),
+      y: tileToWorld(ty),
+      z: el.baseZ,
+      direction: el.direction & 3,
+      station: el.station,
+      hasChain: Boolean(el.hasChainLift),
+      brakeSpeed: el.brakeBoosterSpeed ?? 0,
+    });
+  }
+  return pieces;
+}
+
+/**
+ * Placed track by tile index, for tiles that have any. Scanning the whole map
+ * is slow on the game thread, so it is done once and then kept up to date
+ * from the same record of executed actions that feeds `map_dirty`.
+ */
+let trackCache: Record<number, RideTrackPieceInfo[]> = {};
+let trackCacheWidth = -1;
+
+function refreshTrackCache(): void {
   const w = map.size.x;
   const h = map.size.y;
-  const filterRideId = typeof params.rideId === "number" ? params.rideId : null;
+  const dirty = takeTrackDirty();
+  const resized = trackCacheWidth !== w;
+  if (!dirty && !resized) return;
 
-  for (let ty = 0; ty < h; ty++) {
-    for (let tx = 0; tx < w; tx++) {
-      const tile = map.getTile(tx, ty);
-      for (let i = 0; i < tile.numElements; i++) {
-        const el = tile.getElement(i);
-        if (el.type !== "track" || el.isGhost) continue;
-        if (el.sequence !== null && el.sequence !== 0) continue;
-        if (filterRideId !== null && el.ride !== filterRideId) continue;
-        pieces.push({
-          rideId: el.ride,
-          rideType: el.rideType,
-          type: el.trackType,
-          x: tileToWorld(tx),
-          y: tileToWorld(ty),
-          z: el.baseZ,
-          direction: el.direction & 3,
-          station: el.station,
-          hasChain: Boolean(el.hasChainLift),
-          brakeSpeed: el.brakeBoosterSpeed ?? 0,
-        });
+  const rescan = (x0: number, y0: number, x1: number, y1: number): void => {
+    for (let ty = Math.max(0, y0); ty <= Math.min(h - 1, y1); ty++) {
+      for (let tx = Math.max(0, x0); tx <= Math.min(w - 1, x1); tx++) {
+        const pieces = readTrackPiecesAt(tx, ty);
+        if (pieces.length > 0) {
+          trackCache[ty * w + tx] = pieces;
+        } else {
+          delete trackCache[ty * w + tx];
+        }
       }
     }
-  }
+  };
 
+  if (resized || !dirty || dirty.full) {
+    trackCache = {};
+    trackCacheWidth = w;
+    rescan(0, 0, w - 1, h - 1);
+    return;
+  }
+  for (const r of dirty.rects) rescan(r.x0, r.y0, r.x1, r.y1);
+}
+
+/** Reads all placed origin track pieces (`sequence === 0`) on the map, optionally filtered by `rideId`. */
+export function readRideTracks(params: GetRideTracksParams = {}): GetRideTracksResult {
+  refreshTrackCache();
+  const filterRideId = typeof params.rideId === "number" ? params.rideId : null;
+  const pieces: RideTrackPieceInfo[] = [];
+  for (const key in trackCache) {
+    for (const piece of trackCache[key]!) {
+      if (filterRideId === null || piece.rideId === filterRideId) pieces.push(piece);
+    }
+  }
   return { pieces };
 }

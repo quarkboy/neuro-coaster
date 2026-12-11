@@ -5,14 +5,17 @@ import {
   OBJECT_ENTRY_INDEX_NULL,
   tileToWorld,
   type CameraFocusParams,
-  type EngineActionCall,
   type LoadedObjectSummary,
   type TileSummary,
   type TileXY,
   type ZoneSummary,
 } from "@neuro-coaster/protocol";
-import type { DirectorWorldView } from "../director/presenter.ts";
-import type { TileGrid } from "../world/tile-grid.ts";
+import { classifyObject, identifierStem, isStockObject, type ObjectKindRule } from "./object-kinds.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
+import { hasWater, type TileGrid } from "../world/tile-grid.ts";
+import { areaStep, areaStepAtWorld, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
+import type { BuildStep } from "./build-plan.ts";
+import { mapCentre } from "./upkeep.ts";
 
 export const TERRAFORM_OPERATIONS = [
   "flatten_for_building",
@@ -27,29 +30,28 @@ export type TerraformOperation = (typeof TERRAFORM_OPERATIONS)[number];
 export const GROUND_STYLES = ["grass", "sand", "rock", "dirt", "ice", "checkerboard"] as const;
 export type GroundStyle = (typeof GROUND_STYLES)[number];
 
-export interface TerraformPlan {
-  /** Primary calls that can be dry-run immediately against current terrain. */
-  calls: EngineActionCall[];
-  /** Follow-up calls executed only after primary calls succeed (e.g., `waterraise` after `landlower`). */
-  followUpCalls: EngineActionCall[];
-  focus: CameraFocusParams;
-  tiles: TileXY[];
-  zoneLabel: string;
+export interface TerraformPlan extends AreaPlan {
+  /** What was done, for the result message. Empty when there is nothing to do. */
   description: string;
-  missingReason?: string;
 }
 
 const SECTOR_HALF_TILES = 8;
+/** Most edits one call plans; a large zone takes several calls. */
 const MAX_TILE_OPS = 36;
+/** Land steps one tile is moved per call when flattening. */
+const MAX_STEPS_PER_TILE = 2;
+/** Side of the square a hill or lake occupies, and how many land steps it is raised or dug. */
+const PATCH_SIZE = 3;
+const PATCH_LAND_STEPS = 2;
 
-const GROUND_STYLE_PATTERNS: Record<GroundStyle, RegExp> = {
-  grass: /grass/i,
-  sand: /sand|desert/i,
-  rock: /rock|martian|red/i,
-  dirt: /dirt|earth/i,
-  ice: /ice|snow/i,
-  checkerboard: /check|grid/i,
-};
+const GROUND_STYLE_RULES: ReadonlyArray<ObjectKindRule<GroundStyle>> = [
+  { kind: "grass", stems: ["grass", "grass_clumps"], words: /\bgrass\b/i },
+  { kind: "sand", stems: ["sand", "sand_brown", "sand_red"], words: /\b(sand|desert)\b/i },
+  { kind: "rock", stems: ["rock", "martian"], words: /\b(rock|stone)\b/i },
+  { kind: "dirt", stems: ["dirt"], words: /\b(dirt|earth|mud)\b/i },
+  { kind: "ice", stems: ["ice"], words: /\b(ice|snow)\b/i },
+  { kind: "checkerboard", stems: ["chequerboard"], words: /\b(che(ck|qu)er\w*|grid)\b/i },
+];
 
 function zoneBounds(
   zone: ZoneSummary,
@@ -83,7 +85,7 @@ function findClearPatch(
       for (let dy = 0; dy < size && ok; dy++) {
         for (let dx = 0; dx < size; dx++) {
           const t = grid.get(x0 + dx, y0 + dy);
-          if (!t || isProtectedTile(t) || t.waterHeight > 0 || t.hasScenery) {
+          if (!t || isProtectedTile(t) || hasWater(t) || t.hasScenery) {
             ok = false;
             break;
           }
@@ -108,9 +110,14 @@ function findClearPatch(
   return bestPatch;
 }
 
+/** The loaded surface for a ground style: the plainest stock one if there is one, else any of that kind. */
 function matchSurfaceStyle(surfaces: readonly LoadedObjectSummary[], style: GroundStyle): LoadedObjectSummary | undefined {
-  const re = GROUND_STYLE_PATTERNS[style];
-  return surfaces.find((s) => re.test(`${s.name} ${s.identifier} ${s.legacyIdentifier ?? ""}`));
+  const rule = GROUND_STYLE_RULES.find((r) => r.kind === style)!;
+  for (const stem of rule.stems) {
+    const stock = surfaces.find((s) => isStockObject(s) && identifierStem(s.identifier) === stem);
+    if (stock) return stock;
+  }
+  return surfaces.find((s) => classifyObject(s, GROUND_STYLE_RULES) === style);
 }
 
 /**
@@ -129,20 +136,12 @@ export function planTerraformZone(
 ): TerraformPlan {
   const zone = world.analysis.zones.find((z) => z.id === opts.zoneId);
   if (!zone) {
-    return {
-      calls: [],
-      followUpCalls: [],
-      focus: { x: tileToWorld(Math.floor(grid.width / 2)), y: tileToWorld(Math.floor(grid.height / 2)) },
-      tiles: [],
-      zoneLabel: `Zone #${opts.zoneId}`,
-      description: "",
-      missingReason: `Zone #${opts.zoneId} does not exist.`,
-    };
+    return nothing(`Zone #${opts.zoneId}`, mapCentre(grid), `Zone #${opts.zoneId} does not exist.`);
   }
 
   const bounds = zoneBounds(zone, grid);
   const focus = { x: tileToWorld(zone.centerX), y: tileToWorld(zone.centerY) };
-  const zoneLabel = `Zone #${zone.id} (${zone.name})`;
+  const label = `Zone #${zone.id} (${zone.name})`;
   const zoneTiles: TileSummary[] = [];
   for (let y = bounds.minY; y <= bounds.maxY; y++) {
     for (let x = bounds.minX; x <= bounds.maxX; x++) {
@@ -150,43 +149,42 @@ export function planTerraformZone(
       if (t && t.owned) zoneTiles.push(t);
     }
   }
+  const plan = (p: { steps: BuildStep[]; followUpSteps?: BuildStep[]; tiles: TileXY[]; description: string; focus?: CameraFocusParams }): TerraformPlan => ({
+    steps: p.steps,
+    followUpSteps: p.followUpSteps ?? [],
+    groupSize: 1,
+    focus: p.focus ?? focus,
+    tiles: p.tiles,
+    label,
+    description: p.description,
+  });
+  const at = (t: TileSummary): TileXY => ({ x: t.x, y: t.y });
 
   switch (opts.operation) {
     case "clear_trees": {
-      const target = zoneTiles.filter((t) => !isProtectedTile(t) && t.hasScenery).slice(0, MAX_TILE_OPS);
-      const calls: EngineActionCall[] = target.map((t) => {
+      // Large scenery is left alone, so a tile holding only that is not a target.
+      const target = zoneTiles.filter((t) => !isProtectedTile(t) && t.hasSmallScenery).slice(0, MAX_TILE_OPS);
+      if (target.length === 0) return nothing(label, focus, `No clearable trees/small scenery found in ${label}.`);
+      const steps = target.map((t) => {
         const wx = tileToWorld(t.x);
         const wy = tileToWorld(t.y);
-        return {
+        return areaStep("demolish", at(t), {
           action: "clearscenery",
           args: { x1: wx, y1: wy, x2: wx, y2: wy, itemsToClear: ClearableItemFlag.SMALL_SCENERY },
-        };
+        });
       });
-      return {
-        calls,
-        followUpCalls: [],
-        focus,
-        tiles: target.map((t) => ({ x: t.x, y: t.y })),
-        zoneLabel,
-        description: `Cleared small scenery on ${target.length} tile(s) in ${zoneLabel}`,
-        ...(calls.length === 0 ? { missingReason: `No clearable trees/small scenery found in ${zoneLabel}.` } : {}),
-      };
+      return plan({
+        steps,
+        tiles: target.map(at),
+        description: `Cleared small scenery on ${target.length} tile(s) in ${label}`,
+      });
     }
 
     case "flatten_for_building": {
-      const dryClear = zoneTiles.filter((t) => !isProtectedTile(t) && t.waterHeight === 0 && !t.hasScenery);
-      if (dryClear.length === 0) {
-        return {
-          calls: [],
-          followUpCalls: [],
-          focus,
-          tiles: [],
-          zoneLabel,
-          description: "",
-          missingReason: `No dry clearable tiles found in ${zoneLabel}.`,
-        };
-      }
-      // Compute dominant surfaceZ mode
+      const dryClear = zoneTiles.filter((t) => !isProtectedTile(t) && !hasWater(t) && !t.hasScenery);
+      if (dryClear.length === 0) return nothing(label, focus, `No dry clearable tiles found in ${label}.`);
+
+      // Level towards the most common height.
       const freq = new Map<number, number>();
       for (const t of dryClear) {
         freq.set(t.surfaceZ, (freq.get(t.surfaceZ) ?? 0) + 1);
@@ -200,79 +198,35 @@ export function planTerraformZone(
         }
       }
 
-      const calls: EngineActionCall[] = [];
+      const steps: BuildStep[] = [];
       const tiles: TileXY[] = [];
       for (const t of dryClear) {
-        if (calls.length >= MAX_TILE_OPS) break;
+        if (steps.length >= MAX_TILE_OPS) break;
         const diff = targetZ - t.surfaceZ;
         if (Math.abs(diff) < LAND_STEP_Z) continue;
         const wx = tileToWorld(t.x);
         const wy = tileToWorld(t.y);
-        const steps = Math.min(2, Math.floor(Math.abs(diff) / LAND_STEP_Z));
+        const count = Math.min(MAX_STEPS_PER_TILE, Math.floor(Math.abs(diff) / LAND_STEP_Z));
         const action = diff > 0 ? "landraise" : "landlower";
-        for (let s = 0; s < steps && calls.length < MAX_TILE_OPS; s++) {
-          calls.push({
-            action,
-            args: { x: wx, y: wy, x1: wx, y1: wy, x2: wx, y2: wy, selectionType: MapSelectType.FULL },
-          });
+        for (let i = 0; i < count && steps.length < MAX_TILE_OPS; i++) {
+          steps.push(
+            areaStep("terrain", at(t), {
+              action,
+              args: { x: wx, y: wy, x1: wx, y1: wy, x2: wx, y2: wy, selectionType: MapSelectType.FULL },
+            }),
+          );
         }
-        tiles.push({ x: t.x, y: t.y });
+        tiles.push(at(t));
       }
-      return {
-        calls,
-        followUpCalls: [],
-        focus,
-        tiles,
-        zoneLabel,
-        description: `Leveled ${tiles.length} tile(s) toward Z=${targetZ} in ${zoneLabel}`,
-        ...(calls.length === 0 ? { missingReason: `${zoneLabel} is already flat at Z=${targetZ}.` } : {}),
-      };
+      if (steps.length === 0) return nothing(label, focus, `${label} is already flat at Z=${targetZ}.`);
+      return plan({ steps, tiles, description: `Leveled ${tiles.length} tile(s) toward Z=${targetZ} in ${label}` });
     }
 
-    case "raise_hill": {
-      const patch = findClearPatch(grid, bounds, 3, { x: zone.centerX, y: zone.centerY });
-      if (!patch) {
-        return {
-          calls: [],
-          followUpCalls: [],
-          focus,
-          tiles: [],
-          zoneLabel,
-          description: "",
-          missingReason: `No open 3x3 patch available for raise_hill in ${zoneLabel}.`,
-        };
-      }
-      const x1 = tileToWorld(patch.x0);
-      const y1 = tileToWorld(patch.y0);
-      const x2 = tileToWorld(patch.x1);
-      const y2 = tileToWorld(patch.y1);
-      const mx = Math.floor((x1 + x2) / 2);
-      const my = Math.floor((y1 + y2) / 2);
-      return {
-        calls: [
-          { action: "landraise", args: { x: mx, y: my, x1, y1, x2, y2, selectionType: MapSelectType.FULL } },
-          { action: "landraise", args: { x: mx, y: my, x1, y1, x2, y2, selectionType: MapSelectType.FULL } },
-        ],
-        followUpCalls: [],
-        focus: { x: mx, y: my },
-        tiles: patch.tiles,
-        zoneLabel,
-        description: `Raised a 3x3 hill in ${zoneLabel}`,
-      };
-    }
-
+    case "raise_hill":
     case "dig_lake": {
-      const patch = findClearPatch(grid, bounds, 3, { x: zone.centerX, y: zone.centerY });
+      const patch = findClearPatch(grid, bounds, PATCH_SIZE, { x: zone.centerX, y: zone.centerY });
       if (!patch) {
-        return {
-          calls: [],
-          followUpCalls: [],
-          focus,
-          tiles: [],
-          zoneLabel,
-          description: "",
-          missingReason: `No open 3x3 patch available for dig_lake in ${zoneLabel}.`,
-        };
+        return nothing(label, focus, `No open ${PATCH_SIZE}x${PATCH_SIZE} patch available for ${opts.operation} in ${label}.`);
       }
       const x1 = tileToWorld(patch.x0);
       const y1 = tileToWorld(patch.y0);
@@ -280,77 +234,68 @@ export function planTerraformZone(
       const y2 = tileToWorld(patch.y1);
       const mx = Math.floor((x1 + x2) / 2);
       const my = Math.floor((y1 + y2) / 2);
-      return {
-        calls: [
-          { action: "landlower", args: { x: mx, y: my, x1, y1, x2, y2, selectionType: MapSelectType.FULL } },
-          { action: "landlower", args: { x: mx, y: my, x1, y1, x2, y2, selectionType: MapSelectType.FULL } },
-        ],
-        followUpCalls: [{ action: "waterraise", args: { x1, y1, x2, y2 } }],
+      const digging = opts.operation === "dig_lake";
+      const move = (): BuildStep =>
+        areaStepAtWorld("terrain", mx, my, {
+          action: digging ? "landlower" : "landraise",
+          args: { x: mx, y: my, x1, y1, x2, y2, selectionType: MapSelectType.FULL },
+        });
+      return plan({
+        steps: Array.from({ length: PATCH_LAND_STEPS }, move),
+        followUpSteps: digging
+          ? [areaStepAtWorld("water", mx, my, { action: "waterraise", args: { x1, y1, x2, y2 } })]
+          : [],
         focus: { x: mx, y: my },
         tiles: patch.tiles,
-        zoneLabel,
-        description: `Dug and flooded a 3x3 lake in ${zoneLabel}`,
-      };
+        description: digging
+          ? `Dug and flooded a ${PATCH_SIZE}x${PATCH_SIZE} lake in ${label}`
+          : `Raised a ${PATCH_SIZE}x${PATCH_SIZE} hill in ${label}`,
+      });
     }
 
     case "fill_water": {
-      const waterTiles = zoneTiles.filter((t) => !isProtectedTile(t) && t.waterHeight > t.surfaceZ).slice(0, MAX_TILE_OPS);
-      const calls: EngineActionCall[] = waterTiles.map((t) => {
+      const waterTiles = zoneTiles
+        .filter((t) => !isProtectedTile(t) && hasWater(t))
+        .slice(0, MAX_TILE_OPS);
+      if (waterTiles.length === 0) return nothing(label, focus, `No drainable water tiles found in ${label}.`);
+      const steps = waterTiles.map((t) => {
         const wx = tileToWorld(t.x);
         const wy = tileToWorld(t.y);
-        return { action: "waterlower", args: { x1: wx, y1: wy, x2: wx, y2: wy } };
+        return areaStep("water", at(t), { action: "waterlower", args: { x1: wx, y1: wy, x2: wx, y2: wy } });
       });
-      return {
-        calls,
-        followUpCalls: [],
-        focus,
-        tiles: waterTiles.map((t) => ({ x: t.x, y: t.y })),
-        zoneLabel,
-        description: `Drained/filled water on ${waterTiles.length} tile(s) in ${zoneLabel}`,
-        ...(calls.length === 0 ? { missingReason: `No drainable water tiles found in ${zoneLabel}.` } : {}),
-      };
+      return plan({
+        steps,
+        tiles: waterTiles.map(at),
+        description: `Drained/filled water on ${waterTiles.length} tile(s) in ${label}`,
+      });
     }
 
     case "paint_ground": {
       const style = opts.groundStyle ?? "grass";
       const surfaceObj = matchSurfaceStyle(terrainSurfaces, style);
-      if (!surfaceObj) {
-        return {
-          calls: [],
-          followUpCalls: [],
-          focus,
-          tiles: [],
-          zoneLabel,
-          description: "",
-          missingReason: `Terrain surface style "${style}" is not loaded in this park.`,
-        };
-      }
-      const x1 = tileToWorld(bounds.minX);
-      const y1 = tileToWorld(bounds.minY);
-      const x2 = tileToWorld(bounds.maxX);
-      const y2 = tileToWorld(bounds.maxY);
-      return {
-        calls: [
-          {
-            action: "surfacesetstyle",
-            args: {
-              x1,
-              y1,
-              x2,
-              y2,
-              surfaceStyle: surfaceObj.index,
-              edgeStyle: OBJECT_ENTRY_INDEX_NULL,
-              surfaceColour1: 0,
-              edgeColour1: 0,
-            },
-          },
-        ],
-        followUpCalls: [],
-        focus,
-        tiles: zoneTiles.map((t) => ({ x: t.x, y: t.y })),
-        zoneLabel,
-        description: `Painted ground (${surfaceObj.name}) across ${zoneLabel}`,
-      };
+      if (!surfaceObj) return nothing(label, focus, `Terrain surface style "${style}" is not loaded in this park.`);
+      const paint = areaStep("paint", { x: zone.centerX, y: zone.centerY }, {
+        action: "surfacesetstyle",
+        args: {
+          x1: tileToWorld(bounds.minX),
+          y1: tileToWorld(bounds.minY),
+          x2: tileToWorld(bounds.maxX),
+          y2: tileToWorld(bounds.maxY),
+          surfaceStyle: surfaceObj.index,
+          edgeStyle: OBJECT_ENTRY_INDEX_NULL,
+          surfaceColour1: 0,
+          edgeColour1: 0,
+        },
+      });
+      return plan({
+        steps: [paint],
+        tiles: zoneTiles.map(at),
+        description: `Painted ground (${surfaceObj.name}) across ${label}`,
+      });
     }
   }
+}
+
+function nothing(label: string, focus: CameraFocusParams, missingReason: string): TerraformPlan {
+  return { ...emptyAreaPlan(label, focus, missingReason), description: "" };
 }

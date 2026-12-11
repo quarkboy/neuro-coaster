@@ -1,5 +1,5 @@
 import type { GameSpeed } from "@neuro-coaster/protocol";
-import { MOTOR_SPEED_MAX } from "../config.ts";
+import { MOTOR_SPEED_MAX } from "./config.ts";
 
 export { MOTOR_SPEED_MAX };
 

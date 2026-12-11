@@ -1,0 +1,117 @@
+import { dirDelta, worldToTile, type CoasterSimResult, type RideRatingTuple } from "@neuro-coaster/protocol";
+import type { CustomCoasterStationSite } from "./station-sites.ts";
+
+/**
+ * What the coaster builder tells Neuro: the result of each draft action, and
+ * the short labels on the options it offers. Every sentence is a function of
+ * the facts it mentions, so `session.ts` carries no prose.
+ *
+ * `why` is always the game's own explanation, already made readable by
+ * `describeEngineError`.
+ */
+
+/** Ratings as `E=6.12 I=5.40 N=3.02`, or nothing when there are none. */
+export function formatRatingsShort(r: RideRatingTuple | undefined): string {
+  if (!r) return "";
+  const rating = (v: number): string => (v / 100).toFixed(2);
+  return `E=${rating(r.excitement)} I=${rating(r.intensity)} N=${rating(r.nausea)}`;
+}
+
+/** The one thing most wrong with a simulated run, as a short warning; undefined when it is fine. */
+export function simWarningLabel(sim: CoasterSimResult): string | undefined {
+  if (sim.stalled) return "stalls";
+  if (sim.crashed) return "crashes";
+  if (sim.stationOverspeed) return "station overspeed";
+  if (sim.maxLateralG > 2.8) return `fatal lat-G (${sim.maxLateralG.toFixed(1)}G)`;
+  if (sim.maxLateralG > 2.4) return `high lat-G (${sim.maxLateralG.toFixed(1)}G)`;
+  return undefined;
+}
+
+/** One station site in a placement menu. */
+export function describeStationSite(site: CustomCoasterStationSite): string {
+  const tx = worldToTile(site.origin.x);
+  const ty = worldToTile(site.origin.y);
+  const d = dirDelta(site.origin.direction);
+  const compass = d.dx > 0 ? "East" : d.dx < 0 ? "West" : d.dy > 0 ? "South" : "North";
+  return `Station at (${tx},${ty}) facing ${compass}, ${site.nearestPathDist} tiles from path, ${site.openBuildTiles} clear build tiles, Z=${site.origin.z}`;
+}
+
+/** Labels and previews on the options a draft offers. */
+export const optionMessages = {
+  /** Names of the two sections the builder adds itself. */
+  stationSection: () => "Station (4 tiles)",
+  returnSection: () => "Return to station",
+  defaultRideName: (rideTypeName: string) => `Custom ${rideTypeName}`.slice(0, 32),
+  starred: (badge: string, label: string) => `${badge} — ${label}`,
+  macroPreview: (p: { exitSpeedMph: number; relHeightFt: number; pieces: number }) =>
+    `exit ${Math.round(p.exitSpeedMph)} mph, ${p.relHeightFt >= 0 ? "+" : ""}${p.relHeightFt}ft, ${p.pieces} pcs`,
+  closeCircuit: (pieces: number, hasBrakeRun: boolean) =>
+    `Close circuit back to station (+${pieces} pcs${hasBrakeRun ? ", w/ brakes" : ""})`,
+  /** Shown for the closing route when the simulation gives no ratings. */
+  closePreviewFallback: (completedCircuit: boolean, exitSpeedMph: number) =>
+    completedCircuit ? "circuit complete" : `exit ${Math.round(exitSpeedMph)} mph`,
+};
+
+/** One setting changed by `tune`, as it appears in the confirmation. */
+export const tuneChanges = {
+  mode: (mode: string) => `mode=${mode}`,
+  lift: (mph: number) => `lift=${mph}mph`,
+  launch: (mph: number) => `launch=${mph}mph`,
+  trains: (n: number) => `trains=${n}`,
+  cars: (n: number) => `cars=${n}`,
+};
+
+export const draftMessages = {
+  needsPatchedBuild: () => "Custom coaster builder requires the patched OpenRCT2 build (`scripts/build-openrct2.sh`).",
+  noStationGeometry: () => "Station track segment geometry unavailable for this coaster type.",
+
+  invalidChoice: (choice: number, count: number) => `Invalid choice #${choice}; pick 1..${count}.`,
+  placeFailed: (label: string, why: string) => `Could not place "${label}": ${why}`,
+  added: (label: string, closedCircuit: boolean) => `Added ${label}${closedCircuit ? " — circuit is now closed!" : "."}`,
+
+  nothingToUndo: () => "Nothing to undo (only the station is placed).",
+  undone: (sections: number, pieces: number) =>
+    `Undid ${sections} section${sections === 1 ? "" : "s"} (${pieces} pieces removed).`,
+
+  modeUnsupported: (mode: string, rideTypeName: string) => `Mode "${mode}" is not supported by ${rideTypeName}.`,
+  nothingToTune: () => "No tuning parameters specified.",
+  tuneFailed: (why: string) => `Tuning failed: ${why}`,
+  tuned: (changes: readonly string[]) => `Tuned coaster settings (${changes.join(", ")}).`,
+
+  invalidFix: (fixId: number) => `Invalid fix_id #${fixId}; pick from currently offered fixes.`,
+  fixDoesNotFit: (summary: string) => `Could not apply fix "${summary}" cleanly to the current track.`,
+  fixLiftFailed: (why: string) => `Failed updating lift speed: ${why}`,
+  fixRemoveFailed: (summary: string, why: string) => `Failed removing old track for fix "${summary}": ${why}`,
+  fixCollided: (summary: string, why: string) => `Fix "${summary}" collided on map: ${why}`,
+  fixApplied: (summary: string) => `Applied fix: ${summary}.`,
+
+  stationOnly: () => "Cannot finish a coaster with only a station — add track elements first.",
+  autoCloseFailed: (why: string) => `Could not auto-close circuit: ${why}`,
+  unsafe: (problem: string) => `Coaster failed safety check before opening: ${problem}`,
+  hutsFailed: (why: string) => `Failed placing entrance/exit or paths: ${why}`,
+  finished: (f: {
+    name: string;
+    rideId: number;
+    opened: boolean;
+    ratings: RideRatingTuple | undefined;
+    colorTheme?: string;
+    syncedWith?: string;
+    /** The exported design's file name, or why the export was skipped; absent when none was asked for. */
+    td6?: { savedAs: string } | { skipped: string };
+  }) => {
+    const statusWord = f.opened ? "opened" : "placed in test mode";
+    const ratingStr = formatRatingsShort(f.ratings);
+    const ratingNote = ratingStr ? ` [${ratingStr}]` : "";
+    const themeNote = f.colorTheme ? ` [${f.colorTheme} theme]` : "";
+    const syncNote = f.syncedWith ? ` Synchronized with "${f.syncedWith}".` : "";
+    const td6Note = !f.td6
+      ? ""
+      : "savedAs" in f.td6
+        ? ` Saved design to ${f.td6.savedAs}.`
+        : ` (.td6 export skipped: ${f.td6.skipped})`;
+    return `Finished & ${statusWord} custom coaster "${f.name}" (#${f.rideId})${ratingNote}${themeNote}.${syncNote}${td6Note}`;
+  },
+
+  scrapped: (rideName: string, rideId: number) => `Scrapped custom coaster draft "${rideName}" (#${rideId}).`,
+  scrapFailed: (rideId: number, why: string) => `Failed to scrap draft #${rideId}: ${why}`,
+};

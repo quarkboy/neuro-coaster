@@ -2,7 +2,7 @@ import { HEAT_CELL_TILES, tileToWorld, type WorldXYZ } from "@neuro-coaster/prot
 import type { MotorEngine } from "../motor/engine.ts";
 import type { Rng } from "../motor/trajectories.ts";
 import type { Stage } from "../stage/stage.ts";
-import type { DirectorWorldView } from "./presenter.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 
 export interface PresenceDirectorOptions {
   stage: Stage;

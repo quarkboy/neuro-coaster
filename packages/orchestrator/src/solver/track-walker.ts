@@ -10,8 +10,8 @@ import {
 /**
  * Track-head geometry: where a piece goes given where the previous one ended.
  * This is the one place that knows how OpenRCT2 chains track pieces; `.td6`
- * placement uses it today and the Phase 2 coaster builder (add / undo element,
- * return-to-station search) builds on the same primitive.
+ * placement and the coaster builder (add / undo element, return-to-station
+ * search) both build on it.
  */
 
 /** Position and heading at the open end of a track, in world units. */

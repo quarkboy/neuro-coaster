@@ -12,32 +12,7 @@ import { layoutTd6, td6TrackZIntervals } from "../packages/orchestrator/src/solv
 import { scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
-
-function makeGrid(width: number, height: number, defaultZ = 112): TileGrid {
-  const tiles: TileSummary[] = [];
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      tiles.push({
-        x,
-        y,
-        surfaceZ: defaultZ,
-        slope: 0,
-        waterHeight: 0,
-        owned: true,
-        hasRights: false,
-        hasPath: false,
-        pathZ: 0,
-        pathIsQueue: false,
-        pathSlopeDir: null,
-        pathEdges: 0,
-        hasTrack: false,
-        hasScenery: false,
-        hasEntrance: false,
-      });
-    }
-  }
-  return new TileGrid(width, height, tiles);
-}
+import { makeGrid } from "./helpers/offline-world.ts";
 
 function setTile(grid: TileGrid, x: number, y: number, patch: Partial<TileSummary>): void {
   const t = grid.get(x, y);

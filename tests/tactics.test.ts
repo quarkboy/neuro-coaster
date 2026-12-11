@@ -1,145 +1,43 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import test from "node:test";
 import {
   TrackElemType,
   manhattan,
   tileToWorld,
   worldToTile,
-  type CoasterRideSpec,
-  type CoasterSimPieceInput,
   type CoasterSimResult,
   type InventedRideInfo,
   type RideTrackPieceInfo,
   type TileSummary,
-  type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
-import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import {
   computePieceTimeline,
   evaluateMacroAttractors,
   findDuelingNearMisses,
   orderRideTrackPieces,
+  planCustomCoasterStationSites,
   planSyncedParallelStationSites,
+  replanCustomCoasterStationSite,
   scanSpatialAttractors,
 } from "../packages/orchestrator/src/coaster/index.ts";
-import { createSession } from "../packages/orchestrator/src/session/session.ts";
 import {
   TRANSPORT_DEFAULT_PRICE_TENTHS,
   planTransportRideRoutes,
-} from "../packages/orchestrator/src/solver/transport.ts";
+  planTransportRouteAt,
+} from "../packages/orchestrator/src/coaster/transport.ts";
+import type { BuildPlan } from "../packages/orchestrator/src/solver/build-plan.ts";
+import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live/footpath-style.ts";
+import { pathTileToActionCall } from "../packages/orchestrator/src/solver/pathfinder.ts";
 import { walkTrack } from "../packages/orchestrator/src/solver/track-walker.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
-import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
+import { withLiveDirector } from "./helpers/live-session.ts";
+import { parseOptions } from "./helpers/menu.ts";
+import { makeOfflineSegments, makeOfflineSpec, makeParkGrid } from "./helpers/offline-world.ts";
 
 const E = TrackElemType;
 
-function makeGrid(width = 48, height = 48, defaultZ = 112): TileGrid {
-  const tiles: TileSummary[] = [];
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      tiles.push({
-        x,
-        y,
-        surfaceZ: defaultZ,
-        slope: 0,
-        waterHeight: 0,
-        owned: x >= 2 && x < width - 2 && y >= 2 && y < height - 2,
-        hasRights: false,
-        hasPath: false,
-        pathZ: 0,
-        pathIsQueue: false,
-        pathSlopeDir: null,
-        pathEdges: 0,
-        hasTrack: false,
-        hasScenery: false,
-        hasEntrance: false,
-        spans: [],
-      });
-    }
-  }
-  return new TileGrid(width, height, tiles);
-}
-
-function makeOfflineSegments(): Map<number, TrackSegmentInfo> {
-  const segs: TrackSegmentInfo[] = [
-    { type: E.FLAT, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.END_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.BEGIN_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.MIDDLE_STATION, beginZ: 0, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.UP_25, beginZ: 0, endZ: 16, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.FLAT_TO_UP_25, beginZ: 0, endZ: 8, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.UP_25_TO_FLAT, beginZ: 0, endZ: 8, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.DOWN_25, beginZ: 16, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.FLAT_TO_DOWN_25, beginZ: 8, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    { type: E.DOWN_25_TO_FLAT, beginZ: 8, endZ: 0, endX: 0, endY: 0, beginDirection: 0, endDirection: 0, elements: [{ x: 0, y: 0, z: 0 }] },
-    {
-      type: E.LEFT_QUARTER_TURN_3_TILES,
-      beginZ: 0,
-      endZ: 0,
-      endX: -32,
-      endY: -32,
-      beginDirection: 0,
-      endDirection: 3,
-      elements: [{ x: 0, y: 0, z: 0 }, { x: -32, y: 0, z: 0 }, { x: -32, y: -32, z: 0 }],
-    },
-    {
-      type: E.RIGHT_QUARTER_TURN_3_TILES,
-      beginZ: 0,
-      endZ: 0,
-      endX: -32,
-      endY: 32,
-      beginDirection: 0,
-      endDirection: 1,
-      elements: [{ x: 0, y: 0, z: 0 }, { x: -32, y: 0, z: 0 }, { x: -32, y: 32, z: 0 }],
-    },
-  ];
-  return new Map(segs.map((s) => [s.type, s]));
-}
-
-function makeOfflineSpec(supportedTypes: number[]): CoasterRideSpec {
-  return {
-    rideType: 52,
-    rideObject: 0,
-    hasTrack: true,
-    isCoaster: true,
-    supportedTrackTypes: supportedTypes,
-    modes: [1],
-    defaultMode: 1,
-    liftSpeedMin: 4,
-    liftSpeedMax: 8,
-    liftSpeedDefault: 5,
-    minCarsPerTrain: 1,
-    maxCarsPerTrain: 6,
-    maxHeight: 20,
-    clearanceHeight: 4,
-    flags: {
-      chainLift: true,
-      steepLift: false,
-      bankedCurves: false,
-      brakes: false,
-      blockBrakes: false,
-      boosters: false,
-      verticalLoop: false,
-      corkscrew: false,
-      steepSlopes: false,
-      helix: false,
-    },
-  };
-}
-
-function parseOptions(state: string): Array<{ choice: number; text: string }> {
-  return state
-    .split("\n")
-    .map((line) => {
-      const m = line.match(/^(\d+)\.\s+(.+)$/);
-      return m ? { choice: Number.parseInt(m[1], 10), text: m[2]! } : null;
-    })
-    .filter((x): x is { choice: number; text: string } => x !== null);
-}
-
 test("planTransportRideRoutes builds a 2-station closed loop with 4 huts/paths and low fare", () => {
-  const grid = makeGrid(48, 48);
+  const grid = makeParkGrid(48, 48);
   const pathPatch: TileSummary[] = [];
   for (let x = 8; x <= 38; x++) {
     pathPatch.push({ ...grid.get(x, 24)!, hasPath: true, pathZ: 112, pathEdges: 0b0101 });
@@ -179,52 +77,200 @@ test("planTransportRideRoutes builds a 2-station closed loop with 4 huts/paths a
   assert.ok(manhattan(p.station1, p.station2) >= 10);
 });
 
-test("scanSpatialAttractors and evaluateMacroAttractors detect loop eyes, headchoppers, water skims, and near-misses", () => {
-  const grid = makeGrid(32, 32, 112);
+/** A 48x48 grid with one straight footpath across the middle. */
+function makeGridWithMidway(): TileGrid {
+  const grid = makeParkGrid(48, 48);
+  const pathPatch: TileSummary[] = [];
+  for (let x = 8; x <= 38; x++) {
+    pathPatch.push({ ...grid.get(x, 24)!, hasPath: true, pathZ: 112, pathEdges: 0b0101 });
+  }
+  grid.applyTiles(pathPatch);
+  return grid;
+}
+
+const TEST_PATH_STYLE = { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false };
+const tileSet = (tiles: ReadonlyArray<{ x: number; y: number }>): Set<string> => new Set(tiles.map((t) => `${t.x},${t.y}`));
+
+test("planTransportRouteAt replans the same two stations on a changed map, or reports the site gone", () => {
+  const grid = makeGridWithMidway();
+  const segs = makeOfflineSegments();
+  const spec = makeOfflineSpec([...segs.keys()]);
+  const rideItem: InventedRideInfo = {
+    category: "transport",
+    rideType: 6,
+    objectIndex: 0,
+    identifier: "rct2.ride.mono1",
+    name: "Monorail",
+  };
+  const [proposal] = planTransportRideRoutes(grid, rideItem, spec, segs, TEST_PATH_STYLE, {}, { maxProposals: 1 });
+  assert.ok(proposal, "Expected a transport route to replan");
+  const replan = (g: TileGrid) => planTransportRouteAt(g, rideItem, spec, segs, TEST_PATH_STYLE, proposal.stations);
+
+  // Unchanged map: the replan is the same build.
+  assert.deepEqual(replan(grid)?.plan.steps, proposal.plan.steps);
+
+  // Something lands on the track between the stations: same stations, track routed around it.
+  const [s1, s2] = proposal.stations;
+  const fixed = tileSet([...s1.stationTiles, s1.entrance, s1.exit, ...s2.stationTiles, s2.entrance, s2.exit]);
+  const pathTiles = tileSet(
+    proposal.plan.steps.filter((st) => st.kind === "path" || st.kind === "queue").map((st) => st.tile!),
+  );
+  const trackOnly = proposal.plan.steps
+    .filter((st) => st.kind === "track")
+    .map((st) => st.tile!)
+    .filter((t) => !pathTiles.has(`${t.x},${t.y}`))
+    .filter((t) => [...s1.stationTiles, ...s2.stationTiles].every((st) => manhattan(st, t) >= 5));
+  const blocked = trackOnly[Math.floor(trackOnly.length / 2)];
+  assert.ok(blocked, "Expected a mid-route track tile to block");
+  assert.ok(!fixed.has(`${blocked.x},${blocked.y}`));
+
+  const withObstacle = makeGridWithMidway();
+  withObstacle.applyTiles([{ ...withObstacle.get(blocked.x, blocked.y)!, owned: false }]);
+  const rerouted = replan(withObstacle);
+  assert.ok(rerouted, "Route should be replanned around a mid-route obstacle");
+  assert.deepEqual(rerouted.station1, proposal.station1);
+  assert.deepEqual(rerouted.station2, proposal.station2);
+  assert.ok(!tileSet(rerouted.plan.footprint).has(`${blocked.x},${blocked.y}`), "Replanned route must avoid the obstacle");
+  assert.notDeepEqual(rerouted.plan.steps, proposal.plan.steps);
+
+  // Something lands on a station: the route cannot be built here any more.
+  const stationTile = s2.stationTiles[1]!;
+  const withBlockedStation = makeGridWithMidway();
+  withBlockedStation.applyTiles([
+    { ...withBlockedStation.get(stationTile.x, stationTile.y)!, hasPath: true, pathZ: 112 },
+  ]);
+  assert.equal(replan(withBlockedStation), null);
+});
+
+test("replanCustomCoasterStationSite keeps the station in place, reroutes its paths, or reports the site gone", () => {
+  const grid = makeGridWithMidway();
+  const segs = makeOfflineSegments();
+  const spec = makeOfflineSpec([...segs.keys()]);
+  const rideItem: InventedRideInfo = {
+    category: "rollercoaster",
+    rideType: 52,
+    objectIndex: 0,
+    identifier: "rct2.ride.test",
+    name: "Test Coaster",
+  };
+  const [site] = planCustomCoasterStationSites(grid, rideItem, spec, segs, { maxSites: 1 });
+  assert.ok(site, "Expected a station site to replan");
+
+  // Unchanged map: same station, same paths.
+  const same = replanCustomCoasterStationSite(grid, site, segs);
+  assert.ok(same);
+  assert.deepEqual(same.origin, site.origin);
+  assert.deepEqual(same.queue, site.queue);
+  assert.deepEqual(same.exitPath, site.exitPath);
+
+  // A planned path tile is taken: the station stays, the paths go another way.
+  const pathTile = [...site.exitPath, ...site.queue].find((t) => !grid.get(t.x, t.y)!.hasPath);
+  if (pathTile) {
+    const withObstacle = makeGridWithMidway();
+    withObstacle.applyTiles([{ ...withObstacle.get(pathTile.x, pathTile.y)!, hasScenery: true }]);
+    const rerouted = replanCustomCoasterStationSite(withObstacle, site, segs);
+    if (rerouted) {
+      assert.deepEqual(rerouted.origin, site.origin);
+      assert.deepEqual(rerouted.entrance, site.entrance);
+      assert.ok(!tileSet([...rerouted.queue, ...rerouted.exitPath]).has(`${pathTile.x},${pathTile.y}`));
+    }
+  }
+
+  // The entrance hut tile is taken: the site is gone.
+  const withBlockedHut = makeGridWithMidway();
+  withBlockedHut.applyTiles([
+    { ...withBlockedHut.get(site.entrance.x, site.entrance.y)!, hasPath: true, pathZ: 112 },
+  ]);
+  assert.equal(replanCustomCoasterStationSite(withBlockedHut, site, segs), null);
+});
+
+test("scanSpatialAttractors takes loop eyes and near-misses from each piece's real footprint", () => {
+  const grid = makeParkGrid(32, 32, 112);
   grid.applyTiles([
     { ...grid.get(15, 15)!, hasPath: true, pathZ: 112 },
     { ...grid.get(18, 15)!, waterHeight: 128, surfaceZ: 96 },
+    // A water level under the land is not water to skim.
+    { ...grid.get(19, 15)!, waterHeight: 96, surfaceZ: 112 },
   ]);
 
-  const tracks: RideTrackPieceInfo[] = [
-    {
-      rideId: 7,
-      rideType: 52,
-      type: E.LEFT_VERTICAL_LOOP,
-      x: tileToWorld(10),
-      y: tileToWorld(10),
-      z: 112,
-      direction: 2, // facing +X -> eye at (12, 10)
-      station: null,
-      hasChain: false,
-      brakeSpeed: 0,
-    },
-    {
-      rideId: 8,
-      rideType: 52,
-      type: E.FLAT,
-      x: tileToWorld(22),
-      y: tileToWorld(20),
-      z: 144,
-      direction: 2,
-      station: null,
-      hasChain: false,
-      brakeSpeed: 0,
-    },
+  // The vertical loop as the game describes it: in along x, up, over the top on two lanes, and back down.
+  const segs = makeOfflineSegments();
+  segs.set(E.LEFT_VERTICAL_LOOP, {
+    type: E.LEFT_VERTICAL_LOOP,
+    beginZ: 0,
+    endZ: 0,
+    endX: -32,
+    endY: -32,
+    beginDirection: 0,
+    endDirection: 0,
+    elements: [
+      { x: 0, y: 0, z: 0 },
+      { x: -32, y: 0, z: 16 },
+      { x: -64, y: 0, z: 32 },
+      { x: -32, y: 0, z: 120 },
+      { x: -32, y: -32, z: 120 },
+      { x: 0, y: 0, z: 120 },
+      { x: 0, y: -32, z: 120 },
+      { x: 32, y: -32, z: 32 },
+      { x: 0, y: -32, z: 16 },
+      { x: -32, y: -32, z: 0 },
+    ],
+  });
+
+  const piece = (rideId: number, type: number, x: number, y: number, z: number): RideTrackPieceInfo => ({
+    rideId,
+    rideType: 52,
+    type,
+    x: tileToWorld(x),
+    y: tileToWorld(y),
+    z,
+    direction: 0,
+    station: null,
+    hasChain: false,
+    brakeSpeed: 0,
+  });
+  const tracks = [
+    piece(7, E.LEFT_VERTICAL_LOOP, 10, 10, 112),
+    // Covers (22,20), (21,20) and (21,19).
+    piece(8, E.LEFT_QUARTER_TURN_3_TILES, 22, 20, 144),
   ];
 
-  const attractors = scanSpatialAttractors(grid, tracks, [{ cellX: 1, cellY: 1, count: 25 }], 99);
-  const loopHit = evaluateMacroAttractors([{ x: 12, y: 10, lowZ: 136, highZ: 168 }], attractors);
-  assert.equal(loopHit?.kind, "loop_eye");
+  const attractors = scanSpatialAttractors(grid, tracks, [{ cellX: 1, cellY: 1, count: 25 }], segs, 99);
+
+  // The eye is the four tiles the loop crosses twice, between the track below and the track overhead.
+  const eyes = attractors.filter((a) => a.kind === "loop_eye");
+  assert.deepEqual(
+    eyes.map((a) => `${a.x},${a.y}`).sort(),
+    ["10,10", "10,9", "9,10", "9,9"],
+  );
+  assert.deepEqual(
+    eyes.find((a) => a.x === 10 && a.y === 10),
+    { ...eyes[0]!, x: 10, y: 10, minZ: 144, maxZ: 232 },
+  );
+  assert.equal(eyes.find((a) => a.x === 9 && a.y === 10)?.minZ, 160, "higher where the track below is already climbing");
+  assert.equal(evaluateMacroAttractors([{ x: 10, y: 9, lowZ: 168, highZ: 200 }], attractors)?.kind, "loop_eye");
+  // Two tiles on from the loop's first tile is its climb, not its eye.
+  assert.equal(evaluateMacroAttractors([{ x: 8, y: 10, lowZ: 168, highZ: 200 }], attractors)?.kind, "track_near_miss");
 
   const headchopperHit = evaluateMacroAttractors([{ x: 15, y: 15, lowZ: 144, highZ: 176 }], attractors);
   assert.equal(headchopperHit?.kind, "midway_headchopper");
 
   const waterHit = evaluateMacroAttractors([{ x: 18, y: 15, lowZ: 136, highZ: 168 }], attractors);
   assert.equal(waterHit?.kind, "water_skim");
+  assert.equal(evaluateMacroAttractors([{ x: 19, y: 15, lowZ: 136, highZ: 168 }], attractors), null);
 
   const trackHit = evaluateMacroAttractors([{ x: 22, y: 20, lowZ: 144, highZ: 176 }], attractors);
   assert.equal(trackHit?.kind, "track_near_miss");
+  // Beside the far end of the turn, two tiles from where the piece starts.
+  const farEndHit = evaluateMacroAttractors([{ x: 20, y: 18, lowZ: 144, highZ: 176 }], attractors);
+  assert.equal(farEndHit?.kind, "track_near_miss");
+
+  // A piece whose shape is unknown still counts where it starts.
+  const unknown = scanSpatialAttractors(grid, [piece(8, 9999, 5, 5, 144)], [], segs);
+  assert.deepEqual(
+    unknown.filter((a) => a.kind === "track_near_miss").map((a) => [a.x, a.y]),
+    [[5, 5]],
+  );
 });
 
 test("dueling helpers order tracks, place outer-hut parallel stations, and time simultaneous near-misses", () => {
@@ -291,6 +337,14 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
   };
 
   const timelineA = computePieceTimeline(ordered.ordered, simMock, segs);
+  assert.equal(timelineA.length, ordered.ordered.length);
+
+  // A train that stalls part-way has no timeline beyond the last piece it reached.
+  const stalled = {
+    ...simMock,
+    pieceStats: simMock.pieceStats.map((st, i) => (i >= 6 ? { ...st, visited: false } : st)),
+  };
+  assert.equal(computePieceTimeline(ordered.ordered, stalled, segs).length, 6);
   const timelineB = timelineA.map((pt) => ({ ...pt, y: pt.y + 32 }));
   const hit = findDuelingNearMisses(timelineB, timelineA, "Duel A", 4);
   assert.ok(hit, "Lockstep parallel track should register a dueling near-miss");
@@ -300,7 +354,7 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
   assert.equal(miss, null, "Desynchronized pass (> 1.5s apart) should not trigger a near-miss");
 
   // Parallel station placement check
-  const grid = makeGrid(48, 48, 112);
+  const grid = makeParkGrid(48, 48, 112);
   grid.applyTiles([
     ...Array.from({ length: 10 }, (_, k) => ({
       ...grid.get(12 + k, 13)!,
@@ -331,28 +385,13 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
 });
 
 test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel dueling coasters", async () => {
-  const config = loadConfig();
-  const srv = await MockNeuroServer.start();
-  const session = createSession({
-    config,
-    headless: true,
-    neuroWsUrl: `ws://127.0.0.1:${srv.port}`,
-    ipcRequestTimeoutMs: 20_000,
-    launch: {
-      userDataPath: path.join(config.rootDir, "run/test-tactics-user"),
-      ipcPort: 19863,
-      hostPort: 11904,
-    },
-    settings: {
-      autoPauseOnModal: false,
-    },
-  });
-
-  try {
-    await session.connect();
-    await session.startDirector();
-    await srv.waitForFrame((f) => f.command === "actions/register");
-
+  const game = {
+    userDir: "run/test-tactics-user",
+    ipcPort: 19863,
+    hostPort: 11904,
+    settings: { autoPauseOnModal: false },
+  };
+  await withLiveDirector(game, async ({ session, srv }) => {
     // Take sufficient loan to build both a 2-station Monorail and a pair of dueling coasters
     let idx = srv.frames.length;
     srv.sendAction("t-loan", "manage_finances", { loan_delta_dollars: 30000 });
@@ -402,6 +441,13 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
       await srv.waitForFrame((f) => f.command === "actions/force", stepIdx, 20_000);
       const menu = session.director.getActiveMenu()!;
       assert.ok(menu.proposals.length >= 1, `Expected valid station sites for ${name}`);
+      if (syncWithRideId !== undefined) {
+        // The partner is simulated as it is really set up; without a timeline there would be no dueling stars at all.
+        const partner = (await session.ipc.getRides()).find((r) => r.id === syncWithRideId)!;
+        assert.ok(partner.operation && partner.operation.liftHillSpeed > 0, "the plugin reports how the partner runs");
+        const payload = menu.proposals[0]!.payload as { syncPartner?: { timeline: unknown[] } };
+        assert.ok((payload.syncPartner?.timeline.length ?? 0) > 4, "the partner's train has a timeline round its track");
+      }
 
       stepIdx = srv.frames.length;
       srv.sendAction(`site-${name}`, "choose_site", { menu_id: menu.menuId, choice: 1, name });
@@ -470,8 +516,70 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
     const tracks = await session.ipc.getRideTracks();
     assert.ok(tracks.pieces.some((p) => p.rideId === duelAId));
     assert.ok(tracks.pieces.some((p) => p.rideId === duelBId));
-  } finally {
-    await session.close();
-    await srv.close();
-  }
+  });
+});
+
+test("Live headless OpenRCT2 refuses a transport route or coaster station whose site was built on after the menu opened", async () => {
+  const game = {
+    userDir: "run/test-tactics-replan-user",
+    ipcPort: 19865,
+    hostPort: 11906,
+    settings: { autoPauseOnModal: false },
+  };
+  await withLiveDirector(game, async ({ session, srv }) => {
+    const pathStyle = await resolveFootpathStyle(session.ipc);
+
+    /** Lays a footpath on the first of `tiles` that takes one, as another player would. */
+    const buildOn = async (tiles: ReadonlyArray<{ x: number; y: number }>): Promise<void> => {
+      const grid = await session.world.getGrid();
+      for (const t of tiles) {
+        const z = grid.get(t.x, t.y)!.surfaceZ;
+        const call = pathTileToActionCall(
+          { x: t.x, y: t.y, baseZ: z, exitZ: z, slopeType: 0, slopeDirection: 0, isQueue: false },
+          pathStyle,
+        );
+        if ((await session.ipc.executeBatch([call])).results[0]?.ok) return;
+      }
+      assert.fail("Could not place a blocking footpath on any station tile");
+    };
+
+    const openMenu = async (category: string) => {
+      const idx = srv.frames.length;
+      srv.sendAction(`propose-${category}`, "start_build", { category, item_number: 1 });
+      await srv.waitForFrame((f) => f.command === "actions/force", idx, 20_000);
+      return session.director.getActiveMenu()!;
+    };
+
+    const chooseExpectingGone = async (menu: { menuId: number }, name: string): Promise<void> => {
+      const ridesBefore = (await session.ipc.getRides()).length;
+      const idx = srv.frames.length;
+      srv.sendAction(`commit-${name}`, "choose_site", { menu_id: menu.menuId, choice: 1, name });
+      const ctx = await srv.waitForFrame(
+        (f) => f.command === "context" && /Could not (build|place)/.test(String(f.data?.message)),
+        idx,
+        20_000,
+      );
+      assert.match(String(ctx.data?.message), /site changed and is no longer buildable/);
+      assert.equal((await session.ipc.getRides()).length, ridesBefore, "A refused build must leave no ride behind");
+      assert.equal(session.director.getActiveCoasterDraft(), null);
+    };
+
+    // 1. Transport route: block its first station.
+    const trMenu = await openMenu("transport_ride");
+    const trPlan = (trMenu.proposals[0]!.payload as { plan: BuildPlan }).plan;
+    await buildOn(trPlan.steps.filter((s) => s.kind === "track").slice(0, 4).map((s) => s.tile!));
+    await chooseExpectingGone(trMenu, "Blocked Express");
+
+    if (session.director.getMode() === "PLACEMENT_MODE") {
+      const idx = srv.frames.length;
+      srv.sendAction("cancel-tr", "cancel_build", {});
+      await srv.waitForFrame((f) => f.command === "action/result", idx, 10_000);
+      await session.director.idle();
+    }
+
+    // 2. Custom coaster station: block a station tile (the first four proposal tiles).
+    const ccMenu = await openMenu("custom_coaster");
+    await buildOn(ccMenu.proposals[0]!.tiles.slice(0, 4));
+    await chooseExpectingGone(ccMenu, "Blocked Coaster");
+  });
 });

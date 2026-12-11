@@ -588,10 +588,3 @@ export function pathTileToActionCall(p: PlannedPathTile, style: FootpathStyleCon
     },
   };
 }
-
-export function pathToActionCalls(
-  path: PlannedPathTile[],
-  style: FootpathStyleConfig,
-): EngineActionCall[] {
-  return path.map((p) => pathTileToActionCall(p, style));
-}

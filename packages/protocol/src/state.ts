@@ -84,6 +84,20 @@ export interface RideSummary {
     hasEntrance: boolean;
     hasExit: boolean;
   }>;
+  /** How the ride is set up to run; what a simulation of it has to be given. */
+  operation?: RideOperation;
+}
+
+export interface RideOperation {
+  /** Index of the ride's vehicle object (`ride.object.index`). */
+  objectIndex: number;
+  /** `RideMode` code. */
+  mode: number;
+  /** Chain lift speed in mph. */
+  liftHillSpeed: number;
+  /** Trains on the track; absent while the ride has none (never opened or tested). */
+  numTrains?: number;
+  numCarsPerTrain?: number;
 }
 
 export interface LoadedObjectSummary {
@@ -132,15 +146,18 @@ export interface TileSummary {
   pathSlopeDir: number | null;
   pathEdges: number;
   hasTrack: boolean;
+  /** Small or large scenery stands here. */
   hasScenery: boolean;
   hasEntrance: boolean;
+  /** Small scenery (trees, shrubs, ornaments) stands here: what `clearscenery` for small scenery removes. */
+  hasSmallScenery?: boolean;
   wallEdges?: number;
   isParkEntrance?: boolean;
   pathHasAddition?: boolean;
   pathAdditionBroken?: boolean;
   /**
    * Every non-surface element stacked on this tile with its Z extent. The
-   * `has*` / `path*` fields above are the 2D summary the Phase 1 solver uses;
+   * `has*` / `path*` fields above are the 2D summary the path and site planners use;
    * 3D searches (track routing, bridges, tunnels) read `spans`.
    */
   spans?: TileSpan[];

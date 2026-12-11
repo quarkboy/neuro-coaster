@@ -31,6 +31,14 @@ export function groundTopZ(t: TileSummary): number {
   return t.slope !== 0 ? t.surfaceZ + LAND_STEP_Z : t.surfaceZ;
 }
 
+/**
+ * True when water stands on the tile. A water level at or below the land is
+ * not water anyone can see, skim or drain, so it does not count.
+ */
+export function hasWater(t: TileSummary): boolean {
+  return t.waterHeight > t.surfaceZ;
+}
+
 /** Lowest Z something can be built at on a tile: above the land and one step above any water. */
 export function effectiveGroundZ(t: TileSummary): number {
   const top = groundTopZ(t);

@@ -1,9 +1,7 @@
 import {
   CLEARANCE_Z,
-  LAND_STEP_Z,
   TrackElemType,
   dirDelta,
-  reverseDir,
   rotateXY,
   tileToWorld,
   worldToTile,
@@ -12,7 +10,6 @@ import {
   type CoasterSimResult,
   type InventedRideInfo,
   type RideTrackPieceInfo,
-  type TileXY,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import { advanceHead, walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
@@ -21,14 +18,18 @@ import { buildOccupiedSpans, isTrackFootprintClear, maxTrackHeightZ } from "./ca
 import { canCloseCircuit } from "./router.ts";
 import {
   CUSTOM_STATION_TYPES,
+  clearStationGround,
+  findHutGround,
+  hutClearanceSpans,
+  hutPairAt,
+  landStepPhase,
   plannedPathTilesToSpans,
   routeStationPaths,
+  stationPiecesAt,
   stationRunwayKeys,
   type CustomCoasterStationSite,
-  type StationHutSpec,
 } from "./station-sites.ts";
 
-const MAX_HUT_HEIGHT = 64;
 const MPH_TO_MPS = 0.44704;
 const SEGMENT_BASE_LEN_M = 3.0;
 const DUEL_MAX_HORIZ_WORLD = 128; // 4 tiles = 128 world units
@@ -137,7 +138,9 @@ export function orderRideTrackPieces(
 
 /**
  * Builds cumulative `(tSeconds, x, y, z)` waypoints along a simulated track
- * using per-piece entry/exit speeds from `coasterSimulate`.
+ * using per-piece entry/exit speeds from `coasterSimulate`. It ends at the
+ * first piece the train did not reach: nothing is known about when, or
+ * whether, it gets any further.
  */
 export function computePieceTimeline(
   pieces: readonly CoasterSimPieceInput[],
@@ -150,6 +153,7 @@ export function computePieceTimeline(
   for (let i = 0; i < pieces.length; i++) {
     const pc = pieces[i]!;
     const stat = sim.pieceStats[i];
+    if (!stat?.visited) break;
     const seg = segmentsByType.get(pc.type);
     const elemCount = Math.max(1, seg?.elements.length ?? 1);
     const dzMeters = Math.abs((seg?.endZ ?? 0) - (seg?.beginZ ?? 0)) * 0.15;
@@ -163,7 +167,7 @@ export function computePieceTimeline(
       z: pc.z,
     });
 
-    const avgMph = stat && stat.visited ? (stat.entrySpeedMph + stat.exitSpeedMph) / 2 : 5;
+    const avgMph = (stat.entrySpeedMph + stat.exitSpeedMph) / 2;
     const speedMps = Math.max(2.0, avgMph * MPH_TO_MPS);
     tSec += lengthMeters / speedMps;
   }
@@ -230,7 +234,6 @@ export function planSyncedParallelStationSites(
   const px = worldToTile(partnerOrigin.x);
   const py = worldToTile(partnerOrigin.y);
   const z = partnerOrigin.z;
-  const mod = (v: number): number => ((v % LAND_STEP_Z) + LAND_STEP_Z) % LAND_STEP_Z;
 
   const proposals: CustomCoasterStationSite[] = [];
 
@@ -244,23 +247,9 @@ export function planSyncedParallelStationSites(
     const walked = walkTrack(CUSTOM_STATION_TYPES, segmentsByType, origin);
     if (!walked) continue;
 
-    const stationTiles: TileXY[] = [];
-    let stationClear = true;
-    for (const wp of walked.pieces) {
-      const tx = worldToTile(wp.x);
-      const ty = worldToTile(wp.y);
-      const cell = grid.get(tx, ty);
-      if (!cell || !cell.owned || !grid.isClearForBuilding(tx, ty, true)) {
-        stationClear = false;
-        break;
-      }
-      if (effectiveGroundZ(cell) > z) {
-        stationClear = false;
-        break;
-      }
-      stationTiles.push({ x: tx, y: ty });
-    }
-    if (!stationClear || stationTiles.length !== 4) continue;
+    const station = clearStationGround(grid, walked.pieces);
+    if (!station || station.maxGroundZ > z) continue;
+    const { stationTiles } = station;
 
     // Require clear 3D runway directly ahead and behind the parallel station
     let aheadClear = 0;
@@ -288,38 +277,21 @@ export function planSyncedParallelStationSites(
       [1, 2],
       [0, 3],
     ] as const) {
-      const entStation = stationTiles[entIdx]!;
-      const exitStation = stationTiles[exitIdx]!;
-      const entX = entStation.x + sd.dx;
-      const entY = entStation.y + sd.dy;
-      const exitX = exitStation.x + sd.dx;
-      const exitY = exitStation.y + sd.dy;
-
-      const eg = grid.get(entX, entY);
-      const xg = grid.get(exitX, exitY);
-      if (!eg || !xg || !grid.isClearForBuilding(entX, entY, true) || !grid.isClearForBuilding(exitX, exitY, true)) {
+      const ground = findHutGround(grid, stationTiles, dir, {
+        entrance: { stationIdx: entIdx, sideOffset },
+        exit: { stationIdx: exitIdx, sideOffset },
+      });
+      if (!ground) continue;
+      // The station's height is the partner's, so the ground has to suit it as it is.
+      if ([ground.entrance, ground.exit].some((g) => z < g.groundZ || landStepPhase(z) !== landStepPhase(g.surfaceZ))) {
         continue;
       }
-      if (z < effectiveGroundZ(eg) || z < effectiveGroundZ(xg)) continue;
-      if (z - eg.surfaceZ > MAX_HUT_HEIGHT || z - xg.surfaceZ > MAX_HUT_HEIGHT) continue;
-      if (mod(z) !== mod(eg.surfaceZ) || mod(z) !== mod(xg.surfaceZ)) continue;
+      const huts = hutPairAt(grid, ground, z);
+      if (!huts) continue;
+      const { entrance, exit } = huts;
 
-      const entrance: StationHutSpec = { x: entX, y: entY, z, direction: reverseDir(sideDir) };
-      const exit: StationHutSpec = { x: exitX, y: exitY, z, direction: reverseDir(sideDir) };
-      if (
-        grid.hasWallBetween(entrance.x, entrance.y, reverseDir(entrance.direction)) ||
-        grid.hasWallBetween(exit.x, exit.y, reverseDir(exit.direction))
-      ) {
-        continue;
-      }
-
-      const stationPieces: CoasterSimPieceInput[] = walked.pieces.map((wp, i) => ({
-        type: CUSTOM_STATION_TYPES[i]!,
-        x: wp.x,
-        y: wp.y,
-        z: wp.z,
-        direction: wp.direction,
-      }));
+      const stationPieces = stationPiecesAt(origin, segmentsByType);
+      if (!stationPieces) continue;
       const runwayKeys = stationRunwayKeys(stationTiles, origin.direction);
       const paths =
         routeStationPaths(grid, origin, stationPieces, segmentsByType, entrance, exit, runwayKeys) ??
@@ -339,8 +311,7 @@ export function planSyncedParallelStationSites(
       const starterLiftTiles = starterWalk.pieces.slice(4).flatMap((wp) => wp.tiles);
       const stationAndPathSpans = buildOccupiedSpans([
         ...starterWalk.pieces.slice(0, 4).flatMap((wp) => wp.tiles),
-        { x: entrance.x, y: entrance.y, lowZ: z, highZ: z + 56 },
-        { x: exit.x, y: exit.y, lowZ: z, highZ: z + 56 },
+        ...hutClearanceSpans(entrance, exit),
         ...plannedPathTilesToSpans(paths),
       ]);
       if (!isTrackFootprintClear(grid, starterLiftTiles, stationAndPathSpans, { maxHeightAboveGroundZ })) {
@@ -348,8 +319,7 @@ export function planSyncedParallelStationSites(
       }
       const occTiles: PieceTile[] = [
         ...starterWalk.pieces.flatMap((wp) => wp.tiles),
-        { x: entrance.x, y: entrance.y, lowZ: z, highZ: z + 56 },
-        { x: exit.x, y: exit.y, lowZ: z, highZ: z + 56 },
+        ...hutClearanceSpans(entrance, exit),
         ...plannedPathTilesToSpans(paths),
       ];
       if (

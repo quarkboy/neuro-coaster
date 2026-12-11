@@ -1,0 +1,156 @@
+import { formatDollars } from "./presenter.ts";
+
+/**
+ * What the live engine tells Neuro after it has done something, or failed to.
+ *
+ * Every sentence the engine reports lives here, as a function of the facts it
+ * mentions, so the wording can be read, compared and tested in one place and
+ * the code that does the work carries no prose. `presenter.ts` holds the
+ * longer texts (briefs, reports, menus); `coaster/messages.ts` holds the
+ * coaster draft's.
+ *
+ * `why` is always the game's own explanation, already made readable by
+ * `describeEngineError`.
+ */
+
+const hundredths = (value: number, digits: number): string => (value / 100).toFixed(digits);
+
+export const rideMessages = {
+  nothingToChange: () => "No ride changes specified.",
+  updated: (rideId: number) => `Updated ride #${rideId}.`,
+  updateFailed: (rideId: number, why: string) => `Ride #${rideId} update failed: ${why}`,
+  demolished: (rideId: number) => `Demolished ride #${rideId}.`,
+  demolishFailed: (rideId: number, why: string) => `Failed to demolish ride #${rideId}: ${why}`,
+};
+
+export const staffMessages = {
+  fireNeedsId: () => "Could not fire staff: staff_id is required.",
+  fired: (staffId: number) => `Fired staff #${staffId}.`,
+  fireFailed: (staffId: number, why: string) => `Could not fire staff #${staffId}: ${why}`,
+  noCostumes: () => "No entertainer costumes available in this park.",
+  hired: (role: string, patrolsAssigned: boolean) =>
+    patrolsAssigned ? `Hired a new ${role} and assigned park patrol zones.` : `Hired a new ${role}.`,
+  hireFailed: (role: string, why: string) => `Could not hire ${role}: ${why}`,
+};
+
+export const financeMessages = {
+  nothingToChange: () => "No financial changes provided.",
+  updated: () => "Updated park finances/campaigns.",
+  updateFailed: (why: string) => `Finance update failed: ${why}`,
+};
+
+export const guestMessages = {
+  renamed: (guestId: number, name: string | undefined) => `Renamed guest #${guestId} to "${name}".`,
+  renameFailed: (guestId: number, why: string) => `Failed to rename guest #${guestId}: ${why}`,
+  notFound: (guestId: number) => `Guest #${guestId} not found in recent sample.`,
+  noWater: () => "No water tiles found in this park.",
+  dropped: (name: string) => `Dropped "${name}" into the water!`,
+  dropFailed: (why: string) => `Guest drop failed: ${why}`,
+};
+
+export const crisisMessages = {
+  noKiosks: () => "No Information Kiosks built to adjust umbrella prices.",
+  umbrellasRaised: (priceTenths: number, kiosks: number) =>
+    `Raised umbrella prices to ${formatDollars(priceTenths)} at ${kiosks} kiosk(s).`,
+  umbrellasFailed: () => "Failed to raise umbrella prices.",
+  acknowledged: (eventId: number) => `Event #${eventId} acknowledged.`,
+};
+
+export const clockMessages = {
+  speedSet: (speed: number) => `Game speed set to ${speed}.`,
+  speedFailed: (why: string) => `Failed to set game speed: ${why}`,
+  alreadyPaused: (paused: boolean) => `Game already ${paused ? "paused" : "running"}.`,
+  pauseSet: (paused: boolean) => (paused ? "Game paused." : "Game unpaused."),
+  pauseFailed: (why: string) => `Failed to toggle pause: ${why}`,
+  parkSet: (open: boolean) => (open ? "Park opened." : "Park closed."),
+  parkFailed: (open: boolean, why: string) => `Failed to ${open ? "open" : "close"} park: ${why}`,
+};
+
+/** What kind of thing a finished build was, for the sentence that announces it. */
+export type BuiltKind = "coaster" | "transport ride" | "attraction";
+
+export const buildMessages = {
+  /** The one answer when the map changed under a proposal and the same build no longer fits there. */
+  siteGone: (what: "build" | "place custom coaster station for", itemName: string, choice: number) =>
+    `Could not ${what} ${itemName} at site #${choice}: the site changed and is no longer buildable.`,
+  cancelled: (itemName: string) => `Cancelled building ${itemName}.`,
+  failed: (itemName: string, choice: number, why: string | undefined) =>
+    `Could not build ${itemName} at site #${choice}: ${why ?? "unknown error"}.`,
+  pathExtended: (tiles: number) => `Extended park footpath (${tiles} tiles).`,
+  built: (b: {
+    kind: BuiltKind;
+    name: string | undefined;
+    rideId: number | undefined;
+    costTenths: number;
+    colorTheme?: string;
+  }) => {
+    const what = b.kind === "attraction" ? "" : `${b.kind} `;
+    const themeNote = b.colorTheme ? ` [${b.colorTheme} theme]` : "";
+    return `Built and opened ${what}"${b.name}" (#${b.rideId}) for ${formatDollars(b.costTenths)}${themeNote} (already open).`;
+  },
+  stationFailed: (itemName: string, why: string) => `Could not place custom coaster station for ${itemName}: ${why}`,
+  stationPlaced: (rideName: string, rideId: number) =>
+    `Placed 4-tile station for "${rideName}" (#${rideId}) and entered COASTER_BUILDER.`,
+  noDraft: () => "No active custom coaster draft.",
+};
+
+/** One line per site in a placement menu, and one per item in a build catalog. */
+export const siteMessages = {
+  flatRide: (s: { x: number; y: number; pathDist: number; elevatedZ?: number; score: number }) =>
+    `Tile (${s.x},${s.y}), ${s.pathDist} tiles from path${s.elevatedZ !== undefined ? ` (elevated Z=${s.elevatedZ})` : ""} (score=${Math.round(s.score)})`,
+  design: (s: { x: number; y: number; rotation: number; pathDist: number; baseZ: number; elevated: boolean }) =>
+    `Near (${s.x},${s.y}) rot=${s.rotation}, ${s.pathDist} tiles from path, Z=${s.baseZ}${s.elevated ? " (elevated)" : ""}`,
+  pathExtension: (s: { tiles: number; from: { x: number; y: number }; toward: { x: number; y: number }; costTenths: number }) =>
+    `Extend ${s.tiles} path tiles from (${s.from.x},${s.from.y}) toward (${s.toward.x},${s.toward.y}) (${formatDollars(s.costTenths)})`,
+  parallelTo: (partnerName: string, site: string) => `Parallel to "${partnerName}" — ${site}`,
+
+  designOption: (d: { name: string; rideName: string; sizeX: number; sizeY: number; excitement: number }) =>
+    `${d.name} (${d.rideName}, ${d.sizeX}x${d.sizeY}, E=${hundredths(d.excitement, 1)})`,
+  coasterOption: (c: { rideName: string; maxHeightFt: number; loops: boolean }) =>
+    `${c.rideName} (max ${c.maxHeightFt}ft${c.loops ? ", loops" : ""})`,
+  transportOption: (rideName: string) => `${rideName} (2-station transport loop)`,
+  pathOption: () => "Extend park footpath network",
+};
+
+export const cameraMessages = {
+  focused: (label: string) => `Focused camera on ${label}.`,
+  ride: (name: string) => `ride "${name}"`,
+  guest: (name: string) => `guest "${name}"`,
+  zone: (name: string) => `zone ${name}`,
+  entrance: () => "park entrance",
+  center: () => "park center",
+};
+
+export const landscapeMessages = {
+  budgetTooLow: (capTenths: number, neededTenths: number) =>
+    `Budget cap (${formatDollars(capTenths)}) too low (needs ${formatDollars(neededTenths)}).`,
+
+  nothingToFurnish: (where: string) => `Nothing to furnish in ${where}.`,
+  furnishFailed: (where: string, why: string | undefined) => `Could not furnish ${where}: ${why ?? "failed"}.`,
+  furnished: (f: { tiles: number; item: string; where: string; costTenths: number }) =>
+    `Furnished ${f.tiles} tile(s) (${f.item}) in ${f.where} for ${formatDollars(f.costTenths)}.`,
+
+  /** Decorating failed before it began; the styles are listed so the next try can name one that exists. */
+  cannotDecorate: (where: string, reason: string | undefined, styles: readonly string[]) =>
+    `${reason ?? `Could not decorate ${where}.`} Available styles: ${styles.join(", ")}.`,
+  decorateFailed: (where: string, why: string | undefined) => `Could not decorate ${where}: ${why ?? "failed"}.`,
+  decorated: (d: {
+    where: string;
+    style: string;
+    items: number;
+    costTenths: number;
+    /** The ride's Excitement before and after, in hundredths, when the game has already recalculated it. */
+    excitement?: { before: number; after: number };
+  }) => {
+    const ratingNote = d.excitement
+      ? ` (Excitement ${hundredths(d.excitement.before, 2)} -> ${hundredths(d.excitement.after, 2)})`
+      : "";
+    return `Decorated ${d.where} (${d.style}, ${d.items} items) for ${formatDollars(d.costTenths)}${ratingNote}.`;
+  },
+
+  nothingToTerraform: (where: string) => `Nothing to terraform in ${where}.`,
+  terraformFailed: (operation: string, where: string, why: string | undefined) =>
+    `Terraform ${operation} in ${where} failed: ${why ?? "rejected"}.`,
+  terraformed: (description: string, ops: number, costTenths: number) =>
+    `${description} (${ops} op(s), ${formatDollars(costTenths)}).`,
+};

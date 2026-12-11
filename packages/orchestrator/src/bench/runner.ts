@@ -5,6 +5,7 @@ import { loadConfig } from "../config.ts";
 import { MockDirector, type MockDirectorStats } from "../director/mock.ts";
 import { formatDate, formatDollars } from "../director/presenter.ts";
 import { createSession } from "../session/session.ts";
+import type { TileGrid } from "../world/tile-grid.ts";
 
 export interface BenchmarkOptions {
   scenarioPath?: string;
@@ -41,6 +42,12 @@ export interface BenchmarkScorecard {
   openRides: number;
   unconnectedRides: number;
   staffCount: number;
+  /** Open rides with two or more stations: the transport loop the mock builds. */
+  transportRides: number;
+  /** Path tiles that gained a bench, bin or lamp during the run. */
+  pathItemsAdded: number;
+  /** Tiles that gained small scenery during the run. */
+  sceneryTilesAdded: number;
   mockStats: MockDirectorStats;
   checks: BenchmarkCheck[];
 }
@@ -83,6 +90,8 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
     const initialSnap = await ipc.getSnapshot();
     const initialTicks = initialSnap.date.ticksElapsed;
 
+    const landscapeBefore = countLandscaping(await session.world.getGrid());
+
     await session.startDirector();
 
     while (Date.now() - startedAt < maxWallMs) {
@@ -92,7 +101,8 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
       if (snap.scenario.status !== "inProgress") {
         break;
       }
-      if (elapsed >= targetTicks && !director.getActiveMenu()) {
+      // The opening playbook is what the scorecard measures, so let it finish.
+      if (elapsed >= targetTicks && !director.getActiveMenu() && mock.isPlaybookDone()) {
         break;
       }
     }
@@ -110,6 +120,12 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
         r.classification === "ride" &&
         r.stations.some((s) => !s.hasEntrance || !s.hasExit),
     ).length;
+    const transportRides = rides.filter(
+      (r) => r.status === "open" && r.stations.length >= 2 && r.stations.every((s) => s.hasEntrance && s.hasExit),
+    ).length;
+    const landscapeAfter = countLandscaping(await session.world.getGrid());
+    const pathItemsAdded = landscapeAfter.pathItems - landscapeBefore.pathItems;
+    const sceneryTilesAdded = landscapeAfter.sceneryTiles - landscapeBefore.sceneryTiles;
     const mockStats = mock.getStats();
     const lostRatio = guests.totalInPark > 0 ? guests.lostCount / guests.totalInPark : 0;
 
@@ -140,6 +156,21 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
         detail: `${guests.lostCount}/${guests.totalInPark} lost (${(lostRatio * 100).toFixed(1)}%)`,
       },
       {
+        name: "transport_ride_built",
+        passed: transportRides >= 1,
+        detail: `${transportRides} open two-station ride(s) (target >= 1)`,
+      },
+      {
+        name: "paths_furnished",
+        passed: pathItemsAdded >= 4 && mockStats.furnishJobsDone >= 1,
+        detail: `${pathItemsAdded} path item(s) added in ${mockStats.furnishJobsDone} job(s) (target >= 4)`,
+      },
+      {
+        name: "scenery_placed",
+        passed: sceneryTilesAdded >= 4 && mockStats.decorateJobsDone >= 1,
+        detail: `${sceneryTilesAdded} scenery tile(s) added in ${mockStats.decorateJobsDone} job(s) (target >= 4)`,
+      },
+      {
         name: "zero_rejected_actions",
         passed: mockStats.actionsRejected === 0,
         detail: `${mockStats.actionsRejected} rejected (${mockStats.lastError ?? "none"})`,
@@ -163,6 +194,9 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
       openRides,
       unconnectedRides,
       staffCount: staff.length,
+      transportRides,
+      pathItemsAdded,
+      sceneryTilesAdded,
       mockStats,
       checks,
     };
@@ -180,6 +214,20 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
   }
 }
 
+/** How much path furniture and small scenery the park has. */
+function countLandscaping(grid: TileGrid): { pathItems: number; sceneryTiles: number } {
+  let pathItems = 0;
+  let sceneryTiles = 0;
+  for (let y = 0; y < grid.height; y++) {
+    for (let x = 0; x < grid.width; x++) {
+      const t = grid.get(x, y);
+      if (t?.pathHasAddition) pathItems++;
+      if (t?.hasSmallScenery) sceneryTiles++;
+    }
+  }
+  return { pathItems, sceneryTiles };
+}
+
 export function formatScorecard(sc: BenchmarkScorecard): string {
   const lines = [
     `=== Neuro-Coaster Benchmark Scorecard (${sc.passed ? "PASS" : "FAIL"}) ===`,
@@ -187,6 +235,7 @@ export function formatScorecard(sc: BenchmarkScorecard): string {
     `Time: ${sc.finalDate} | Elapsed ticks: ${sc.elapsedTicks} | Wall time: ${(sc.wallMs / 1000).toFixed(1)}s`,
     `KPIs: Cash=${formatDollars(sc.finalCash)}, Loan=${formatDollars(sc.finalLoan)}, Guests=${sc.finalGuests}, Rating=${sc.finalRating}/999`,
     `Park: OpenRides=${sc.openRides}/${sc.totalRides}, Unconnected=${sc.unconnectedRides}, Staff=${sc.staffCount}, LostGuests=${sc.lostGuests}`,
+    `Phase 3: TransportRides=${sc.transportRides}, PathItems=+${sc.pathItemsAdded}, SceneryTiles=+${sc.sceneryTilesAdded}`,
     `SDK: Sent=${sc.mockStats.actionsSent}, Accepted=${sc.mockStats.actionsAccepted}, Rejected=${sc.mockStats.actionsRejected}, Forces=${sc.mockStats.forcesAnswered}`,
     "Checks:",
     ...sc.checks.map((c) => `  [${c.passed ? "PASS" : "FAIL"}] ${c.name}: ${c.detail}`),

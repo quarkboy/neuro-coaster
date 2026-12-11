@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { errorText } from "../errors.ts";
 import type {
   NeuroActionCall,
   NeuroActionDef,
@@ -172,7 +173,7 @@ export class NeuroClient {
       };
       for (const handler of this.actionHandlers) {
         void Promise.resolve(handler(call)).catch((err) => {
-          this.log(`Action handler error: ${err instanceof Error ? err.message : String(err)}`);
+          this.log(`Action handler error: ${errorText(err)}`);
         });
       }
     }
@@ -275,7 +276,7 @@ export class NeuroClient {
         this.pendingForceFlush = false;
         if (force.onTimeout) {
           void Promise.resolve(force.onTimeout()).catch((err) => {
-            this.log(`Force timeout callback error: ${err instanceof Error ? err.message : String(err)}`);
+            this.log(`Force timeout callback error: ${errorText(err)}`);
           });
         }
       }, opts.timeoutMs);

@@ -1,0 +1,157 @@
+import { CoasterDraftSession, type CoasterTuneOptions } from "../../coaster/index.ts";
+import type { ColorTheme } from "../../solver/color-themes.ts";
+import type {
+  ActionExecutionFeedback,
+  CoasterDraftFeedback,
+  CommitSiteFeedback,
+  CommitSiteOptions,
+  PlacementMenu,
+  SiteProposal,
+} from "../engine.ts";
+import { currentStationSite, stationPlacementFailure } from "./commit.ts";
+import type { LiveContext } from "./context.ts";
+import { rebalanceStaffPatrolZones } from "./management.ts";
+import type { CoasterStationPayload } from "./proposals.ts";
+import { buildMessages } from "../messages.ts";
+
+const NO_DRAFT: CoasterDraftFeedback = { ok: false, message: buildMessages.noDraft() };
+
+/**
+ * The custom coaster being drafted, if any. There is at most one: the
+ * director is in `COASTER_BUILDER` for exactly as long as it exists. The
+ * drafting itself is `CoasterDraftSession`; this holds it, keeps the stage
+ * held while it is open, and turns its results into engine feedback.
+ */
+export class CoasterDrafts {
+  private readonly ctx: LiveContext;
+  private readonly savedTracksDir: string | undefined;
+  private draft: CoasterDraftSession | null = null;
+  /** Keeps the auto-camera off the draft for as long as it is open. */
+  private releaseHold: (() => void) | null = null;
+
+  constructor(ctx: LiveContext, savedTracksDir?: string) {
+    this.ctx = ctx;
+    this.savedTracksDir = savedTracksDir;
+  }
+
+  /** Places the station of a chosen site and opens a draft on it. */
+  async start(
+    menu: PlacementMenu,
+    proposal: SiteProposal,
+    payload: CoasterStationPayload,
+    opts: CommitSiteOptions,
+  ): Promise<CommitSiteFeedback> {
+    const { ctx } = this;
+    const release = ctx.stage.hold("coaster station");
+    try {
+      await ctx.stage.setHighlight([]);
+      await ctx.stage.focus(proposal.focus);
+
+      // Another player or a human may have built here since the menu was shown.
+      const current = await currentStationSite(ctx, menu, proposal, payload);
+      if (!current.ok) return current;
+
+      const catalog = await ctx.catalog.load();
+      const started = await CoasterDraftSession.start(
+        {
+          client: ctx.client,
+          getGrid: () => ctx.world.getGrid(),
+          stage: ctx.stage,
+          segmentsByType: catalog.segmentsByType,
+          pathStyle: catalog.pathStyle,
+          readSurroundings: async () => {
+            const [tracks, guests] = await Promise.all([ctx.client.getRideTracks(), ctx.client.getGuestsSummary()]);
+            return { tracks: tracks.pieces, heatCells: guests.heatCells };
+          },
+          syncPartner: payload.syncPartner,
+        },
+        current.site,
+        { name: opts.name, priceTenths: opts.priceTenths, colorTheme: opts.colorTheme },
+      );
+      if (!started.ok) {
+        return {
+          ok: false,
+          message: await stationPlacementFailure(ctx, menu, proposal, current.site, started.error),
+        };
+      }
+
+      this.draft = started.session;
+      this.releaseHold ??= ctx.stage.hold("coaster builder", "waiting");
+      return {
+        ok: true,
+        message: buildMessages.stationPlaced(started.view.rideName, started.view.rideId),
+        coasterDraft: started.view,
+      };
+    } finally {
+      release();
+    }
+  }
+
+  addElement(choice: number): Promise<CoasterDraftFeedback> {
+    return this.edit("coaster track", (d) => d.addElement(choice));
+  }
+
+  undoElements(count: number): Promise<CoasterDraftFeedback> {
+    return this.edit("coaster undo", (d) => d.undoElements(count));
+  }
+
+  tune(opts: CoasterTuneOptions): Promise<CoasterDraftFeedback> {
+    return this.edit("coaster tune", (d) => d.tune(opts));
+  }
+
+  applyFix(fixId: number): Promise<CoasterDraftFeedback> {
+    return this.edit("coaster fix", (d) => d.applyFix(fixId));
+  }
+
+  /** Runs one edit on the open draft with the stage held. */
+  private async edit(
+    reason: string,
+    run: (draft: CoasterDraftSession) => Promise<CoasterDraftFeedback>,
+  ): Promise<CoasterDraftFeedback> {
+    if (!this.draft) return NO_DRAFT;
+    const release = this.ctx.stage.hold(reason);
+    try {
+      return await run(this.draft);
+    } finally {
+      release();
+    }
+  }
+
+  /** Closes the circuit if need be, opens the ride, and ends the draft. A refused finish leaves it open. */
+  async finish(opts: {
+    name: string;
+    priceTenths?: number;
+    colorTheme?: ColorTheme;
+    openImmediately: boolean;
+    saveTd6?: boolean;
+    chaosEnabled?: boolean;
+  }): Promise<CoasterDraftFeedback> {
+    if (!this.draft) return NO_DRAFT;
+    const { ctx } = this;
+    const release = ctx.stage.hold("coaster finish");
+    try {
+      const res = await this.draft.finish({ ...opts, savedTracksDir: this.savedTracksDir });
+      if (!res.ok) return res;
+      this.close();
+      await ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(ctx));
+      await ctx.stage.settle?.().catch(() => {});
+      return res;
+    } finally {
+      release();
+    }
+  }
+
+  /** Demolishes the draft ride and ends the draft. */
+  async scrap(): Promise<ActionExecutionFeedback> {
+    const draft = this.draft;
+    this.close();
+    if (!draft) return NO_DRAFT;
+    return draft.scrap();
+  }
+
+  private close(): void {
+    this.draft = null;
+    this.releaseHold?.();
+    this.releaseHold = null;
+  }
+}

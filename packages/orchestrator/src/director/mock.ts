@@ -17,6 +17,9 @@ export interface MockDirectorStats {
   actionsRejected: number;
   forcesAnswered: number;
   contextsReceived: number;
+  /** Landscaping jobs the game reported done ("Furnished ...", "Decorated ..."). */
+  furnishJobsDone: number;
+  decorateJobsDone: number;
   lastError?: string;
 }
 
@@ -26,7 +29,13 @@ interface OutboundFrame {
   data?: Record<string, unknown>;
 }
 
-type BuildCat = "gentle_ride" | "shop_stall" | "thrill_ride" | "prebuilt_coaster" | "custom_coaster";
+type BuildCat =
+  | "gentle_ride"
+  | "shop_stall"
+  | "thrill_ride"
+  | "prebuilt_coaster"
+  | "custom_coaster"
+  | "transport_ride";
 
 type PlanStep =
   | { type: "browse"; category: BuildCat }
@@ -34,6 +43,8 @@ type PlanStep =
   | { type: "hire"; action: "hire_handyman" | "hire_mechanic" }
   | { type: "loan"; deltaDollars: number }
   | { type: "ad"; campaign: "park_ads" }
+  | { type: "furnish"; item: "benches_and_bins" | "lamps" }
+  | { type: "decorate"; density: "light" | "medium" }
   | { type: "inspect"; topic: "rides" | "finances" | "guests" }
   | { type: "focus"; targetType: "ride" | "zone" | "guest" };
 
@@ -94,6 +105,8 @@ export class MockDirector {
     actionsRejected: 0,
     forcesAnswered: 0,
     contextsReceived: 0,
+    furnishJobsDone: 0,
+    decorateJobsDone: 0,
   };
 
   constructor(options: MockDirectorOptions = {}) {
@@ -120,8 +133,28 @@ export class MockDirector {
             { type: "build", category: "custom_coaster", itemNumber: 1 },
           ] satisfies PlanStep[])
         : []),
+      // Once there are rides and paths worth it: a way across the park, then the park's upkeep and looks.
+      { type: "browse", category: "transport_ride" },
+      { type: "build", category: "transport_ride", itemNumber: 1 },
+      { type: "furnish", item: "benches_and_bins" },
+      { type: "decorate", density: "light" },
       { type: "ad", campaign: "park_ads" },
     ];
+  }
+
+  /** True once the opening playbook has been played through and its last action has reported back. */
+  isPlaybookDone(): boolean {
+    return this.queueIdx >= this.queue.length && this.isIdle();
+  }
+
+  private isIdle(): boolean {
+    return !(
+      this.hasActiveForce ||
+      this.awaitingPlacementPrompt ||
+      this.awaitingBuildComplete ||
+      this.awaitingOutcome ||
+      this.inFlightActionId !== null
+    );
   }
 
   getPort(): number {
@@ -205,6 +238,8 @@ export class MockDirector {
       this.awaitingOutcome = false;
       const msg = String(frame.data?.message ?? "");
       this.parseCatalogContext(msg);
+      if (msg.startsWith("Furnished")) this.stats.furnishJobsDone++;
+      if (msg.startsWith("Decorated")) this.stats.decorateJobsDone++;
       if (
         msg.includes("No valid build sites") ||
         msg.includes("Unknown item_number") ||
@@ -398,17 +433,17 @@ export class MockDirector {
     } else if (cycle % 3 === 2) {
       this.queue.push({ type: "ad", campaign: "park_ads" });
     }
+
+    // New paths come with every build; keep them furnished, and dress the entrance now and then.
+    if (cycle % 4 === 3) {
+      this.queue.push({ type: "furnish", item: cycle % 8 === 3 ? "benches_and_bins" : "lamps" });
+    } else if (cycle % 6 === 5) {
+      this.queue.push({ type: "decorate", density: "medium" });
+    }
   }
 
   private step(): void {
-    if (
-      this.closed ||
-      this.hasActiveForce ||
-      this.awaitingPlacementPrompt ||
-      this.awaitingBuildComplete ||
-      this.awaitingOutcome ||
-      this.inFlightActionId !== null
-    ) {
+    if (this.closed || !this.isIdle()) {
       return;
     }
     if (!this.registeredActions.has("start_build")) return;
@@ -454,6 +489,23 @@ export class MockDirector {
 
       if (next.type === "ad") {
         this.sendAction("manage_finances", { ad_campaign: next.campaign });
+        return;
+      }
+
+      if (next.type === "furnish") {
+        if (!this.registeredActions.has("furnish_area")) continue;
+        this.sendAction("furnish_area", { target_type: "whole_park", item: next.item, budget_cap_dollars: 400 });
+        return;
+      }
+
+      if (next.type === "decorate") {
+        if (!this.registeredActions.has("decorate_area")) continue;
+        this.sendAction("decorate_area", {
+          target_type: "entrance",
+          style: "auto",
+          density: next.density,
+          budget_cap_dollars: 400,
+        });
         return;
       }
 

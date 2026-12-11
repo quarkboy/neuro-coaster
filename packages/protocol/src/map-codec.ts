@@ -39,6 +39,7 @@ export const TileFlag = {
   PARK_ENTRANCE: 128,
   PATH_HAS_ADDITION: 256,
   PATH_ADDITION_BROKEN: 512,
+  HAS_SMALL_SCENERY: 1024,
 } as const;
 
 const SPAN_KINDS: readonly TileSpanKind[] = [
@@ -134,7 +135,8 @@ export function encodeMapTiles(header: MapTilesHeader, tiles: TileSummary[]): Ma
       (t.hasEntrance ? TileFlag.HAS_ENTRANCE : 0) |
       (t.isParkEntrance ? TileFlag.PARK_ENTRANCE : 0) |
       (t.pathHasAddition ? TileFlag.PATH_HAS_ADDITION : 0) |
-      (t.pathAdditionBroken ? TileFlag.PATH_ADDITION_BROKEN : 0);
+      (t.pathAdditionBroken ? TileFlag.PATH_ADDITION_BROKEN : 0) |
+      (t.hasSmallScenery ? TileFlag.HAS_SMALL_SCENERY : 0);
     enc.push(
       t.surfaceZ,
       t.slope,
@@ -179,6 +181,7 @@ export function decodeMapTiles(wire: MapTilesWire): TileSummary[] {
     if ((flags & TileFlag.PARK_ENTRANCE) !== 0) tile.isParkEntrance = true;
     if ((flags & TileFlag.PATH_HAS_ADDITION) !== 0) tile.pathHasAddition = true;
     if ((flags & TileFlag.PATH_ADDITION_BROKEN) !== 0) tile.pathAdditionBroken = true;
+    if ((flags & TileFlag.HAS_SMALL_SCENERY) !== 0) tile.hasSmallScenery = true;
     tiles[i] = tile;
   }
   const spans = wire.spans;

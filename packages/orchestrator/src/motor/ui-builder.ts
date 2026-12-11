@@ -20,6 +20,7 @@ import type { BuildPlan, BuildStep } from "../solver/build-plan.ts";
 import type { BuildStepContext, StagedBuild } from "../stage/stage.ts";
 import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
+import { num } from "./ui-operator.ts";
 import { distance, MOTOR_TIMING, panDurationMs } from "./trajectories.ts";
 
 /**
@@ -140,10 +141,6 @@ export function pitchFor(target: PathPiece, direction: number, height: number): 
 
 /** Thrown inside a gesture when the game's windows are not doing what the plan needs. */
 class UiFlowError extends Error {}
-
-function num(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
 
 function tileCentre(x: number, y: number, z: number): WorldXYZ {
   return { x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z };

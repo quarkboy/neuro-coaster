@@ -2,7 +2,7 @@ import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView, CoasterTuneOptions } from "../../packages/orchestrator/src/coaster/session.ts";
 import type { ColorTheme } from "../../packages/orchestrator/src/solver/color-themes.ts";
 import type { DecorateDensity, DecorateTargetType } from "../../packages/orchestrator/src/solver/scenery.ts";
-import type { GroundStyle, TerraformOperation } from "../../packages/orchestrator/src/solver/terraform.ts";
+import type { TerraformOperation } from "../../packages/orchestrator/src/solver/terraform.ts";
 import type { FurnishItemKind, FurnishTargetType } from "../../packages/orchestrator/src/solver/upkeep.ts";
 import type {
   ActionExecutionFeedback,
@@ -14,7 +14,8 @@ import type {
   PlacementMenu,
   SiteProposal,
 } from "../../packages/orchestrator/src/director/engine.ts";
-import type { BuildMenuOption, DirectorWorldView } from "../../packages/orchestrator/src/director/presenter.ts";
+import type { BuildMenuOption } from "../../packages/orchestrator/src/director/presenter.ts";
+import type { DirectorWorldView } from "../../packages/orchestrator/src/world/world-view.ts";
 import type { BuildCategory } from "../../packages/orchestrator/src/director/schemas.ts";
 
 export function makeStubWorld(weather = "sunny"): DirectorWorldView {

@@ -20,6 +20,7 @@ import type {
   ScreenXY,
   WorldXYZ,
 } from "@neuro-coaster/protocol";
+import { abortReason, sleep } from "../stage/sleep.ts";
 import { pathDurationMs, planCursorPath, scaleMs, type Rng } from "./trajectories.ts";
 
 /** The part of `IpcClient` the motor needs; tests substitute a fake. */
@@ -431,24 +432,4 @@ export class MotorEngine {
 
 function withNumber(kind: MotorWindowKind, number: number | undefined): { kind: MotorWindowKind; number?: number } {
   return number === undefined ? { kind } : { kind, number };
-}
-
-function abortReason(signal: AbortSignal | undefined): Error {
-  return signal?.reason instanceof Error ? signal.reason : new Error("Aborted");
-}
-
-export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(abortReason(signal));
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      reject(abortReason(signal));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }

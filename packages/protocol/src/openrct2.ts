@@ -279,6 +279,8 @@ export const SmallSceneryFlag = {
   IS_FOUNTAIN: 1 << 11,
   IS_CUPID_FOUNTAIN: 1 << 12,
   IS_STACKABLE: 1 << 17,
+  /** Added by OpenRCT2; every stock tree carries it. */
+  IS_TREE: 1 << 28,
 } as const;
 
 /** `ridesetsetting` value bits when `setting === RideSetSetting.DEPARTURE` (`Ride.h`). */

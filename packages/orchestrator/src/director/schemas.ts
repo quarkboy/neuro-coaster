@@ -1,9 +1,14 @@
 import { AdCampaignType, ResearchCategoryBit } from "@neuro-coaster/protocol";
 import type { NeuroActionDef } from "../neuro/types.ts";
-import { COLOR_THEMES } from "../solver/color-themes.ts";
-import { DECORATE_DENSITIES, DECORATE_TARGET_TYPES } from "../solver/scenery.ts";
-import { GROUND_STYLES, TERRAFORM_OPERATIONS } from "../solver/terraform.ts";
-import { FURNISH_ITEMS, FURNISH_TARGET_TYPES } from "../solver/upkeep.ts";
+import {
+  COLOR_THEMES,
+  DECORATE_DENSITIES,
+  DECORATE_TARGET_TYPES,
+  FURNISH_ITEMS,
+  FURNISH_TARGET_TYPES,
+  GROUND_STYLES,
+  TERRAFORM_OPERATIONS,
+} from "./options.ts";
 import { CAMERA_TARGETS, GUEST_ACTIONS, RIDE_STATUSES, STAFF_ACTIONS } from "./engine.ts";
 
 export type DirectorMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER";

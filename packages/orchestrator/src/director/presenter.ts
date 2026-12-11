@@ -2,17 +2,12 @@ import {
   RideType,
   THOUGHT_ITEM_NONE,
   worldToTile,
-  type GuestsSummary,
   type InventedRideInfo,
   type ParkDate,
-  type ParkSnapshot,
-  type ResearchSummary,
-  type RideSummary,
-  type StaffSummary,
   type ZoneSummary,
 } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView } from "../coaster/session.ts";
-import type { ParkAnalysis } from "../world/analyzer.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 import type { BuildCategory, InspectTopic } from "./schemas.ts";
 
 const MONTHS = ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct"];
@@ -28,15 +23,6 @@ export function formatDollars(tenths: number): string {
 export function formatDate(date: ParkDate): string {
   const m = MONTHS[date.month] ?? `M${date.month + 1}`;
   return `${m} ${date.day}, Yr ${date.year}`;
-}
-
-export interface DirectorWorldView {
-  snapshot: ParkSnapshot;
-  rides: RideSummary[];
-  guests: GuestsSummary;
-  staff: StaffSummary[];
-  research: ResearchSummary;
-  analysis: ParkAnalysis;
 }
 
 export function formatParkBrief(world: DirectorWorldView): string {

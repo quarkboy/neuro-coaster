@@ -1,9 +1,9 @@
 import {
+  MAX_HUT_HEIGHT_Z,
   LAND_STEP_Z,
   RideSetVehicleType,
   RideStatus,
   TrackPlaceFlag,
-  dirDelta,
   reverseDir,
   rotateXY,
   tileKey,
@@ -19,18 +19,16 @@ import type { SiteSearchContext } from "./flat-rides.ts";
 import { findCandidateSites, type CandidateSite, type RelativeTileOffset } from "./footprints.ts";
 import {
   findPath,
-  pathTileToActionCall,
   pathToSimulatedSteps,
   type FootpathStyleConfig,
-  type PathEndpoint,
   type PlannedPathTile,
   type ZInterval,
 } from "./pathfinder.ts";
 import type { ParsedTd6, Td6TrackElement } from "./td6.ts";
+import { hutDoorstep, pathSteps } from "./track-steps.ts";
 import { translatePiece, walkTrack, type WalkedPiece } from "./track-walker.ts";
 
 /** Tallest support allowed under an entrance/exit hut. */
-const MAX_HUT_HEIGHT = 64;
 /** Extra heights tried above the lowest fitting origin, to clear obstacles for paths. */
 const ORIGIN_Z_OFFSETS = [0, 16, 32];
 
@@ -134,12 +132,6 @@ function placeHut(hut: Td6Hut, origin: TileXY, originZ: number): Td6Hut {
   return { ...hut, x: origin.x + hut.x, y: origin.y + hut.y, z: originZ + hut.z };
 }
 
-function hutDoorstep(hut: Td6Hut): PathEndpoint {
-  const outDir = reverseDir(hut.direction);
-  const d = dirDelta(outDir);
-  return { x: hut.x + d.dx, y: hut.y + d.dy, z: hut.z, fromDir: outDir };
-}
-
 /**
  * Fits a walked design onto the terrain at `site`: finds the lowest origin
  * height that clears the ground, then routes exit and queue paths (bridging
@@ -190,7 +182,7 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY): 
     const entrance = placeHut(relEntrance, site, originZ);
     const exit = placeHut(relExit, site, originZ);
 
-    if (entrance.z - entGround.surfaceZ > MAX_HUT_HEIGHT || exit.z - exitGround.surfaceZ > MAX_HUT_HEIGHT) {
+    if (entrance.z - entGround.surfaceZ > MAX_HUT_HEIGHT_Z || exit.z - exitGround.surfaceZ > MAX_HUT_HEIGHT_Z) {
       continue;
     }
     if (
@@ -252,21 +244,6 @@ export function matchTd6ToInventedRide(
 /** Default ticket price (tenths of a dollar) derived from a design's stored excitement. */
 export function defaultTd6Price(td6: ParsedTd6): number {
   return Math.max(20, Math.round(td6.excitement / 15));
-}
-
-/**
- * Paths are planned from the hut out to the park's paths, and built the other
- * way round: each piece then continues from one that exists, which is the
- * only way the game's path tools can build off the ground.
- */
-function pathSteps(path: PlannedPathTile[], style: FootpathStyleConfig): BuildStep[] {
-  return [...path].reverse().map((p) => ({
-    kind: p.isQueue ? "queue" : "path",
-    tile: { x: p.x, y: p.y },
-    z: p.baseZ,
-    call: pathTileToActionCall(p, style),
-    usesRide: false,
-  }));
 }
 
 /** Turns a fitted design into the ordered actions that build, configure and open the coaster. */

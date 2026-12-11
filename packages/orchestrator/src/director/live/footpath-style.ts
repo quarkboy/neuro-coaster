@@ -1,5 +1,5 @@
-import type { FootpathStyleConfig } from "../solver/pathfinder.ts";
-import type { IpcClient } from "./ipc-client.ts";
+import type { FootpathStyleConfig } from "../../solver/pathfinder.ts";
+import type { IpcClient } from "../../bridge/ipc-client.ts";
 
 /** Picks the footpath, queue and railing objects loaded in the current park. */
 export async function resolveFootpathStyle(client: IpcClient): Promise<FootpathStyleConfig> {

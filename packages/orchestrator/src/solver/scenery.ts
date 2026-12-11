@@ -3,15 +3,17 @@ import {
   SmallSceneryFlag,
   manhattan,
   tileToWorld,
-  type CameraFocusParams,
   type EngineActionCall,
   type LoadedObjectSummary,
   type TileSummary,
   type TileXY,
 } from "@neuro-coaster/protocol";
-import type { DirectorWorldView } from "../director/presenter.ts";
+import { classifyObject, identifierStem, isStockObject, type ObjectKindRule } from "./object-kinds.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
-import { resolveAreaScope } from "./upkeep.ts";
+import { areaStep, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
+import type { BuildStep } from "./build-plan.ts";
+import { mapCentre, resolveAreaScope, scopeCentre, targetNotFound } from "./upkeep.ts";
 
 export const DECORATE_TARGET_TYPES = ["ride", "zone", "entrance"] as const;
 export type DecorateTargetType = (typeof DECORATE_TARGET_TYPES)[number];
@@ -19,14 +21,9 @@ export type DecorateTargetType = (typeof DECORATE_TARGET_TYPES)[number];
 export const DECORATE_DENSITIES = ["light", "medium", "lush"] as const;
 export type DecorateDensity = (typeof DECORATE_DENSITIES)[number];
 
-export interface DecoratePlan {
-  calls: EngineActionCall[];
-  focus: CameraFocusParams;
-  tiles: TileXY[];
-  targetLabel: string;
+export interface DecoratePlan extends AreaPlan {
   styleUsed: string;
   availableStyles: string[];
-  missingReason?: string;
 }
 
 const DENSITY_LIMITS: Record<DecorateDensity, { maxItems: number; minSpacing: number }> = {
@@ -35,38 +32,55 @@ const DENSITY_LIMITS: Record<DecorateDensity, { maxItems: number; minSpacing: nu
   lush: { maxItems: 32, minSpacing: 1 },
 };
 
-const KNOWN_THEME_KEYWORDS: ReadonlyArray<{ slug: string; pattern: RegExp }> = [
-  { slug: "medieval", pattern: /medieval|castle|knight|tudor/i },
-  { slug: "spooky", pattern: /spooky|creepy|horror|halloween|skeleton|grave/i },
-  { slug: "pirate", pattern: /pirate|ship|buccaneer/i },
-  { slug: "sci_fi", pattern: /sci[-_\s]?fi|space|martian|futur|robot/i },
-  { slug: "egyptian", pattern: /egypt|pyramid|sphinx|pharaoh/i },
-  { slug: "mine", pattern: /mine|wild west|western|mining/i },
-  { slug: "jungle", pattern: /jungle|safari|tropic/i },
-  { slug: "wonderland", pattern: /wonderland|candy|fairy|mushroom/i },
-  { slug: "classical", pattern: /classic|roman|greek|statue/i },
-  { slug: "abstract", pattern: /abstract|geom/i },
+/** Themed styles, by the stock scenery groups that make each one up. */
+const THEME_RULES: ReadonlyArray<ObjectKindRule<string>> = [
+  { kind: "medieval", stems: ["scgmedie", "scgmediv"], words: /\b(medieval|castle|knight|tudor)\b/i },
+  { kind: "spooky", stems: ["scgspook", "scghallo"], words: /\b(spooky|creepy|horror|halloween|haunted)\b/i },
+  { kind: "pirate", stems: ["scgpirat"], words: /\bpirates?\b/i },
+  { kind: "sci_fi", stems: ["scgspace", "scgfutur", "scgmart"], words: /\b(sci[- ]?fi|space|martian|future|futuristic)\b/i },
+  { kind: "egyptian", stems: ["scgegypt"], words: /\b(egypt(ian)?|pyramid|pharaoh)\b/i },
+  { kind: "mine", stems: ["scgmine", "scgwwest"], words: /\b(mine|mining|wild west|western)\b/i },
+  { kind: "jungle", stems: ["scgjungl"], words: /\b(jungle|safari|tropical)\b/i },
+  { kind: "wonderland", stems: ["scgwond", "scgcandy"], words: /\b(wonderland|candy|fairy)\b/i },
+  { kind: "classical", stems: ["scgclass", "scgmytho"], words: /\b(classical|roman|greek)\b/i },
+  { kind: "abstract", stems: ["scgabstr"], words: /\b(abstract|geometric)\b/i },
 ];
 
+const TREE_GROUP_STEMS: ReadonlySet<string> = new Set(["scgtrees", "scgshrub"]);
+const GARDEN_GROUP_STEMS: ReadonlySet<string> = new Set(["scggardn"]);
+
+const hasFlag = (obj: LoadedObjectSummary, flag: number): boolean => ((obj.flags ?? 0) & flag) !== 0;
+
+function inGroup(obj: LoadedObjectSummary, stems: ReadonlySet<string>): boolean {
+  return (obj.sceneryGroups ?? []).some((g) => stems.has(identifierStem(g)));
+}
+
+/** For a custom object only: whether its name contains one of `words`. Stock objects are known by flag and group. */
+function customNamed(obj: LoadedObjectSummary, words: RegExp): boolean {
+  return !isStockObject(obj) && words.test(obj.name);
+}
+
+function isFountain(obj: LoadedObjectSummary): boolean {
+  return (
+    hasFlag(obj, SmallSceneryFlag.IS_FOUNTAIN | SmallSceneryFlag.IS_CUPID_FOUNTAIN) ||
+    customNamed(obj, /\bfountains?\b/i)
+  );
+}
+
 function isTreeOrShrub(obj: LoadedObjectSummary): boolean {
-  return /tree|pine|oak|elm|birch|cedar|fir|cypress|palm|willow|shrub|bush|hedge|cactus/i.test(
-    `${obj.name} ${obj.identifier}`,
+  if (isFountain(obj)) return false;
+  return (
+    hasFlag(obj, SmallSceneryFlag.IS_TREE) ||
+    inGroup(obj, TREE_GROUP_STEMS) ||
+    customNamed(obj, /\b(trees?|shrubs?|bush(es)?|hedges?|palms?|cactus|cacti)\b/i)
   );
 }
 
 function isGardenOrFlower(obj: LoadedObjectSummary): boolean {
-  const flags = obj.flags ?? 0;
   return (
-    (flags & SmallSceneryFlag.CAN_WITHER) !== 0 ||
-    /flower|garden|rose|tulip|shrub|hedge|topiary|urn/i.test(`${obj.name} ${obj.identifier}`)
-  );
-}
-
-function isFountain(obj: LoadedObjectSummary): boolean {
-  const flags = obj.flags ?? 0;
-  return (
-    (flags & (SmallSceneryFlag.IS_FOUNTAIN | SmallSceneryFlag.IS_CUPID_FOUNTAIN)) !== 0 ||
-    /fountain|statue/i.test(`${obj.name} ${obj.identifier}`)
+    hasFlag(obj, SmallSceneryFlag.CAN_WITHER) ||
+    inGroup(obj, GARDEN_GROUP_STEMS) ||
+    customNamed(obj, /\b(flowers?|gardens?|roses?|tulips?|topiary)\b/i)
   );
 }
 
@@ -80,11 +94,9 @@ export function listAvailableSceneryStyles(
   if (smallScenery.some(isGardenOrFlower)) styles.add("gardens");
   if (smallScenery.some(isFountain)) styles.add("fountains");
 
-  const groupText = sceneryGroups.map((g) => `${g.name} ${g.identifier} ${g.legacyIdentifier ?? ""}`).join(" | ");
-  for (const { slug, pattern } of KNOWN_THEME_KEYWORDS) {
-    if (pattern.test(groupText)) {
-      styles.add(slug);
-    }
+  for (const group of sceneryGroups) {
+    const theme = classifyObject(group, THEME_RULES);
+    if (theme) styles.add(theme);
   }
   return [...styles];
 }
@@ -111,20 +123,18 @@ function selectSceneryObjects(
     if (fountains.length > 0) return { items: fountains, styleUsed: "fountains" };
   }
 
-  const theme = KNOWN_THEME_KEYWORDS.find((k) => k.slug === normalized);
+  const theme = THEME_RULES.find((r) => r.kind === normalized);
   if (theme) {
-    const matchingGroups = sceneryGroups.filter((g) =>
-      theme.pattern.test(`${g.name} ${g.identifier} ${g.legacyIdentifier ?? ""}`),
-    );
+    const matchingGroups = sceneryGroups.filter((g) => classifyObject(g, THEME_RULES) === theme.kind);
     const groupIds = new Set(matchingGroups.flatMap((g) => g.items ?? []));
     const groupRefs = new Set(matchingGroups.map((g) => g.identifier));
     const themed = pool.filter(
       (o) =>
         groupIds.has(o.identifier) ||
         (o.sceneryGroups ?? []).some((sg) => groupRefs.has(sg)) ||
-        theme.pattern.test(`${o.name} ${o.identifier}`),
+        customNamed(o, theme.words),
     );
-    if (themed.length > 0) return { items: themed, styleUsed: theme.slug };
+    if (themed.length > 0) return { items: themed, styleUsed: theme.kind };
   }
 
   // Fallback "auto": evergreen non-withering trees + shrubs + non-withering props
@@ -173,25 +183,17 @@ export function planDecorateArea(
   const scope = resolveAreaScope(opts.targetType, opts.targetId, world, grid);
   if (!scope) {
     return {
-      calls: [],
-      focus: { x: tileToWorld(Math.floor(grid.width / 2)), y: tileToWorld(Math.floor(grid.height / 2)) },
-      tiles: [],
-      targetLabel: opts.targetType,
+      ...emptyAreaPlan(opts.targetType, mapCentre(grid), targetNotFound(opts.targetType, opts.targetId)),
       styleUsed: opts.style,
       availableStyles,
-      missingReason: `Target ${opts.targetType}${opts.targetId !== undefined ? ` #${opts.targetId}` : ""} was not found.`,
     };
   }
 
   if (smallScenery.length === 0) {
     return {
-      calls: [],
-      focus: { x: tileToWorld(scope.center.x), y: tileToWorld(scope.center.y) },
-      tiles: [],
-      targetLabel: scope.label,
+      ...emptyAreaPlan(scope.label, scopeCentre(scope), "No small scenery objects are loaded in this park."),
       styleUsed: opts.style,
       availableStyles,
-      missingReason: "No small scenery objects are loaded in this park.",
     };
   }
 
@@ -225,7 +227,7 @@ export function planDecorateArea(
     return aIdeal - bIdeal || a.tile.y - b.tile.y || a.tile.x - b.tile.x;
   });
 
-  const calls: EngineActionCall[] = [];
+  const steps: BuildStep[] = [];
   const tiles: TileXY[] = [];
 
   for (const { tile } of candidates) {
@@ -244,7 +246,8 @@ export function planDecorateArea(
     }
     if (!chosen) continue;
 
-    calls.push({
+    const at = { x: tile.x, y: tile.y };
+    const call: EngineActionCall = {
       action: "smallsceneryplace",
       args: {
         x: tileToWorld(tile.x),
@@ -257,15 +260,18 @@ export function planDecorateArea(
         secondaryColour: 0,
         tertiaryColour: 0,
       },
-    });
-    tiles.push({ x: tile.x, y: tile.y });
+    };
+    steps.push(areaStep("scenery", at, call, tile.surfaceZ));
+    tiles.push(at);
   }
 
   return {
-    calls,
+    steps,
+    followUpSteps: [],
+    groupSize: 1,
     focus: { x: tileToWorld((tiles[0] ?? scope.center).x), y: tileToWorld((tiles[0] ?? scope.center).y) },
     tiles,
-    targetLabel: scope.label,
+    label: scope.label,
     styleUsed,
     availableStyles,
     ...(tiles.length === 0 ? { missingReason: `No clear owned tiles suitable for scenery around ${scope.label}.` } : {}),

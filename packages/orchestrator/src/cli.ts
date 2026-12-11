@@ -3,6 +3,7 @@ import { isGameSpeed, type PingResult } from "@neuro-coaster/protocol";
 import { formatScorecard, runBenchmark } from "./bench/runner.ts";
 import { loadConfig, parseMotorSpeedText } from "./config.ts";
 import { ConsoleServer } from "./console/server.ts";
+import { errorText } from "./errors.ts";
 import { MockDirector } from "./director/mock.ts";
 import { createSession } from "./session/session.ts";
 
@@ -145,7 +146,7 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
     if (logs.length > 0) {
       console.error(`--- last OpenRCT2 output ---\n${logs.slice(-30).join("\n")}\n----------------------------`);
     }
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(errorText(err));
     return shutdown(1);
   }
   console.log(`Connected to OpenRCT2 (api=${ping.apiVersion}, hasUi=${ping.hasUi}, park="${ping.parkName}")`);
@@ -205,6 +206,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
+  console.error(errorText(err));
   process.exit(1);
 });

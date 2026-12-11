@@ -13,7 +13,6 @@ neuro-coaster/
 ├── PLAN.md                          # High-level 3-phase architecture
 ├── docs/
 │   ├── phase-1-plan.md              # This detailed Phase 1 plan
-│   ├── investigations.md            # Findings from Milestone 0 audits
 │   └── protocol.md                  # Versioned NDJSON IPC spec (plugin <-> orchestrator)
 ├── openrct2/                        # Pinned OpenRCT2 build/patch metadata
 │   ├── PIN.txt                      # Pinned upstream OpenRCT2 tag/commit (v0.5.7)
@@ -95,7 +94,7 @@ neuro-coaster/
 ## 2. Milestones
 
 ### Milestone 0 — Investigations & Technical Spikes
-Document findings in [investigations.md](investigations.md):
+The findings that still matter are in [development-guide.md](development-guide.md) §9.
 1. Pin OpenRCT2 (`v0.5.7`), locate RCT2 assets, and verify native SDL2 + headless `--user-data-path` execution.
 2. Live headless plugin smoke test (`network.createListener()`, NDJSON round-trip, `queryAction`).
 3. Audit exact `v0.5.7` `openrct2.d.ts` `GameAction` names/args (including `.td6` placement support and JS engine constraints).

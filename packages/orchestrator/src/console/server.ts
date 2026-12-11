@@ -1,6 +1,7 @@
 import http from "node:http";
 import type net from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
+import { errorText } from "../errors.ts";
 import type { OverrideCommand, SessionController } from "./controller.ts";
 import { renderConsoleHtml, renderOverlayHtml } from "./ui.html.ts";
 
@@ -156,7 +157,7 @@ export class ConsoleServer {
 
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      sendJson(res, 500, { error: errorText(err) });
     }
   }
 

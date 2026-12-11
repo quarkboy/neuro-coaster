@@ -1,27 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  CLEARANCE_Z,
-  LAND_STEP_Z,
   RideDepartFlag,
   RideMode,
   RideModifyType,
   RideSetSetting,
   RideSetVehicleType,
   RideStatus,
-  TrackPlaceFlag,
   describeEngineError,
-  dirDelta,
   manhattan,
-  tileKey,
-  tileToWorld,
   worldToTile,
   type CoasterDiagnostic,
   type CoasterRideSpec,
   type CoasterSimPieceInput,
   type CoasterSimResult,
   type EngineActionCall,
-  type EngineActionResult,
   type ExecuteBatchResult,
   type GuestHeatCell,
   type InventedRideInfo,
@@ -31,12 +24,21 @@ import {
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { BuildStep } from "../solver/build-plan.ts";
-import { buildRideAppearanceCalls, type ColorTheme } from "../solver/color-themes.ts";
-import { pathTileToActionCall, type FootpathStyleConfig } from "../solver/pathfinder.ts";
+import { buildRideAppearanceCalls, siteColorSeed, type ColorTheme } from "../solver/color-themes.ts";
+import type { FootpathStyleConfig } from "../solver/pathfinder.ts";
+import { hutStep, pathSteps, trackPlaceCall, trackPlaceStep, trackRemoveCall, trackRemoveStep } from "../solver/track-steps.ts";
+import {
+  draftMessages,
+  formatRatingsShort,
+  optionMessages,
+  simWarningLabel,
+  tuneChanges,
+} from "./messages.ts";
+import { executeStagedSteps } from "../stage/run-steps.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import type { Stage } from "../stage/stage.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
-import { evaluateMacroAttractors, scanSpatialAttractors } from "./attractors.ts";
+import { evaluateMacroAttractors, scanSpatialAttractors, type SpatialAttractor } from "./attractors.ts";
 import {
   addOccupiedSpans,
   buildOccupiedSpans,
@@ -44,25 +46,28 @@ import {
   isTrackFootprintClear,
   maxTrackHeightZ,
   walkMacroElement,
-  walkMacroSpecs,
   type DraftSection,
   type MacroCategory,
-  type MacroElementDef,
   type MacroPieceSpec,
   type OccupiedTrackSpans,
   type TrackClearanceOptions,
+  type WalkedMacro,
 } from "./catalog.ts";
 import {
   analyzeCoasterSimulation,
   applyCoasterFix,
+  type CoasterDraftSnapshot,
   type CoasterFix,
 } from "./diagnostics.ts";
 import { computePieceTimeline, findDuelingNearMisses, type TrackTimedPoint } from "./dueling.ts";
-import { canCloseCircuit, findReturnToStationPath } from "./router.ts";
+import { rankMacroCandidates } from "./ranking.ts";
+import { canCloseCircuit, findReturnToStationPath, type ReturnRouteResult } from "./router.ts";
 import {
   CUSTOM_STATION_TYPES,
+  hutClearanceSpans,
   plannedPathTilesToSpans,
   routeStationPaths,
+  stationPiecesAt,
   type CustomCoasterStationSite,
 } from "./station-sites.ts";
 
@@ -145,19 +150,62 @@ export interface SyncPartnerInfo {
   timeline: TrackTimedPoint[];
 }
 
+/**
+ * What every action on a draft reports: how it went, in words for Neuro, and
+ * the draft as it now stands. `draft` is absent once the draft is over (a
+ * successful finish, or a scrap).
+ */
+export interface DraftResult {
+  ok: boolean;
+  message: string;
+  draft?: CoasterBuilderView;
+}
+
+/** What stands around a draft that its track can play off. */
+export interface CoasterSurroundings {
+  /** Track of every ride in the park; the draft's own is left out when scanning. */
+  tracks: RideTrackPieceInfo[];
+  /** Where guests gather. */
+  heatCells: GuestHeatCell[];
+}
+
 export interface CoasterDraftDeps {
   client: IpcClient;
   getGrid: () => Promise<TileGrid>;
   stage: Stage;
   segmentsByType: Map<number, TrackSegmentInfo>;
   pathStyle: FootpathStyleConfig;
-  existingTracks?: RideTrackPieceInfo[];
-  heatCells?: GuestHeatCell[];
+  /**
+   * Reads the park around the draft. Called each time the options are worked
+   * out, so a ride built or demolished while drafting is taken into account.
+   */
+  readSurroundings?: () => Promise<CoasterSurroundings>;
   syncPartner?: SyncPartnerInfo;
 }
 
+/** The `random` theme's seed for a coaster whose station starts at `origin`. */
+function originColorSeed(origin: TrackHead): string {
+  return siteColorSeed({ x: worldToTile(origin.x), y: worldToTile(origin.y) });
+}
+
+/** Macro elements offered per step. Each one costs a simulator round trip. */
 const MAX_MACRO_OPTIONS = 8;
-const RESERVED_HUT_CLEARANCE_Z = 56; // Matches OpenRCT2 kRideEntranceHeight (7 * kCoordsZStep)
+/** Search budget for the route shown as "close circuit" and used by `finish`. */
+const CLOSE_ROUTE_MAX_NODES = 6000;
+const FINISH_ROUTE_MAX_NODES = 8000;
+/** Search budget for "can this candidate still get home"; run once per candidate. */
+const CANDIDATE_ROUTE_MAX_NODES = 2500;
+/** Brake tiles the closing route puts before the station. */
+const CLOSE_BRAKE_RUN_TILES = 2;
+/** Sections a layout needs before closing it is offered. */
+const MIN_SECTIONS_TO_CLOSE = 2;
+/** A dueling near-miss outranks every spatial attractor. */
+const DUEL_STAR_SCORE = 80;
+
+/** World Z units to feet, as the game displays heights. */
+function zToFeet(z: number): number {
+  return Math.round((z / 8) * 5);
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -174,98 +222,6 @@ function toMacroSpecs(pieces: readonly CoasterSimPieceInput[]): MacroPieceSpec[]
     ...(p.brakeSpeed !== undefined ? { brakeSpeed: p.brakeSpeed } : {}),
     ...(p.seatRotation !== undefined ? { seatRotation: p.seatRotation } : {}),
   }));
-}
-
-function simPieceToTrackPlaceCall(
-  rideId: number,
-  rideType: number,
-  piece: CoasterSimPieceInput,
-): EngineActionCall {
-  return {
-    action: "trackplace",
-    args: {
-      x: piece.x,
-      y: piece.y,
-      z: piece.z,
-      direction: piece.direction,
-      ride: rideId,
-      trackType: piece.type,
-      rideType,
-      brakeSpeed: piece.brakeSpeed ?? 0,
-      colour: 0,
-      seatRotation: piece.seatRotation ?? 0,
-      trackPlaceFlags: piece.hasChain ? TrackPlaceFlag.CHAIN_LIFT : 0,
-      isFromTrackDesign: false,
-    },
-  };
-}
-
-function simPieceToTrackRemoveCall(piece: CoasterSimPieceInput): EngineActionCall {
-  return {
-    action: "trackremove",
-    args: {
-      x: piece.x,
-      y: piece.y,
-      z: piece.z,
-      direction: piece.direction,
-      trackType: piece.type,
-      sequence: 0,
-    },
-  };
-}
-
-function simPieceToTrackPlaceStep(rideId: number, rideType: number, piece: CoasterSimPieceInput): BuildStep {
-  return {
-    kind: "track",
-    tile: { x: worldToTile(piece.x), y: worldToTile(piece.y) },
-    z: piece.z,
-    call: simPieceToTrackPlaceCall(rideId, rideType, piece),
-    usesRide: true,
-  };
-}
-
-function simPieceToTrackRemoveStep(piece: CoasterSimPieceInput): BuildStep {
-  return {
-    kind: "demolish",
-    tile: { x: worldToTile(piece.x), y: worldToTile(piece.y) },
-    z: piece.z,
-    call: simPieceToTrackRemoveCall(piece),
-    usesRide: true,
-  };
-}
-
-async function executeStagedSteps(
-  client: IpcClient,
-  stage: Stage,
-  steps: readonly BuildStep[],
-  stopOnError: boolean,
-): Promise<ExecuteBatchResult> {
-  if (steps.length === 0) return { results: [], completedCount: 0 };
-  if (stage.instant) {
-    return client.executeBatch(steps.map((s) => s.call), stopOnError);
-  }
-  const results: EngineActionResult[] = [];
-  let completedCount = 0;
-  try {
-    for (let i = 0; i < steps.length; i++) {
-      const step = steps[i]!;
-      await stage.presentBuildStep(step, { index: i, total: steps.length });
-      const res = (await client.executeBatch([step.call], true)).results[0] ?? {
-        ok: false,
-        error: 1,
-        cost: 0,
-      };
-      results.push(res);
-      if (res.ok) {
-        completedCount++;
-      } else if (stopOnError) {
-        break;
-      }
-    }
-  } finally {
-    await stage.setHighlight([]).catch(() => {});
-  }
-  return { results, completedCount };
 }
 
 function modeToRideModeCode(mode: CoasterModeName, spec: CoasterRideSpec): number | null {
@@ -304,20 +260,6 @@ function rideModeCodeToName(code: number): CoasterModeName {
     return "powered_launch";
   }
   return "continuous_circuit";
-}
-
-function formatRatingsShort(r: RideRatingTuple | undefined): string {
-  if (!r) return "";
-  return `E=${(r.excitement / 100).toFixed(2)} I=${(r.intensity / 100).toFixed(2)} N=${(r.nausea / 100).toFixed(2)}`;
-}
-
-function simWarningLabel(sim: CoasterSimResult): string | undefined {
-  if (sim.stalled) return "stalls";
-  if (sim.crashed) return "crashes";
-  if (sim.stationOverspeed) return "station overspeed";
-  if (sim.maxLateralG > 2.8) return `fatal lat-G (${sim.maxLateralG.toFixed(1)}G)`;
-  if (sim.maxLateralG > 2.4) return `high lat-G (${sim.maxLateralG.toFixed(1)}G)`;
-  return undefined;
 }
 
 function slugifyFilename(name: string): string {
@@ -359,6 +301,7 @@ export class CoasterDraftSession {
   private numCarsPerTrain: number;
 
   private lastSim!: CoasterSimResult;
+  private surroundings: CoasterSurroundings = { tracks: [], heatCells: [] };
   private diagnostics: CoasterDiagnostic[] = [];
   private fixes: CoasterFix[] = [];
   private candidateOptions: CoasterElementOption[] = [];
@@ -401,13 +344,13 @@ export class CoasterDraftSession {
     if (!caps.available) {
       return {
         ok: false,
-        error: "Custom coaster builder requires the patched OpenRCT2 build (`scripts/build-openrct2.sh`).",
+        error: draftMessages.needsPatchedBuild(),
       };
     }
 
     const walkedStation = walkTrack(CUSTOM_STATION_TYPES, deps.segmentsByType, site.origin);
     if (!walkedStation) {
-      return { ok: false, error: "Station track segment geometry unavailable for this coaster type." };
+      return { ok: false, error: draftMessages.noStationGeometry() };
     }
 
     const created = await deps.client.executeBatch([
@@ -437,7 +380,7 @@ export class CoasterDraftSession {
       );
     };
 
-    const rideName = opts.name?.trim() || `Custom ${site.rideItem.name}`.slice(0, 32);
+    const rideName = opts.name?.trim() || optionMessages.defaultRideName(site.rideItem.name);
     const configCalls: EngineActionCall[] = [
       { action: "ridesetname", args: { ride: rideId, name: rideName } },
     ];
@@ -448,19 +391,13 @@ export class CoasterDraftSession {
       });
     }
     if (opts.colorTheme !== undefined) {
-      configCalls.push(...buildRideAppearanceCalls(rideId, opts.colorTheme));
+      configCalls.push(...buildRideAppearanceCalls(rideId, opts.colorTheme, originColorSeed(site.origin)));
     }
     await deps.client.executeBatch(configCalls, false);
 
-    const stationPieces: CoasterSimPieceInput[] = walkedStation.pieces.map((wp, i) => ({
-      type: CUSTOM_STATION_TYPES[i]!,
-      x: wp.x,
-      y: wp.y,
-      z: wp.z,
-      direction: wp.direction,
-    }));
+    const stationPieces = stationPiecesAt(site.origin, deps.segmentsByType)!;
 
-    const placeSteps = stationPieces.map((p) => simPieceToTrackPlaceStep(rideId, site.rideItem.rideType, p));
+    const placeSteps = stationPieces.map((p) => trackPlaceStep(p, site.rideItem.rideType, rideId));
     const placed = await executeStagedSteps(deps.client, deps.stage, placeSteps, true);
     if (placed.completedCount !== placeSteps.length) {
       await demolishDraft();
@@ -470,7 +407,7 @@ export class CoasterDraftSession {
 
     const stationSection: DraftSection = {
       id: "station",
-      label: "Station (4 tiles)",
+      label: optionMessages.stationSection(),
       category: "station",
       pieces: toMacroSpecs(stationPieces),
       startIndex: 0,
@@ -513,18 +450,7 @@ export class CoasterDraftSession {
     const allTiles: PieceTile[] = walked ? walked.pieces.flatMap((wp) => wp.tiles) : [];
     // Reserve the entrance/exit hut tiles and planned queue/exit path clearance so drafted track never blocks future huts or paths.
     allTiles.push(
-      {
-        x: this.site.entrance.x,
-        y: this.site.entrance.y,
-        lowZ: this.origin.z,
-        highZ: this.origin.z + RESERVED_HUT_CLEARANCE_Z,
-      },
-      {
-        x: this.site.exit.x,
-        y: this.site.exit.y,
-        lowZ: this.origin.z,
-        highZ: this.origin.z + RESERVED_HUT_CLEARANCE_Z,
-      },
+      ...hutClearanceSpans(this.site.entrance, this.site.exit),
       ...plannedPathTilesToSpans(this.site),
     );
     this.occupiedSpans = buildOccupiedSpans(allTiles);
@@ -546,221 +472,194 @@ export class CoasterDraftSession {
     });
   }
 
-  private rankMacroCandidates(allMacros: MacroElementDef[]): MacroElementDef[] {
-    const userSections = Math.max(0, this.sections.length - 1);
-    const speed = this.lastSim.headSpeedMph;
-    const heightRelZ = this.head.z - this.origin.z;
-
-    const scoreMacro = (m: MacroElementDef): number => {
-      if (userSections === 0) {
-        if (m.category === "lift") return m.id === "lift_medium" ? 120 : m.id === "lift_short" ? 115 : 105;
-        if (m.id === "booster_run") return 95;
-        if (m.category === "straight") return 80;
-        if (m.category === "turn") return 70;
-        return 10;
-      }
-
-      if (speed < 14 && heightRelZ > 8) {
-        if (m.id === "drop_steep_medium") return 120;
-        if (m.id === "drop_gentle_medium") return 115;
-        if (m.id === "drop_gentle_short") return 110;
-        if (m.id === "drop_steep_tall") return 105;
-        if (m.category === "turn") return 85;
-        if (m.category === "lift") return 75;
-        if (m.category === "straight") return 65;
-        return 20;
-      }
-
-      if (speed >= 20) {
-        if (m.category === "inversion") return 112;
-        if (m.id.startsWith("banked_")) return 108;
-        if (m.category === "hill") return 104;
-        if (m.category === "helix") return 95;
-        if (m.category === "turn") return 88;
-        if (m.id === "s_bend_left" || m.id === "s_bend_right") return 82;
-        if (m.id === "on_ride_photo") return 78;
-        if (m.category === "brakes") return 72;
-        if (m.category === "drop") return 68;
-        if (m.category === "straight") return 60;
-        return 45;
-      }
-
-      if (m.category === "lift") return 95;
-      if (m.category === "turn") return 90;
-      if (m.category === "drop") return 85;
-      if (m.category === "hill") return 80;
-      if (m.category === "straight") return 70;
-      return 50;
-    };
-
-    return [...allMacros].sort((a, b) => scoreMacro(b) - scoreMacro(a));
+  /**
+   * Changes the ride's operating settings. A stage that can show it done (the
+   * motor, in the ride's window) gets the calls; otherwise they go straight
+   * to the game.
+   */
+  private changeSettings(calls: EngineActionCall[], stopOnError = true): Promise<ExecuteBatchResult> {
+    const { stage, client } = this.deps;
+    return !stage.instant && stage.performActions
+      ? stage.performActions(calls, stopOnError)
+      : client.executeBatch(calls, stopOnError);
   }
 
+  /** Sections added after the station. */
+  private get userSections(): number {
+    return Math.max(0, this.sections.length - 1);
+  }
+
+  private get routeLimits(): { allowChainClimb: true; maxHeightAboveGroundZ: number | undefined } {
+    return { allowChainClimb: true, maxHeightAboveGroundZ: this.clearanceOpts.maxHeightAboveGroundZ };
+  }
+
+  private snapshot(): CoasterDraftSnapshot {
+    return {
+      origin: this.origin,
+      sections: this.sections,
+      pieces: this.pieces,
+      liftSpeed: this.liftSpeedMph,
+      spec: this.spec,
+    };
+  }
+
+  /**
+   * Brings everything Neuro is shown up to date with the track as it now
+   * stands: the simulation, whether the circuit can be closed, diagnostics
+   * and fixes, and the next elements on offer. Bumps `stepId`.
+   */
   async refreshState(): Promise<CoasterBuilderView> {
     const grid = await this.deps.getGrid();
     this.stepId++;
     this.rebuildOccupiedSpans();
     this.lastSim = await this.simulatePieces(this.pieces);
 
-    const userSections = Math.max(0, this.sections.length - 1);
-    const closeRoute =
-      !this.isClosed && userSections >= 1
-        ? findReturnToStationPath(
-            grid,
-            this.head,
-            this.origin,
-            this.spec,
-            this.deps.segmentsByType,
-            this.occupiedSpans,
-            {
-              maxNodes: 6000,
-              allowChainClimb: true,
-              brakeRunTiles: 2,
-              maxHeightAboveGroundZ: this.clearanceOpts.maxHeightAboveGroundZ,
-            },
-          )
-        : null;
-
+    const closeRoute = this.findCloseRoute(grid);
     this.canCloseNow = Boolean(closeRoute?.found);
 
-    const analysis = analyzeCoasterSimulation(
-      {
-        origin: this.origin,
-        sections: this.sections,
-        pieces: this.pieces,
-        liftSpeed: this.liftSpeedMph,
-        spec: this.spec,
-      },
-      this.lastSim,
-      { returnRouteFound: this.isClosed ? true : userSections === 0 ? true : this.canCloseNow },
-    );
+    const returnRouteFound = this.isClosed || this.userSections === 0 || this.canCloseNow;
+    const analysis = analyzeCoasterSimulation(this.snapshot(), this.lastSim, { returnRouteFound });
     this.diagnostics = analysis.diagnostics;
     this.fixes = analysis.fixes;
 
     const options: CoasterElementOption[] = [];
     if (!this.isClosed) {
-      const attractors = scanSpatialAttractors(
-        grid,
-        this.deps.existingTracks ?? [],
-        this.deps.heatCells ?? [],
-        this.rideId,
-      );
-      const supportedMacros = getSupportedMacroElements(this.spec, this.deps.segmentsByType);
-      const rankedMacros = this.rankMacroCandidates(supportedMacros);
-      const rawOptions: Array<{ opt: CoasterElementOption; starScore: number }> = [];
+      options.push(...(await this.buildMacroOptions(grid)));
+      const close = closeRoute?.found ? await this.buildCloseOption(closeRoute) : null;
+      if (close) options.push(close);
+    }
+    this.candidateOptions = options.map((o, i) => ({ ...o, choice: i + 1 }));
+    return this.toView();
+  }
 
-      for (const macro of rankedMacros) {
-        if (rawOptions.length >= MAX_MACRO_OPTIONS) break;
-        if (macro.minEntrySpeedMph && this.lastSim.headSpeedMph < macro.minEntrySpeedMph) {
-          continue;
-        }
+  /** A route from the track head back to the station, once there is something to close. */
+  private findCloseRoute(grid: TileGrid): ReturnRouteResult | null {
+    if (this.isClosed || this.userSections < 1) return null;
+    return findReturnToStationPath(grid, this.head, this.origin, this.spec, this.deps.segmentsByType, this.occupiedSpans, {
+      ...this.routeLimits,
+      maxNodes: CLOSE_ROUTE_MAX_NODES,
+      brakeRunTiles: CLOSE_BRAKE_RUN_TILES,
+    });
+  }
 
-        const walked = walkMacroElement(this.head, macro, this.deps.segmentsByType);
-        if (!walked) continue;
-        if (!isTrackFootprintClear(grid, walked.tiles, this.occupiedSpans, this.clearanceOpts)) {
-          continue;
-        }
+  /** The park around the draft as it is now; as last seen if it cannot be read. */
+  private async readSurroundings(): Promise<CoasterSurroundings> {
+    if (this.deps.readSurroundings) {
+      this.surroundings = await this.deps.readSurroundings().catch(() => this.surroundings);
+    }
+    return this.surroundings;
+  }
 
-        const extendedSpans: OccupiedTrackSpans = new Map();
-        for (const [k, list] of this.occupiedSpans) {
-          extendedSpans.set(k, list.map((s) => ({ ...s })));
-        }
-        addOccupiedSpans(extendedSpans, walked.tiles);
+  /**
+   * The next macro elements to offer, best first: each fits the map, leaves a
+   * way back to the station, and has been simulated on the end of the track.
+   * Starred ones lead, except straight out of the station, where a lift does.
+   */
+  private async buildMacroOptions(grid: TileGrid): Promise<CoasterElementOption[]> {
+    const around = await this.readSurroundings();
+    const attractors = scanSpatialAttractors(grid, around.tracks, around.heatCells, this.deps.segmentsByType, this.rideId);
+    const ranked = rankMacroCandidates(getSupportedMacroElements(this.spec, this.deps.segmentsByType), {
+      userSections: this.userSections,
+      headSpeedMph: this.lastSim.headSpeedMph,
+      headHeightRelZ: this.head.z - this.origin.z,
+    });
 
-        if (
-          !canCloseCircuit(grid, walked.next, this.origin, this.spec, this.deps.segmentsByType, extendedSpans, {
-            maxNodes: 2500,
-            allowChainClimb: true,
-            maxHeightAboveGroundZ: this.clearanceOpts.maxHeightAboveGroundZ,
-          })
-        ) {
-          continue;
-        }
+    const found: Array<{ option: CoasterElementOption; starScore: number }> = [];
+    for (const macro of ranked) {
+      if (found.length >= MAX_MACRO_OPTIONS) break;
+      if (macro.minEntrySpeedMph && this.lastSim.headSpeedMph < macro.minEntrySpeedMph) continue;
 
-        const candPieces = [...this.pieces, ...walked.pieces];
-        const preSim = await this.simulatePieces(candPieces);
-        if (!preSim.ok || preSim.placementError) continue;
+      const walked = walkMacroElement(this.head, macro, this.deps.segmentsByType);
+      if (!walked || !this.fitsAndCanStillClose(grid, walked)) continue;
 
-        const exitMph = Math.round(preSim.headSpeedMph);
-        const relHeightFt = Math.round(((walked.next.z - this.origin.z) / 8) * 5);
-        const sign = relHeightFt >= 0 ? "+" : "";
-        const warning = simWarningLabel(preSim);
+      const pieces = [...this.pieces, ...walked.pieces];
+      const sim = await this.simulatePieces(pieces);
+      if (!sim.ok || sim.placementError) continue;
 
-        let starBadge = "";
-        let starScore = 0;
-        const attractorHit = evaluateMacroAttractors(walked.tiles, attractors);
-        if (attractorHit) {
-          starBadge = attractorHit.badge;
-          starScore = attractorHit.score;
-        }
-        if (this.deps.syncPartner && userSections >= 1) {
-          const tl = computePieceTimeline(candPieces, preSim, this.deps.segmentsByType);
-          const duelHit = findDuelingNearMisses(
-            tl,
-            this.deps.syncPartner.timeline,
-            this.deps.syncPartner.name,
-            this.pieces.length,
-          );
-          if (duelHit) {
-            starBadge = duelHit.badge;
-            starScore = 80;
-          }
-        }
-
-        const label = starBadge ? `${starBadge} — ${macro.label}` : macro.label;
-        rawOptions.push({
-          starScore,
-          opt: {
-            choice: 0,
-            kind: "macro",
-            macroId: macro.id,
-            label,
-            category: macro.category,
-            preview: `exit ${exitMph} mph, ${sign}${relHeightFt}ft, ${walked.pieces.length} pcs`,
-            ...(warning ? { warning } : {}),
-            pieces: walked.pieces,
-            macroSpecs: macro.pieces,
-            nextHead: walked.next,
-          },
-        });
-      }
-
-      // Surface starred attractor / dueling options near the top while keeping station exit (section 0) lift-first
-      if (userSections >= 1) {
-        rawOptions.sort((a, b) => b.starScore - a.starScore);
-      }
-      for (const entry of rawOptions) {
-        options.push({ ...entry.opt, choice: options.length + 1 });
-      }
-
-      if (closeRoute?.found && userSections >= 2) {
-        const closeSim = await this.simulatePieces([...this.pieces, ...closeRoute.pieces]);
-        if (closeSim.ok && !closeSim.placementError) {
-          const ratingStr = formatRatingsShort(closeSim.ratings);
-          const warning = closeSim.stalled
-            ? "stalls"
-            : closeSim.crashed
-              ? "crashes"
-              : closeSim.stationOverspeed
-                ? "station overspeed"
-                : simWarningLabel(closeSim);
-          options.push({
-            choice: options.length + 1,
-            kind: "close_circuit",
-            label: `Close circuit back to station (+${closeRoute.pieces.length} pcs${closeRoute.hasBrakeRun ? ", w/ brakes" : ""})`,
-            category: "close",
-            preview: ratingStr || (closeSim.completedCircuit ? "circuit complete" : `exit ${Math.round(closeSim.headSpeedMph)} mph`),
-            ...(warning ? { warning } : {}),
-            pieces: closeRoute.pieces,
-            macroSpecs: toMacroSpecs(closeRoute.pieces),
-            nextHead: { ...this.origin },
-          });
-        }
-      }
+      const star = this.starFor(walked, pieces, sim, attractors);
+      const relHeightFt = zToFeet(walked.next.z - this.origin.z);
+      const warning = simWarningLabel(sim);
+      found.push({
+        starScore: star?.score ?? 0,
+        option: {
+          choice: 0,
+          kind: "macro",
+          macroId: macro.id,
+          label: star ? optionMessages.starred(star.badge, macro.label) : macro.label,
+          category: macro.category,
+          preview: optionMessages.macroPreview({
+            exitSpeedMph: sim.headSpeedMph,
+            relHeightFt,
+            pieces: walked.pieces.length,
+          }),
+          ...(warning ? { warning } : {}),
+          pieces: walked.pieces,
+          macroSpecs: macro.pieces,
+          nextHead: walked.next,
+        },
+      });
     }
 
-    this.candidateOptions = options;
-    return this.toView();
+    if (this.userSections >= 1) {
+      found.sort((a, b) => b.starScore - a.starScore);
+    }
+    return found.map((f) => f.option);
+  }
+
+  /** Whether a walked macro is clear of everything and still leaves a route back to the station. */
+  private fitsAndCanStillClose(grid: TileGrid, walked: WalkedMacro): boolean {
+    if (!isTrackFootprintClear(grid, walked.tiles, this.occupiedSpans, this.clearanceOpts)) return false;
+
+    const withMacro: OccupiedTrackSpans = new Map();
+    for (const [key, spans] of this.occupiedSpans) {
+      withMacro.set(key, spans.map((s) => ({ ...s })));
+    }
+    addOccupiedSpans(withMacro, walked.tiles);
+    return canCloseCircuit(grid, walked.next, this.origin, this.spec, this.deps.segmentsByType, withMacro, {
+      ...this.routeLimits,
+      maxNodes: CANDIDATE_ROUTE_MAX_NODES,
+    });
+  }
+
+  /**
+   * The ★ a candidate earns, if any: a near-miss with the synchronised partner
+   * train when there is one, otherwise the best spatial attractor it passes.
+   */
+  private starFor(
+    walked: WalkedMacro,
+    pieces: readonly CoasterSimPieceInput[],
+    sim: CoasterSimResult,
+    attractors: readonly SpatialAttractor[],
+  ): { badge: string; score: number } | null {
+    const partner = this.deps.syncPartner;
+    if (partner && this.userSections >= 1) {
+      const timeline = computePieceTimeline(pieces, sim, this.deps.segmentsByType);
+      const duel = findDuelingNearMisses(timeline, partner.timeline, partner.name, this.pieces.length);
+      if (duel) return { badge: duel.badge, score: DUEL_STAR_SCORE };
+    }
+    return evaluateMacroAttractors(walked.tiles, attractors);
+  }
+
+  /** The "close circuit" option for a found return route, once the layout is long enough to be worth closing. */
+  private async buildCloseOption(route: ReturnRouteResult): Promise<CoasterElementOption | null> {
+    if (this.userSections < MIN_SECTIONS_TO_CLOSE) return null;
+    const sim = await this.simulatePieces([...this.pieces, ...route.pieces]);
+    if (!sim.ok || sim.placementError) return null;
+
+    const warning = simWarningLabel(sim);
+    return {
+      choice: 0,
+      kind: "close_circuit",
+      label: optionMessages.closeCircuit(route.pieces.length, route.hasBrakeRun),
+      category: "close",
+      preview:
+        formatRatingsShort(sim.ratings) ||
+        optionMessages.closePreviewFallback(sim.completedCircuit, sim.headSpeedMph),
+      ...(warning ? { warning } : {}),
+      pieces: route.pieces,
+      macroSpecs: toMacroSpecs(route.pieces),
+      nextHead: { ...this.origin },
+    };
   }
 
   private toView(): CoasterBuilderView {
@@ -774,13 +673,13 @@ export class CoasterDraftSession {
       rideId: this.rideId,
       rideName: this.rideName,
       rideTypeName: this.rideItem.name,
-      sectionCount: Math.max(0, this.sections.length - 1),
+      sectionCount: this.userSections,
       pieceCount: this.pieces.length,
       isClosed: this.isClosed,
       canCloseNow: this.canCloseNow,
       head: { ...this.head },
       headSpeedMph: Math.round(this.lastSim.headSpeedMph),
-      headHeightFt: Math.round(((this.head.z - this.origin.z) / 8) * 5),
+      headHeightFt: zToFeet(this.head.z - this.origin.z),
       distanceToStationTiles: manhattan({ x: headTx, y: headTy }, { x: originTx, y: originTy }),
       liftSpeedMph: this.liftSpeedMph,
       launchSpeedMph: this.launchSpeedMph,
@@ -818,31 +717,31 @@ export class CoasterDraftSession {
 
   async addElement(
     choice: number,
-  ): Promise<{ ok: boolean; message: string; view: CoasterBuilderView }> {
+  ): Promise<DraftResult> {
     const option = this.candidateOptions.find((o) => o.choice === choice);
     if (!option) {
       return {
         ok: false,
-        message: `Invalid choice #${choice}; pick 1..${this.candidateOptions.length}.`,
-        view: this.toView(),
+        message: draftMessages.invalidChoice(choice, this.candidateOptions.length),
+        draft: this.toView(),
       };
     }
 
-    const steps = option.pieces.map((p) => simPieceToTrackPlaceStep(this.rideId, this.rideItem.rideType, p));
+    const steps = option.pieces.map((p) => trackPlaceStep(p, this.rideItem.rideType, this.rideId));
     const exec = await executeStagedSteps(this.deps.client, this.deps.stage, steps, true);
     if (exec.completedCount !== steps.length) {
       if (exec.completedCount > 0) {
         const rollbackCalls = option.pieces
           .slice(0, exec.completedCount)
           .reverse()
-          .map(simPieceToTrackRemoveCall);
+          .map(trackRemoveCall);
         await this.deps.client.executeBatch(rollbackCalls, false);
       }
       const view = await this.refreshState();
       return {
         ok: false,
-        message: `Could not place "${option.label}": ${describeEngineError(exec.results)}`,
-        view,
+        message: draftMessages.placeFailed(option.label, describeEngineError(exec.results)),
+        draft: view,
       };
     }
 
@@ -863,20 +762,20 @@ export class CoasterDraftSession {
     const view = await this.refreshState();
     return {
       ok: true,
-      message: `Added ${option.label}${this.isClosed ? " — circuit is now closed!" : "."}`,
-      view,
+      message: draftMessages.added(option.label, this.isClosed),
+      draft: view,
     };
   }
 
   async undoElements(
     count: number,
-  ): Promise<{ ok: boolean; message: string; view: CoasterBuilderView }> {
+  ): Promise<DraftResult> {
     const userSections = this.sections.length - 1;
     if (userSections <= 0) {
       return {
         ok: false,
-        message: "Nothing to undo (only the station is placed).",
-        view: this.toView(),
+        message: draftMessages.nothingToUndo(),
+        draft: this.toView(),
       };
     }
 
@@ -886,7 +785,7 @@ export class CoasterDraftSession {
     const firstRemovedIndex = removedSections[0]!.startIndex;
     const toRemove = this.pieces.slice(firstRemovedIndex);
 
-    const removeSteps = [...toRemove].reverse().map(simPieceToTrackRemoveStep);
+    const removeSteps = [...toRemove].reverse().map(trackRemoveStep);
     if (removeSteps.length > 0) {
       await executeStagedSteps(this.deps.client, this.deps.stage, removeSteps, false);
     }
@@ -906,14 +805,14 @@ export class CoasterDraftSession {
     const view = await this.refreshState();
     return {
       ok: true,
-      message: `Undid ${n} section${n === 1 ? "" : "s"} (${toRemove.length} pieces removed).`,
-      view,
+      message: draftMessages.undone(n, toRemove.length),
+      draft: view,
     };
   }
 
   async tune(
     opts: CoasterTuneOptions,
-  ): Promise<{ ok: boolean; message: string; view: CoasterBuilderView }> {
+  ): Promise<DraftResult> {
     const calls: EngineActionCall[] = [];
     const changes: string[] = [];
     const applyState: Array<() => void> = [];
@@ -923,15 +822,15 @@ export class CoasterDraftSession {
       if (code === null) {
         return {
           ok: false,
-          message: `Mode "${opts.mode}" is not supported by ${this.rideItem.name}.`,
-          view: this.toView(),
+          message: draftMessages.modeUnsupported(opts.mode, this.rideItem.name),
+          draft: this.toView(),
         };
       }
       calls.push({
         action: "ridesetsetting",
         args: { ride: this.rideId, setting: RideSetSetting.MODE, value: code },
       });
-      changes.push(`mode=${opts.mode}`);
+      changes.push(tuneChanges.mode(opts.mode));
       applyState.push(() => {
         this.modeCode = code;
       });
@@ -943,7 +842,7 @@ export class CoasterDraftSession {
         action: "ridesetsetting",
         args: { ride: this.rideId, setting: RideSetSetting.LIFT_HILL_SPEED, value: clamped },
       });
-      changes.push(`lift=${clamped}mph`);
+      changes.push(tuneChanges.lift(clamped));
       applyState.push(() => {
         this.liftSpeedMph = clamped;
       });
@@ -955,7 +854,7 @@ export class CoasterDraftSession {
         action: "ridesetsetting",
         args: { ride: this.rideId, setting: RideSetSetting.OPERATION, value: clamped },
       });
-      changes.push(`launch=${clamped}mph`);
+      changes.push(tuneChanges.launch(clamped));
       applyState.push(() => {
         this.launchSpeedMph = clamped;
       });
@@ -967,7 +866,7 @@ export class CoasterDraftSession {
         action: "ridesetvehicle",
         args: { ride: this.rideId, type: RideSetVehicleType.NUM_TRAINS, value: clamped, colour: 0 },
       });
-      changes.push(`trains=${clamped}`);
+      changes.push(tuneChanges.trains(clamped));
       applyState.push(() => {
         this.numTrains = clamped;
       });
@@ -979,17 +878,17 @@ export class CoasterDraftSession {
         action: "ridesetvehicle",
         args: { ride: this.rideId, type: RideSetVehicleType.NUM_CARS_PER_TRAIN, value: clamped, colour: 0 },
       });
-      changes.push(`cars=${clamped}`);
+      changes.push(tuneChanges.cars(clamped));
       applyState.push(() => {
         this.numCarsPerTrain = clamped;
       });
     }
 
     if (calls.length === 0) {
-      return { ok: false, message: "No tuning parameters specified.", view: this.toView() };
+      return { ok: false, message: draftMessages.nothingToTune(), draft: this.toView() };
     }
 
-    const res = await this.deps.client.executeBatch(calls, false);
+    const res = await this.changeSettings(calls, false);
     let anyOk = false;
     for (let i = 0; i < res.results.length; i++) {
       if (res.results[i]?.ok) {
@@ -1002,52 +901,46 @@ export class CoasterDraftSession {
     if (!anyOk) {
       return {
         ok: false,
-        message: `Tuning failed: ${describeEngineError(res.results)}`,
-        view,
+        message: draftMessages.tuneFailed(describeEngineError(res.results)),
+        draft: view,
       };
     }
 
     return {
       ok: true,
-      message: `Tuned coaster settings (${changes.join(", ")}).`,
-      view,
+      message: draftMessages.tuned(changes),
+      draft: view,
     };
   }
 
   async applyFix(
     fixId: number,
-  ): Promise<{ ok: boolean; message: string; view: CoasterBuilderView }> {
+  ): Promise<DraftResult> {
     const fix = this.fixes.find((f) => f.fixId === fixId);
     if (!fix) {
       return {
         ok: false,
-        message: `Invalid fix_id #${fixId}; pick from currently offered fixes.`,
-        view: this.toView(),
+        message: draftMessages.invalidFix(fixId),
+        draft: this.toView(),
       };
     }
 
     const applied = applyCoasterFix(
-      {
-        origin: this.origin,
-        sections: this.sections,
-        pieces: this.pieces,
-        liftSpeed: this.liftSpeedMph,
-        spec: this.spec,
-      },
+      this.snapshot(),
       fix,
       this.deps.segmentsByType,
     );
     if (!applied) {
       return {
         ok: false,
-        message: `Could not apply fix "${fix.summary}" cleanly to the current track.`,
-        view: this.toView(),
+        message: draftMessages.fixDoesNotFit(fix.summary),
+        draft: this.toView(),
       };
     }
 
     // Apply lift speed update if needed
     if (applied.liftSpeed !== this.liftSpeedMph) {
-      const liftRes = await this.deps.client.executeBatch([
+      const liftRes = await this.changeSettings([
         {
           action: "ridesetsetting",
           args: { ride: this.rideId, setting: RideSetSetting.LIFT_HILL_SPEED, value: applied.liftSpeed },
@@ -1056,8 +949,8 @@ export class CoasterDraftSession {
       if (!liftRes.results[0]?.ok) {
         return {
           ok: false,
-          message: `Failed updating lift speed: ${describeEngineError(liftRes.results)}`,
-          view: this.toView(),
+          message: draftMessages.fixLiftFailed(describeEngineError(liftRes.results)),
+          draft: this.toView(),
         };
       }
       this.liftSpeedMph = applied.liftSpeed;
@@ -1088,8 +981,11 @@ export class CoasterDraftSession {
       const newSuffix = applied.pieces.slice(firstDiff);
 
       if (oldSuffix.length > 0) {
-        const remRes = await this.deps.client.executeBatch(
-          [...oldSuffix].reverse().map(simPieceToTrackRemoveCall),
+        // Shown like any other edit: the old track comes up piece by piece, then the new goes down.
+        const remRes = await executeStagedSteps(
+          this.deps.client,
+          this.deps.stage,
+          [...oldSuffix].reverse().map(trackRemoveStep),
           false,
         );
         if (!remRes.results.every((r) => r.ok)) {
@@ -1097,34 +993,34 @@ export class CoasterDraftSession {
           const view = await this.refreshState();
           return {
             ok: false,
-            message: `Failed removing old track for fix "${fix.summary}": ${describeEngineError(remRes.results)}`,
-            view,
+            message: draftMessages.fixRemoveFailed(fix.summary, describeEngineError(remRes.results)),
+            draft: view,
           };
         }
       }
 
       if (newSuffix.length > 0) {
-        const placeCalls = newSuffix.map((p) => simPieceToTrackPlaceCall(this.rideId, this.rideItem.rideType, p));
-        const placeRes = await this.deps.client.executeBatch(placeCalls, true);
-        if (placeRes.completedCount !== placeCalls.length) {
+        const placeSteps = newSuffix.map((p) => trackPlaceStep(p, this.rideItem.rideType, this.rideId));
+        const placeRes = await executeStagedSteps(this.deps.client, this.deps.stage, placeSteps, true);
+        if (placeRes.completedCount !== placeSteps.length) {
           // Roll back newSuffix and restore oldSuffix
           if (placeRes.completedCount > 0) {
             await this.deps.client.executeBatch(
-              newSuffix.slice(0, placeRes.completedCount).reverse().map(simPieceToTrackRemoveCall),
+              newSuffix.slice(0, placeRes.completedCount).reverse().map(trackRemoveCall),
               false,
             );
           }
           if (oldSuffix.length > 0) {
             await this.deps.client.executeBatch(
-              oldSuffix.map((p) => simPieceToTrackPlaceCall(this.rideId, this.rideItem.rideType, p)),
+              oldSuffix.map((p) => trackPlaceCall(p, this.rideItem.rideType, this.rideId)),
               false,
             );
           }
           const view = await this.refreshState();
           return {
             ok: false,
-            message: `Fix "${fix.summary}" collided on map: ${describeEngineError(placeRes.results)}`,
-            view,
+            message: draftMessages.fixCollided(fix.summary, describeEngineError(placeRes.results)),
+            draft: view,
           };
         }
       }
@@ -1142,25 +1038,21 @@ export class CoasterDraftSession {
 
     await this.focusOnHead();
     const view = await this.refreshState();
-    return { ok: true, message: `Applied fix: ${fix.summary}.`, view };
+    return { ok: true, message: draftMessages.fixApplied(fix.summary), draft: view };
   }
 
   async finish(
     opts: FinishCoasterOptions,
-  ): Promise<
-    | { ok: true; message: string; rideId: number; td6Path?: string }
-    | { ok: false; message: string; view: CoasterBuilderView }
-  > {
+  ): Promise<DraftResult> {
     this.rebuildOccupiedSpans();
     let grid = await this.deps.getGrid();
 
     if (!this.isClosed) {
-      const userSections = Math.max(0, this.sections.length - 1);
-      if (userSections === 0) {
+      if (this.userSections === 0) {
         return {
           ok: false,
-          message: "Cannot finish a coaster with only a station — add track elements first.",
-          view: this.toView(),
+          message: draftMessages.stationOnly(),
+          draft: this.toView(),
         };
       }
       const route = findReturnToStationPath(
@@ -1170,12 +1062,7 @@ export class CoasterDraftSession {
         this.spec,
         this.deps.segmentsByType,
         this.occupiedSpans,
-        {
-          maxNodes: 8000,
-          allowChainClimb: true,
-          brakeRunTiles: 2,
-          maxHeightAboveGroundZ: this.clearanceOpts.maxHeightAboveGroundZ,
-        },
+        { ...this.routeLimits, maxNodes: FINISH_ROUTE_MAX_NODES, brakeRunTiles: CLOSE_BRAKE_RUN_TILES },
       );
       if (!route.found) {
         const view = await this.refreshState();
@@ -1183,24 +1070,24 @@ export class CoasterDraftSession {
           ok: false,
           message:
             "Circuit is still open and no collision-free return path to the station could be routed. Undo recent elements or steer back toward the station.",
-          view,
+          draft: view,
         };
       }
 
-      const closeSteps = route.pieces.map((p) => simPieceToTrackPlaceStep(this.rideId, this.rideItem.rideType, p));
+      const closeSteps = route.pieces.map((p) => trackPlaceStep(p, this.rideItem.rideType, this.rideId));
       const exec = await executeStagedSteps(this.deps.client, this.deps.stage, closeSteps, true);
       if (exec.completedCount !== closeSteps.length) {
         if (exec.completedCount > 0) {
           await this.deps.client.executeBatch(
-            route.pieces.slice(0, exec.completedCount).reverse().map(simPieceToTrackRemoveCall),
+            route.pieces.slice(0, exec.completedCount).reverse().map(trackRemoveCall),
             false,
           );
         }
         const view = await this.refreshState();
         return {
           ok: false,
-          message: `Could not auto-close circuit: ${describeEngineError(exec.results)}`,
-          view,
+          message: draftMessages.autoCloseFailed(describeEngineError(exec.results)),
+          draft: view,
         };
       }
 
@@ -1208,7 +1095,7 @@ export class CoasterDraftSession {
       this.pieces.push(...route.pieces);
       this.sections.push({
         id: "closure",
-        label: "Return to station",
+        label: optionMessages.returnSection(),
         category: "closure",
         pieces: toMacroSpecs(route.pieces),
         startIndex,
@@ -1222,13 +1109,7 @@ export class CoasterDraftSession {
     const finalSim = await this.simulatePieces(this.pieces);
     this.lastSim = finalSim;
     const analysis = analyzeCoasterSimulation(
-      {
-        origin: this.origin,
-        sections: this.sections,
-        pieces: this.pieces,
-        liftSpeed: this.liftSpeedMph,
-        spec: this.spec,
-      },
+      this.snapshot(),
       finalSim,
       { returnRouteFound: true },
     );
@@ -1239,8 +1120,8 @@ export class CoasterDraftSession {
       const firstFatal = analysis.diagnostics.find((d) => d.severity === "fatal")?.message ?? "safety check failed";
       return {
         ok: false,
-        message: `Coaster failed safety check before opening: ${firstFatal}`,
-        view,
+        message: draftMessages.unsafe(firstFatal),
+        draft: view,
       };
     }
 
@@ -1257,61 +1138,16 @@ export class CoasterDraftSession {
       ) ?? { exitPath: this.site.exitPath, queue: this.site.queue };
 
     const hutSteps: BuildStep[] = [
-      {
-        kind: "entrance",
-        tile: { x: this.site.entrance.x, y: this.site.entrance.y },
-        z: this.origin.z,
-        call: {
-          action: "rideentranceexitplace",
-          args: {
-            x: tileToWorld(this.site.entrance.x),
-            y: tileToWorld(this.site.entrance.y),
-            direction: this.site.entrance.direction,
-            station: 0,
-            isExit: false,
-            ride: this.rideId,
-          },
-        },
-        usesRide: true,
-      },
-      {
-        kind: "exit",
-        tile: { x: this.site.exit.x, y: this.site.exit.y },
-        z: this.origin.z,
-        call: {
-          action: "rideentranceexitplace",
-          args: {
-            x: tileToWorld(this.site.exit.x),
-            y: tileToWorld(this.site.exit.y),
-            direction: this.site.exit.direction,
-            station: 0,
-            isExit: true,
-            ride: this.rideId,
-          },
-        },
-        usesRide: true,
-      },
+      hutStep(this.site.entrance, 0, false, this.rideId),
+      hutStep(this.site.exit, 0, true, this.rideId),
     ];
-
-    const exitSteps: BuildStep[] = [...paths.exitPath].reverse().map((p) => ({
-      kind: "path",
-      tile: { x: p.x, y: p.y },
-      z: p.baseZ,
-      call: pathTileToActionCall(p, this.deps.pathStyle),
-      usesRide: false,
-    }));
-    const queueSteps: BuildStep[] = [...paths.queue].reverse().map((p) => ({
-      kind: "queue",
-      tile: { x: p.x, y: p.y },
-      z: p.baseZ,
-      call: pathTileToActionCall(p, this.deps.pathStyle),
-      usesRide: false,
-    }));
+    const exitSteps = pathSteps(paths.exitPath, this.deps.pathStyle);
+    const queueSteps = pathSteps(paths.queue, this.deps.pathStyle);
     const finishName = opts.name.trim().slice(0, 32) || this.rideName;
     this.rideName = finishName;
 
     const statusCode = opts.openImmediately ? RideStatus.OPEN : RideStatus.TESTING;
-    const appearanceCalls = opts.colorTheme ? buildRideAppearanceCalls(this.rideId, opts.colorTheme) : [];
+    const appearanceCalls = opts.colorTheme ? buildRideAppearanceCalls(this.rideId, opts.colorTheme, originColorSeed(this.origin)) : [];
     const syncCalls: EngineActionCall[] = this.deps.syncPartner
       ? [
           {
@@ -1363,29 +1199,19 @@ export class CoasterDraftSession {
       const view = await this.refreshState();
       return {
         ok: false,
-        message: `Failed placing entrance/exit or paths: ${describeEngineError(placeRes.results)}`,
-        view,
+        message: draftMessages.hutsFailed(describeEngineError(placeRes.results)),
+        draft: view,
       };
     }
 
-    if (!this.deps.stage.instant && this.deps.stage.performActions) {
-      await this.deps.stage.performActions(postCalls, false);
-    } else {
-      await this.deps.client.executeBatch(postCalls, false);
-    }
+    await this.changeSettings(postCalls, false);
 
-    let td6Path: string | undefined;
-    let td6Note = "";
+    let td6: { savedAs: string } | { skipped: string } | undefined;
     if (opts.saveTd6 && opts.savedTracksDir) {
       fs.mkdirSync(opts.savedTracksDir, { recursive: true });
       const target = path.join(opts.savedTracksDir, `${slugifyFilename(finishName)}.td6`);
       const exp = await this.deps.client.coasterExportTd6({ rideId: this.rideId, filePath: target });
-      if (exp.ok) {
-        td6Path = target;
-        td6Note = ` Saved design to ${path.basename(target)}.`;
-      } else {
-        td6Note = ` (.td6 export skipped: ${exp.error ?? "unknown error"})`;
-      }
+      td6 = exp.ok ? { savedAs: path.basename(target) } : { skipped: exp.error ?? "unknown error" };
     }
 
     await this.deps.stage.setHighlight([]);
@@ -1395,33 +1221,27 @@ export class CoasterDraftSession {
       await this.deps.stage.settle?.();
     }
 
-    const ratingStr = formatRatingsShort(finalSim.ratings);
-    const statusWord = opts.openImmediately ? "opened" : "placed in test mode";
-    const themeNote = opts.colorTheme ? ` [${opts.colorTheme} theme]` : "";
-    const syncNote = this.deps.syncPartner ? ` Synchronized with "${this.deps.syncPartner.name}".` : "";
-    const summary = `Finished & ${statusWord} custom coaster "${finishName}" (#${this.rideId})${ratingStr ? ` [${ratingStr}]` : ""}${themeNote}.${syncNote}${td6Note}`;
-    return { ok: true, message: summary, rideId: this.rideId, td6Path };
+    return {
+      ok: true,
+      message: draftMessages.finished({
+        name: finishName,
+        rideId: this.rideId,
+        opened: opts.openImmediately,
+        ratings: finalSim.ratings,
+        colorTheme: opts.colorTheme,
+        syncedWith: this.deps.syncPartner?.name,
+        td6,
+      }),
+    };
   }
 
-  async scrap(): Promise<{ ok: boolean; message: string }> {
+  async scrap(): Promise<DraftResult> {
     await this.deps.stage.setHighlight([]).catch(() => {});
     const res = await this.deps.client.executeBatch([
       { action: "ridedemolish", args: { ride: this.rideId, modifyType: RideModifyType.DEMOLISH } },
     ]);
     return res.results[0]?.ok
-      ? { ok: true, message: `Scrapped custom coaster draft "${this.rideName}" (#${this.rideId}).` }
-      : { ok: false, message: `Failed to scrap draft #${this.rideId}: ${describeEngineError(res.results)}` };
+      ? { ok: true, message: draftMessages.scrapped(this.rideName, this.rideId) }
+      : { ok: false, message: draftMessages.scrapFailed(this.rideId, describeEngineError(res.results)) };
   }
-}
-
-/**
- * Convenience helper turning a draft's station exit direction into the forward
- * world anchor used to summarize a station site proposal.
- */
-export function describeStationSite(site: CustomCoasterStationSite): string {
-  const tx = worldToTile(site.origin.x);
-  const ty = worldToTile(site.origin.y);
-  const d = dirDelta(site.origin.direction);
-  const compass = d.dx > 0 ? "East" : d.dx < 0 ? "West" : d.dy > 0 ? "South" : "North";
-  return `Station at (${tx},${ty}) facing ${compass}, ${site.nearestPathDist} tiles from path, ${site.openBuildTiles} clear build tiles, Z=${site.origin.z}`;
 }

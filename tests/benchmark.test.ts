@@ -3,7 +3,8 @@ import test from "node:test";
 import { formatScorecard, runBenchmark } from "../packages/orchestrator/src/bench/runner.ts";
 import { MockDirector } from "../packages/orchestrator/src/director/mock.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
-import type { BuildMenuOption, DirectorWorldView } from "../packages/orchestrator/src/director/presenter.ts";
+import type { BuildMenuOption } from "../packages/orchestrator/src/director/presenter.ts";
+import type { DirectorWorldView } from "../packages/orchestrator/src/world/world-view.ts";
 import type { BuildCategory } from "../packages/orchestrator/src/director/schemas.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { StubDirectorEngine, stubProposal } from "./helpers/stub-engine.ts";
@@ -62,6 +63,7 @@ function makeBenchWorld(): DirectorWorldView {
         { category: "shop", rideType: 28, objectIndex: 1, identifier: "BURG", name: "Burger Bar" },
         { category: "thrill", rideType: 46, objectIndex: 2, identifier: "TWIST", name: "Twist" },
         { category: "rollercoaster", rideType: 52, objectIndex: 3, identifier: "WOOD", name: "Wooden Coaster" },
+        { category: "transport", rideType: 6, objectIndex: 4, identifier: "MONO1", name: "Monorail" },
       ],
     },
     analysis: {
@@ -84,6 +86,7 @@ class OfflineBenchEngine extends StubDirectorEngine {
       shop_stall: { number: 1, label: "Burger Bar", rideItem: rides[1] },
       thrill_ride: { number: 1, label: "Twist", rideItem: rides[2] },
       prebuilt_coaster: { number: 1, label: "Wooden Design", rideItem: rides[3], td6Name: "Wooden Design" },
+      transport_ride: { number: 1, label: "Monorail", rideItem: rides[4] },
     };
     const option = byCategory[category];
     return option ? [option] : [];
@@ -102,17 +105,23 @@ test("MockDirector autonomously executes balanced park build playbook over Neuro
     await director.start();
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
-      if (engine.commits.length >= 4 && engine.staffActions.length >= 2 && !director.getActiveMenu()) {
+      if (mock.isPlaybookDone() && !director.getActiveMenu()) {
         break;
       }
       await new Promise((r) => setTimeout(r, 25));
     }
 
-    assert.equal(engine.commits.length, 4);
+    assert.equal(mock.isPlaybookDone(), true, "the opening playbook runs to its end");
+    // Four attractions and the transport ride.
+    assert.equal(engine.commits.length, 5);
+    assert.match(engine.commits[4]!.name ?? "", /Monorail/);
     assert.equal(engine.staffActions.length, 2);
     const stats = mock.getStats();
     assert.equal(stats.actionsRejected, 0);
-    assert.equal(stats.forcesAnswered >= 4, true);
+    assert.equal(stats.forcesAnswered >= 5, true);
+    // The park is furnished and decorated once the rides are in.
+    assert.equal(stats.furnishJobsDone, 1);
+    assert.equal(stats.decorateJobsDone, 1);
   } finally {
     director.stop();
     neuro.close();
@@ -132,14 +141,16 @@ test("MockDirector with loop=true continues emitting valid actions beyond initia
     await director.start();
     const deadline = Date.now() + 4000;
     while (Date.now() < deadline) {
-      if (engine.commits.length >= 6 && mock.getStats().actionsAccepted >= 20) {
+      const st = mock.getStats();
+      if (engine.commits.length >= 7 && st.actionsAccepted >= 20 && st.furnishJobsDone >= 2) {
         break;
       }
       await new Promise((r) => setTimeout(r, 20));
     }
 
-    assert.equal(engine.commits.length >= 6, true);
+    assert.equal(engine.commits.length >= 7, true);
     const stats = mock.getStats();
+    assert.equal(stats.furnishJobsDone >= 2, true, "the loop keeps furnishing as the park grows");
     assert.equal(stats.actionsAccepted >= 20, true);
     assert.equal(stats.actionsRejected, 0);
   } finally {
@@ -152,7 +163,7 @@ test("MockDirector with loop=true continues emitting valid actions beyond initia
 test("Headless Crazy Castle benchmark meets scorecard checks with zero rejected actions", async () => {
   const scorecard = await runBenchmark({
     targetDays: 4,
-    maxWallMs: 25_000,
+    maxWallMs: 40_000,
     speed: 4,
     thinkMs: 0,
     ipcPort: 19856,
@@ -166,4 +177,11 @@ test("Headless Crazy Castle benchmark meets scorecard checks with zero rejected 
   assert.equal(scorecard.staffCount >= 2, true);
   assert.equal(scorecard.finalRating >= 600, true);
   assert.equal(scorecard.mockStats.actionsRejected, 0);
+  // A transport loop, path furniture and scenery, all counted from the map itself.
+  assert.equal(scorecard.transportRides >= 1, true);
+  assert.equal(scorecard.pathItemsAdded >= 4, true);
+  assert.equal(scorecard.sceneryTilesAdded >= 4, true);
+  for (const name of ["transport_ride_built", "paths_furnished", "scenery_placed"]) {
+    assert.equal(scorecard.checks.find((c) => c.name === name)?.passed, true, name);
+  }
 });

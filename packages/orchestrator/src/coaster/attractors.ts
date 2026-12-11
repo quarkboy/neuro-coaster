@@ -1,13 +1,15 @@
 import {
+  CLEARANCE_Z,
   HEAT_CELL_TILES,
   TrackElemType,
-  dirDelta,
+  rotateXY,
   worldToTile,
   type GuestHeatCell,
   type RideTrackPieceInfo,
+  type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import type { PieceTile } from "../solver/track-walker.ts";
-import type { TileGrid } from "../world/tile-grid.ts";
+import { hasWater, type TileGrid } from "../world/tile-grid.ts";
 
 export type AttractorKind = "loop_eye" | "midway_headchopper" | "water_skim" | "track_near_miss";
 
@@ -30,15 +32,55 @@ export interface AttractorHit {
 
 const E = TrackElemType;
 
+/** Tiles a placed piece occupies. Without the piece's geometry, only the tile it starts on. */
+function placedPieceTiles(p: RideTrackPieceInfo, segmentsByType: ReadonlyMap<number, TrackSegmentInfo>): PieceTile[] {
+  const seg = segmentsByType.get(p.type);
+  const first = seg?.elements[0];
+  if (!seg || !first) {
+    return [{ x: worldToTile(p.x), y: worldToTile(p.y), lowZ: p.z, highZ: p.z + CLEARANCE_Z }];
+  }
+  // A placed piece reports the height of its first element.
+  return seg.elements.map((el) => {
+    const off = rotateXY(el.x, el.y, p.direction & 3);
+    const lowZ = p.z - first.z + el.z;
+    return { x: worldToTile(p.x + off.x), y: worldToTile(p.y + off.y), lowZ, highZ: lowZ + CLEARANCE_Z };
+  });
+}
+
+/**
+ * The hollow of a vertical loop: every tile the loop crosses twice, once on
+ * the way in or out and once over the top, with the gap between the two.
+ */
+function loopEyes(tiles: readonly PieceTile[]): PieceTile[] {
+  const byTile = new Map<string, PieceTile[]>();
+  for (const t of tiles) {
+    const key = `${t.x},${t.y}`;
+    byTile.set(key, [...(byTile.get(key) ?? []), t]);
+  }
+  const eyes: PieceTile[] = [];
+  for (const stack of byTile.values()) {
+    if (stack.length < 2) continue;
+    const bottom = stack.reduce((a, b) => (a.lowZ <= b.lowZ ? a : b));
+    const top = stack.reduce((a, b) => (a.lowZ >= b.lowZ ? a : b));
+    // A track fits through only if the gap is a full clearance tall.
+    if (top.lowZ - bottom.highZ >= CLEARANCE_Z) {
+      eyes.push({ x: bottom.x, y: bottom.y, lowZ: bottom.highZ, highZ: top.lowZ });
+    }
+  }
+  return eyes;
+}
+
 /**
  * Scans the live park grid, guest heat map, and placed rides for high-excitement
  * spatial features: vertical loop eyes, busy midway headchoppers, water skims,
- * and neighboring track near-misses.
+ * and neighboring track near-misses. Track features come from each piece's
+ * real footprint, taken from `segmentsByType`.
  */
 export function scanSpatialAttractors(
   grid: TileGrid,
   existingTracks: readonly RideTrackPieceInfo[],
   heatCells: readonly GuestHeatCell[],
+  segmentsByType: ReadonlyMap<number, TrackSegmentInfo>,
   excludeRideId?: number,
 ): SpatialAttractor[] {
   const attractors: SpatialAttractor[] = [];
@@ -49,24 +91,21 @@ export function scanSpatialAttractors(
 
   // 1. Track-derived attractors: loop eyes + track near-misses
   for (const p of existingTracks) {
-    const tx = worldToTile(p.x);
-    const ty = worldToTile(p.y);
+    const tiles = placedPieceTiles(p, segmentsByType);
 
     if (p.type === E.LEFT_VERTICAL_LOOP || p.type === E.RIGHT_VERTICAL_LOOP) {
-      // A vertical loop occupies ~4 tiles along `p.direction`; its hollow eye sits mid-loop
-      const fwd = dirDelta(p.direction);
-      const eyeX = tx + fwd.dx * 2;
-      const eyeY = ty + fwd.dy * 2;
-      attractors.push({
-        kind: "loop_eye",
-        x: eyeX,
-        y: eyeY,
-        minZ: p.z + 24,
-        maxZ: p.z + 88,
-        label: "★ Thread vertical loop",
-        weight: 50,
-        rideId: p.rideId,
-      });
+      for (const eye of loopEyes(tiles)) {
+        attractors.push({
+          kind: "loop_eye",
+          x: eye.x,
+          y: eye.y,
+          minZ: eye.lowZ,
+          maxZ: eye.highZ,
+          label: "★ Thread vertical loop",
+          weight: 50,
+          rideId: p.rideId,
+        });
+      }
     }
 
     if (excludeRideId !== undefined && p.rideId === excludeRideId) {
@@ -75,16 +114,18 @@ export function scanSpatialAttractors(
 
     // Track near-miss zones alongside non-station coaster/track elements
     if (p.station === null) {
-      attractors.push({
-        kind: "track_near_miss",
-        x: tx,
-        y: ty,
-        minZ: Math.max(16, p.z - 24),
-        maxZ: p.z + 48,
-        label: "★ Track near-miss",
-        weight: 20,
-        rideId: p.rideId,
-      });
+      for (const tile of tiles) {
+        attractors.push({
+          kind: "track_near_miss",
+          x: tile.x,
+          y: tile.y,
+          minZ: Math.max(16, tile.lowZ - 24),
+          maxZ: tile.lowZ + 48,
+          label: "★ Track near-miss",
+          weight: 20,
+          rideId: p.rideId,
+        });
+      }
     }
   }
 
@@ -105,7 +146,7 @@ export function scanSpatialAttractors(
           label: "★ Midway headchopper",
           weight: 22 + Math.min(12, Math.floor(heat / 5)),
         });
-      } else if (t.waterHeight > t.surfaceZ && !t.hasTrack && !t.hasPath) {
+      } else if (hasWater(t) && !t.hasTrack && !t.hasPath) {
         attractors.push({
           kind: "water_skim",
           x,
@@ -136,7 +177,8 @@ export function evaluateMacroAttractors(
     for (const a of attractors) {
       const dx = Math.abs(tile.x - a.x);
       const dy = Math.abs(tile.y - a.y);
-      const maxTileOffset = a.kind === "loop_eye" || a.kind === "track_near_miss" ? 1 : 0;
+      // A near-miss is a pass alongside; everything else has to be on the tile itself.
+      const maxTileOffset = a.kind === "track_near_miss" ? 1 : 0;
       if (dx > maxTileOffset || dy > maxTileOffset) continue;
       if (tile.highZ <= a.minZ || tile.lowZ >= a.maxZ) continue;
 

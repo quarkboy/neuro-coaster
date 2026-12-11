@@ -1,16 +1,17 @@
 import {
   manhattan,
-  tileKey,
   tileToWorld,
   worldToTile,
   type CameraFocusParams,
-  type EngineActionCall,
   type LoadedObjectSummary,
   type TileXY,
   type TileSummary,
 } from "@neuro-coaster/protocol";
-import type { DirectorWorldView } from "../director/presenter.ts";
+import { classifyObject, type ObjectKindRule } from "./object-kinds.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
+import { areaStep, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
+import type { BuildStep } from "./build-plan.ts";
 
 export const FURNISH_TARGET_TYPES = ["ride", "zone", "whole_park"] as const;
 export type FurnishTargetType = (typeof FURNISH_TARGET_TYPES)[number];
@@ -40,33 +41,35 @@ export interface AreaScope {
   rideTiles: TileXY[];
 }
 
-export interface FurnishPlan {
-  calls: EngineActionCall[];
-  /** Number of distinct addition placements/repairs represented by `calls`. */
+export interface FurnishPlan extends AreaPlan {
+  /** Number of distinct addition placements/repairs represented by `steps`. */
   itemCount: number;
-  focus: CameraFocusParams;
-  tiles: TileXY[];
-  targetLabel: string;
-  missingReason?: string;
 }
 
 const DEFAULT_MAX_PLACEMENTS = 36;
 const LOCAL_RADIUS = 8;
 
-/** Matches loaded `footpath_addition` objects into bench, bin, lamp, and queue TV slots. */
+const PATH_ADDITION_RULES: ReadonlyArray<ObjectKindRule<keyof PathAdditionPalette>> = [
+  {
+    kind: "bench",
+    stems: ["bench1", "benchlog", "benchpl", "benchspc", "benchstn", "medbench"],
+    words: /\b(bench(es)?|seats?)\b/i,
+  },
+  { kind: "bin", stems: ["litter1", "littermn", "littersp", "litterww"], words: /\b(litter|bins?|trash|rubbish)\b/i },
+  {
+    kind: "lamp",
+    stems: ["lamp1", "lamp2", "lamp3", "lamp4", "lampdsy", "lamppir"],
+    words: /\b(lamps?|lights?|lanterns?)\b/i,
+  },
+  { kind: "queueTv", stems: ["qtv1"], words: /\b(tv|television)s?\b/i },
+];
+
+/** Picks the first loaded bench, bin, lamp and queue TV out of the park's `footpath_addition` objects. */
 export function classifyPathAdditions(objects: readonly LoadedObjectSummary[]): PathAdditionPalette {
   const palette: PathAdditionPalette = {};
   for (const obj of objects) {
-    const text = `${obj.identifier} ${obj.legacyIdentifier ?? ""} ${obj.name}`;
-    if (palette.bench === undefined && /bench/i.test(text)) {
-      palette.bench = obj.index;
-    } else if (palette.bin === undefined && /litter|bin|trash/i.test(text)) {
-      palette.bin = obj.index;
-    } else if (palette.lamp === undefined && /lamp|light/i.test(text)) {
-      palette.lamp = obj.index;
-    } else if (palette.queueTv === undefined && /qtv|queue.*tv|tv/i.test(text)) {
-      palette.queueTv = obj.index;
-    }
+    const kind = classifyObject(obj, PATH_ADDITION_RULES);
+    if (kind !== undefined && palette[kind] === undefined) palette[kind] = obj.index;
   }
   return palette;
 }
@@ -184,12 +187,8 @@ export function planFurnishArea(
   const scope = resolveAreaScope(opts.targetType, opts.targetId, world, grid);
   if (!scope) {
     return {
-      calls: [],
+      ...emptyAreaPlan(opts.targetType, mapCentre(grid), targetNotFound(opts.targetType, opts.targetId)),
       itemCount: 0,
-      focus: { x: tileToWorld(Math.floor(grid.width / 2)), y: tileToWorld(Math.floor(grid.height / 2)) },
-      tiles: [],
-      targetLabel: opts.targetType,
-      missingReason: `Target ${opts.targetType}${opts.targetId !== undefined ? ` #${opts.targetId}` : ""} was not found.`,
     };
   }
 
@@ -225,7 +224,7 @@ export function planFurnishArea(
     }
   }
 
-  const calls: EngineActionCall[] = [];
+  const steps: BuildStep[] = [];
   const tiles: TileXY[] = [];
 
   if (opts.item === "repair_vandalism") {
@@ -238,16 +237,21 @@ export function planFurnishArea(
       const wx = tileToWorld(t.x);
       const wy = tileToWorld(t.y);
       const object = t.pathSlopeDir === null ? replacement : (palette.bin ?? palette.lamp ?? replacement);
-      calls.push({ action: "footpathadditionremove", args: { x: wx, y: wy, z: t.pathZ } });
-      calls.push({ action: "footpathadditionplace", args: { x: wx, y: wy, z: t.pathZ, object } });
-      tiles.push({ x: t.x, y: t.y });
+      const tile = { x: t.x, y: t.y };
+      steps.push(
+        areaStep("demolish", tile, { action: "footpathadditionremove", args: { x: wx, y: wy, z: t.pathZ } }, t.pathZ),
+        areaStep("furnish", tile, { action: "footpathadditionplace", args: { x: wx, y: wy, z: t.pathZ, object } }, t.pathZ),
+      );
+      tiles.push(tile);
     }
     return {
-      calls,
+      steps,
+      followUpSteps: [],
+      groupSize: 2,
       itemCount: tiles.length,
       focus: focusFromTiles(tiles, scope.center),
       tiles,
-      targetLabel: scope.label,
+      label: scope.label,
     };
   }
 
@@ -269,7 +273,7 @@ export function planFurnishArea(
     if (opts.item === "queue_tvs") {
       if (!t.pathIsQueue) continue;
       if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(calls, tiles, placedCoords, t, palette.queueTv!);
+      pushPlace(steps, tiles, placedCoords, t, palette.queueTv!);
       continue;
     }
 
@@ -278,13 +282,13 @@ export function planFurnishArea(
     if (opts.item === "benches") {
       if (t.pathSlopeDir !== null) continue;
       if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(calls, tiles, placedCoords, t, palette.bench!);
+      pushPlace(steps, tiles, placedCoords, t, palette.bench!);
     } else if (opts.item === "bins") {
       if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(calls, tiles, placedCoords, t, palette.bin!);
+      pushPlace(steps, tiles, placedCoords, t, palette.bin!);
     } else if (opts.item === "lamps") {
       if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(calls, tiles, placedCoords, t, palette.lamp!);
+      pushPlace(steps, tiles, placedCoords, t, palette.lamp!);
     } else if (opts.item === "benches_and_bins") {
       if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
       let chosen: number | undefined;
@@ -298,51 +302,55 @@ export function planFurnishArea(
         chosen = palette.bench;
       }
       if (chosen !== undefined) {
-        pushPlace(calls, tiles, placedCoords, t, chosen);
+        pushPlace(steps, tiles, placedCoords, t, chosen);
       }
     }
   }
 
   return {
-    calls,
+    steps,
+    followUpSteps: [],
+    groupSize: 1,
     itemCount: tiles.length,
     focus: focusFromTiles(tiles, scope.center),
     tiles,
-    targetLabel: scope.label,
+    label: scope.label,
     ...(tiles.length === 0 ? { missingReason: `No eligible empty path tiles found in ${scope.label}.` } : {}),
   };
 }
 
 function emptyFurnish(scope: AreaScope, missingReason: string): FurnishPlan {
-  return {
-    calls: [],
-    itemCount: 0,
-    focus: { x: tileToWorld(scope.center.x), y: tileToWorld(scope.center.y) },
-    tiles: [],
-    targetLabel: scope.label,
-    missingReason,
-  };
+  return { ...emptyAreaPlan(scope.label, scopeCentre(scope), missingReason), itemCount: 0 };
 }
 
-function pushPlace(
-  calls: EngineActionCall[],
-  tiles: TileXY[],
-  placed: TileXY[],
-  tile: TileSummary,
-  object: number,
-): void {
-  calls.push({
-    action: "footpathadditionplace",
-    args: {
-      x: tileToWorld(tile.x),
-      y: tileToWorld(tile.y),
-      z: tile.pathZ,
-      object,
-    },
-  });
+function pushPlace(steps: BuildStep[], tiles: TileXY[], placed: TileXY[], tile: TileSummary, object: number): void {
   const pt = { x: tile.x, y: tile.y };
+  steps.push(
+    areaStep(
+      "furnish",
+      pt,
+      {
+        action: "footpathadditionplace",
+        args: { x: tileToWorld(tile.x), y: tileToWorld(tile.y), z: tile.pathZ, object },
+      },
+      tile.pathZ,
+    ),
+  );
   tiles.push(pt);
   placed.push(pt);
+}
+
+/** Camera target for the middle of the map, used when a target cannot be found. */
+export function mapCentre(grid: TileGrid): CameraFocusParams {
+  return { x: tileToWorld(Math.floor(grid.width / 2)), y: tileToWorld(Math.floor(grid.height / 2)) };
+}
+
+export function scopeCentre(scope: AreaScope): CameraFocusParams {
+  return { x: tileToWorld(scope.center.x), y: tileToWorld(scope.center.y) };
+}
+
+export function targetNotFound(targetType: string, targetId: number | undefined): string {
+  return `Target ${targetType}${targetId !== undefined ? ` #${targetId}` : ""} was not found.`;
 }
 
 function focusFromTiles(tiles: readonly TileXY[], fallback: TileXY): CameraFocusParams {
