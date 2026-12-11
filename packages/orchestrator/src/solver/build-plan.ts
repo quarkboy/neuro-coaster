@@ -4,6 +4,7 @@ import {
   type TileRect,
   type TileXY,
 } from "@neuro-coaster/protocol";
+import { buildRideAppearanceSteps, type ColorTheme } from "./color-themes.ts";
 
 /**
  * A build expressed as data: the ordered `GameAction`s that realise it, each
@@ -17,6 +18,7 @@ import {
 
 export type BuildStepKind =
   | "track"
+  | "demolish"
   | "entrance"
   | "exit"
   | "path"
@@ -35,7 +37,7 @@ export interface BuildStep {
   usesRide: boolean;
 }
 
-export type BuildPlanKind = "stall" | "flat_ride" | "td6_coaster" | "path";
+export type BuildPlanKind = "stall" | "flat_ride" | "td6_coaster" | "transport_ride" | "path";
 
 export interface BuildPlan {
   kind: BuildPlanKind;
@@ -55,7 +57,7 @@ export interface BuildPlan {
   exitTiles: number;
 }
 
-const SPATIAL_KINDS: ReadonlySet<BuildStepKind> = new Set(["track", "entrance", "exit", "path", "queue"]);
+const SPATIAL_KINDS: ReadonlySet<BuildStepKind> = new Set(["track", "demolish", "entrance", "exit", "path", "queue"]);
 
 export function isSpatialStep(step: BuildStep): boolean {
   return SPATIAL_KINDS.has(step.kind);
@@ -85,9 +87,9 @@ export function bindStep(step: BuildStep, rideId: number | undefined): EngineAct
  */
 export function withRideOptions(
   plan: BuildPlan,
-  opts: { name?: string; priceTenths?: number },
+  opts: { name?: string; priceTenths?: number; colorTheme?: ColorTheme },
 ): BuildPlan {
-  if (!plan.ride || (opts.name === undefined && opts.priceTenths === undefined)) {
+  if (!plan.ride || (opts.name === undefined && opts.priceTenths === undefined && opts.colorTheme === undefined)) {
     return plan;
   }
   const steps: BuildStep[] = [];
@@ -111,6 +113,15 @@ export function withRideOptions(
       continue;
     }
     steps.push(step);
+  }
+  if (opts.colorTheme !== undefined) {
+    const themeSteps = buildRideAppearanceSteps(opts.colorTheme);
+    const openIdx = steps.findIndex((s) => s.kind === "open");
+    if (openIdx >= 0) {
+      steps.splice(openIdx, 0, ...themeSteps);
+    } else {
+      steps.push(...themeSteps);
+    }
   }
   return { ...plan, label: opts.name ?? plan.label, steps };
 }

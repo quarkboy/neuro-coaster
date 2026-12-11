@@ -72,6 +72,11 @@ export interface RideSummary {
   totalProfit: number;
   totalCustomers: number;
   downtime: number;
+  colourScheme?: {
+    main: number;
+    additional: number;
+    supports: number;
+  };
   stations: Array<{
     x: number;
     y: number;
@@ -90,6 +95,11 @@ export interface LoadedObjectSummary {
   rideTypes?: number[];
   shopItem?: number;
   shopItemSecondary?: number;
+  flags?: number;
+  price?: number;
+  height?: number;
+  sceneryGroups?: string[];
+  items?: string[];
 }
 
 export type TileSpanKind =
@@ -126,6 +136,8 @@ export interface TileSummary {
   hasEntrance: boolean;
   wallEdges?: number;
   isParkEntrance?: boolean;
+  pathHasAddition?: boolean;
+  pathAdditionBroken?: boolean;
   /**
    * Every non-surface element stacked on this tile with its Z extent. The
    * `has*` / `path*` fields above are the 2D summary the Phase 1 solver uses;
@@ -206,6 +218,21 @@ export interface TrackSegmentInfo {
   beginDirection: number;
   endDirection: number;
   elements: Array<{ x: number; y: number; z: number }>;
+}
+
+/** One placed track origin piece on the live map (`sequence === 0`). */
+export interface RideTrackPieceInfo {
+  rideId: number;
+  rideType: number;
+  type: number;
+  /** World coordinates (`tileToWorld(tx)`). */
+  x: number;
+  y: number;
+  z: number;
+  direction: number;
+  station: number | null;
+  hasChain: boolean;
+  brakeSpeed: number;
 }
 
 export interface ZoneSummary {

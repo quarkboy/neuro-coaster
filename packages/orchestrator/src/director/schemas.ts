@@ -1,5 +1,9 @@
 import { AdCampaignType, ResearchCategoryBit } from "@neuro-coaster/protocol";
 import type { NeuroActionDef } from "../neuro/types.ts";
+import { COLOR_THEMES } from "../solver/color-themes.ts";
+import { DECORATE_DENSITIES, DECORATE_TARGET_TYPES } from "../solver/scenery.ts";
+import { GROUND_STYLES, TERRAFORM_OPERATIONS } from "../solver/terraform.ts";
+import { FURNISH_ITEMS, FURNISH_TARGET_TYPES } from "../solver/upkeep.ts";
 import { CAMERA_TARGETS, GUEST_ACTIONS, RIDE_STATUSES, STAFF_ACTIONS } from "./engine.ts";
 
 export type DirectorMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER";
@@ -19,6 +23,7 @@ export type BuildCategory =
   | "shop_stall"
   | "prebuilt_coaster"
   | "custom_coaster"
+  | "transport_ride"
   | "path_expansion";
 
 export interface SchemaOptions {
@@ -51,6 +56,7 @@ const BUILD_CATEGORIES: BuildCategory[] = [
   "shop_stall",
   "prebuilt_coaster",
   "custom_coaster",
+  "transport_ride",
   "path_expansion",
 ];
 
@@ -72,12 +78,13 @@ export const ACTION_INSPECT_PARK: NeuroActionDef = {
 export const ACTION_START_BUILD: NeuroActionDef = {
   name: "start_build",
   description:
-    "Browse unlocked attractions in a category (omit item_number) or scan verified sites for a numbered item (or path_expansion) and enter placement mode.",
+    "Browse unlocked attractions in a category (omit item_number) or scan verified sites for a numbered item (including transport_ride or custom_coaster with optional sync_with_ride_id) and enter placement mode.",
   schema: {
     type: "object",
     properties: {
       category: { type: "string", enum: BUILD_CATEGORIES },
       item_number: { type: "integer", minimum: 1 },
+      sync_with_ride_id: { type: "integer", minimum: 0 },
     },
     required: ["category"],
     additionalProperties: false,
@@ -182,6 +189,7 @@ export const ACTION_CHOOSE_SITE: NeuroActionDef = {
       choice: { type: "integer", minimum: 1 },
       name: NAME_SCHEMA,
       price_dollars: RIDE_PRICE_SCHEMA,
+      color_theme: { type: "string", enum: [...COLOR_THEMES] },
     },
     required: ["menu_id", "choice"],
     additionalProperties: false,
@@ -288,12 +296,13 @@ export const ACTION_APPLY_FIX: NeuroActionDef = {
 export const ACTION_FINISH_COASTER: NeuroActionDef = {
   name: "finish_coaster",
   description:
-    "Auto-close the custom coaster circuit if still open, place entrance/exit huts and paths, set name/price/status, optionally save .td6, and return to park management.",
+    "Auto-close the custom coaster circuit if still open, place entrance/exit huts and paths, set name/price/status/colors, optionally save .td6, and return to park management.",
   schema: {
     type: "object",
     properties: {
       name: NAME_SCHEMA,
       price_dollars: RIDE_PRICE_SCHEMA,
+      color_theme: { type: "string", enum: [...COLOR_THEMES] },
       open_immediately: { type: "boolean" },
       save_td6: { type: "boolean" },
     },
@@ -306,6 +315,60 @@ export const ACTION_SCRAP_COASTER: NeuroActionDef = {
   name: "scrap_coaster",
   description:
     "Demolish the active custom coaster draft and return to park management (only call in COASTER_BUILDER mode).",
+};
+
+const BUDGET_CAP_SCHEMA = { type: "number", minimum: 0, maximum: 50_000 } as const;
+
+export const ACTION_FURNISH_AREA: NeuroActionDef = {
+  name: "furnish_area",
+  description:
+    "Bulk-place footpath additions (benches, trash bins, lamps, queue TVs) or repair vandalized path items around a ride, zone, or whole park.",
+  schema: {
+    type: "object",
+    properties: {
+      target_type: { type: "string", enum: [...FURNISH_TARGET_TYPES] },
+      target_id: { type: "integer", minimum: 0 },
+      item: { type: "string", enum: [...FURNISH_ITEMS] },
+      budget_cap_dollars: BUDGET_CAP_SCHEMA,
+    },
+    required: ["target_type", "item"],
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_DECORATE_AREA: NeuroActionDef = {
+  name: "decorate_area",
+  description:
+    "Scatter unlocked trees, gardens, fountains, or themed scenery around a ride, zone, or park entrance to boost Excitement and park beauty.",
+  schema: {
+    type: "object",
+    properties: {
+      target_type: { type: "string", enum: [...DECORATE_TARGET_TYPES] },
+      target_id: { type: "integer", minimum: 0 },
+      style: { type: "string", minLength: 1, maxLength: MAX_NAME_LENGTH },
+      density: { type: "string", enum: [...DECORATE_DENSITIES] },
+      budget_cap_dollars: BUDGET_CAP_SCHEMA,
+    },
+    required: ["target_type", "style", "density"],
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_TERRAFORM_ZONE: NeuroActionDef = {
+  name: "terraform_zone",
+  description:
+    "Perform macro terraforming, tree clearing, water digging/filling, or ground painting in a park zone (protects existing paths, tracks, and entrances).",
+  schema: {
+    type: "object",
+    properties: {
+      zone_id: { type: "integer", minimum: 1 },
+      operation: { type: "string", enum: [...TERRAFORM_OPERATIONS] },
+      ground_style: { type: "string", enum: [...GROUND_STYLES] },
+      budget_cap_dollars: BUDGET_CAP_SCHEMA,
+    },
+    required: ["zone_id", "operation"],
+    additionalProperties: false,
+  },
 };
 
 /**
@@ -331,6 +394,9 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
     ACTION_DEMOLISH_RIDE,
     ACTION_MANAGE_STAFF,
     ACTION_MANAGE_FINANCES,
+    ACTION_FURNISH_AREA,
+    ACTION_DECORATE_AREA,
+    ACTION_TERRAFORM_ZONE,
     ACTION_FOCUS_CAMERA,
   ];
   if (opts.chaosEnabled) {

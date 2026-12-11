@@ -47,6 +47,7 @@ import {
   readPingResult,
   readResearchSummary,
   readRideSummaries,
+  readRideTracks,
   readStaffSummaries,
   readTrackSegments,
 } from "./reader.ts";
@@ -82,6 +83,7 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
   get_staff: (_p, respond) => respond({ staff: readStaffSummaries() }),
   get_research: (_p, respond) => respond(readResearchSummary()),
   get_track_segments: (p, respond) => respond({ segments: readTrackSegments(p.types) }),
+  get_ride_tracks: (p, respond) => respond(readRideTracks(p)),
   query_batch: (p, respond) => {
     runQueryBatch(Array.isArray(p.calls) ? p.calls : [], (results) => respond({ results }));
   },

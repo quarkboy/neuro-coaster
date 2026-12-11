@@ -5,9 +5,12 @@ import {
   MapTilesEncoder,
   PROTOCOL_VERSION,
   TileFlag,
+  tileToWorld,
   worldToTile,
   type GetMapTilesParams,
   type GetMapTilesResult,
+  type GetRideTracksParams,
+  type GetRideTracksResult,
   type GuestHeatCell,
   type GuestsSummary,
   type GuestThoughtSummary,
@@ -18,6 +21,7 @@ import {
   type QueryObjectType,
   type ResearchSummary,
   type RideSummary,
+  type RideTrackPieceInfo,
   type SampleGuestInfo,
   type StaffSummary,
   type TileSpanKind,
@@ -89,30 +93,34 @@ export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
 }
 
 export function readRideSummaries(): RideSummary[] {
-  return map.rides.map((ride) => ({
-    id: ride.id,
-    name: ride.name,
-    type: ride.type,
-    classification: ride.classification,
-    status: ride.status,
-    price: [...ride.price],
-    excitement: ride.excitement,
-    intensity: ride.intensity,
-    nausea: ride.nausea,
-    runningCost: ride.runningCost,
-    totalProfit: ride.totalProfit,
-    totalCustomers: ride.totalCustomers,
-    downtime: ride.downtime,
-    stations: ride.stations
-      .filter((st) => Boolean(st && st.start))
-      .map((st) => ({
-        x: st.start.x,
-        y: st.start.y,
-        z: st.start.z,
-        hasEntrance: Boolean(st.entrance && st.entrance.x >= 0),
-        hasExit: Boolean(st.exit && st.exit.x >= 0),
-      })),
-  }));
+  return map.rides.map((ride) => {
+    const cs = ride.colourSchemes?.[0];
+    return {
+      id: ride.id,
+      name: ride.name,
+      type: ride.type,
+      classification: ride.classification,
+      status: ride.status,
+      price: [...ride.price],
+      excitement: ride.excitement,
+      intensity: ride.intensity,
+      nausea: ride.nausea,
+      runningCost: ride.runningCost,
+      totalProfit: ride.totalProfit,
+      totalCustomers: ride.totalCustomers,
+      downtime: ride.downtime,
+      ...(cs ? { colourScheme: { main: cs.main, additional: cs.additional, supports: cs.supports } } : {}),
+      stations: ride.stations
+        .filter((st) => Boolean(st && st.start))
+        .map((st) => ({
+          x: st.start.x,
+          y: st.start.y,
+          z: st.start.z,
+          hasEntrance: Boolean(st.entrance && st.entrance.x >= 0),
+          hasExit: Boolean(st.exit && st.exit.x >= 0),
+        })),
+    };
+  });
 }
 
 export function readLoadedObjects(objectType: QueryObjectType): LoadedObjectSummary[] {
@@ -130,6 +138,18 @@ export function readLoadedObjects(objectType: QueryObjectType): LoadedObjectSumm
       base.rideTypes = [...rideObj.rideType];
       base.shopItem = rideObj.shopItem;
       base.shopItemSecondary = rideObj.shopItemSecondary;
+    } else if (objectType === "small_scenery") {
+      const scObj = obj as SmallSceneryObject;
+      base.flags = scObj.flags;
+      base.price = scObj.price;
+      base.height = scObj.height;
+      if (scObj.sceneryGroups.length > 0) base.sceneryGroups = [...scObj.sceneryGroups];
+    } else if (objectType === "footpath_addition") {
+      const addObj = obj as SceneryObject;
+      if (addObj.sceneryGroups.length > 0) base.sceneryGroups = [...addObj.sceneryGroups];
+    } else if (objectType === "scenery_group") {
+      const grpObj = obj as SceneryGroupObject;
+      base.items = [...grpObj.items];
     }
     return base;
   });
@@ -197,6 +217,12 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
             pathIsQueue = el.isQueue;
             pathSlopeDir = el.slopeDirection;
             pathEdges = el.edges;
+          }
+          if (el.addition !== null) {
+            flags |= TileFlag.PATH_HAS_ADDITION;
+          }
+          if (el.isAdditionBroken) {
+            flags |= TileFlag.PATH_ADDITION_BROKEN;
           }
         } else if (el.type === "track") {
           flags |= TileFlag.HAS_TRACK;
@@ -418,4 +444,38 @@ export function readTrackSegments(types?: number[]): TrackSegmentInfo[] {
       .filter((e) => Boolean(e))
       .map((e) => ({ x: e.x, y: e.y, z: e.z })),
   }));
+}
+
+/** Reads all placed origin track pieces (`sequence === 0`) on the map, optionally filtered by `rideId`. */
+export function readRideTracks(params: GetRideTracksParams = {}): GetRideTracksResult {
+  const pieces: RideTrackPieceInfo[] = [];
+  const w = map.size.x;
+  const h = map.size.y;
+  const filterRideId = typeof params.rideId === "number" ? params.rideId : null;
+
+  for (let ty = 0; ty < h; ty++) {
+    for (let tx = 0; tx < w; tx++) {
+      const tile = map.getTile(tx, ty);
+      for (let i = 0; i < tile.numElements; i++) {
+        const el = tile.getElement(i);
+        if (el.type !== "track" || el.isGhost) continue;
+        if (el.sequence !== null && el.sequence !== 0) continue;
+        if (filterRideId !== null && el.ride !== filterRideId) continue;
+        pieces.push({
+          rideId: el.ride,
+          rideType: el.rideType,
+          type: el.trackType,
+          x: tileToWorld(tx),
+          y: tileToWorld(ty),
+          z: el.baseZ,
+          direction: el.direction & 3,
+          station: el.station,
+          hasChain: Boolean(el.hasChainLift),
+          brakeSpeed: el.brakeBoosterSpeed ?? 0,
+        });
+      }
+    }
+  }
+
+  return { pieces };
 }

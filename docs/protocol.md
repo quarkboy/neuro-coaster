@@ -1,8 +1,12 @@
-# Neuro-Coaster IPC Protocol (v6)
+# Neuro-Coaster IPC Protocol (v8)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
 The TypeScript source of truth is `packages/protocol/src/ipc.ts`: `IpcMethodMap` (method -> params/result) and `IpcEventMap` (event -> payload). The plugin's handler table and the orchestrator's `IpcClient.request` are both typed from those maps, so a method added there does not compile until both sides implement it. This document describes the same surface for readers.
+
+**Changes from v7:** Added `get_ride_tracks` IPC for reading placed live track pieces per ride or across all rides (used by Phase 3.2 spatial attractors & synchronized dueling coasters).
+
+**Changes from v6:** Phase 3 footpath addition/vandalism tile flags (`PATH_HAS_ADDITION`, `PATH_ADDITION_BROKEN`), `terrain_surface`/`terrain_edge` object queries, and small-scenery/group metadata on `get_objects`.
 
 **Changes from v5:** Phase 2 custom coaster scratch simulator and `.td6` export (`coaster_capabilities`, `coaster_ride_spec`, `coaster_simulate`, `coaster_export_td6`, §3.2).
 

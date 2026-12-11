@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  CLEARANCE_Z,
   LAND_STEP_Z,
+  RideDepartFlag,
   RideMode,
   RideModifyType,
   RideSetSetting,
@@ -19,15 +21,22 @@ import {
   type CoasterSimPieceInput,
   type CoasterSimResult,
   type EngineActionCall,
+  type EngineActionResult,
+  type ExecuteBatchResult,
+  type GuestHeatCell,
   type InventedRideInfo,
   type RideRatingTuple,
+  type RideTrackPieceInfo,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
+import type { BuildStep } from "../solver/build-plan.ts";
+import { buildRideAppearanceCalls, type ColorTheme } from "../solver/color-themes.ts";
 import { pathTileToActionCall, type FootpathStyleConfig } from "../solver/pathfinder.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import type { Stage } from "../stage/stage.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
+import { evaluateMacroAttractors, scanSpatialAttractors } from "./attractors.ts";
 import {
   addOccupiedSpans,
   buildOccupiedSpans,
@@ -48,9 +57,11 @@ import {
   applyCoasterFix,
   type CoasterFix,
 } from "./diagnostics.ts";
+import { computePieceTimeline, findDuelingNearMisses, type TrackTimedPoint } from "./dueling.ts";
 import { canCloseCircuit, findReturnToStationPath } from "./router.ts";
 import {
   CUSTOM_STATION_TYPES,
+  plannedPathTilesToSpans,
   routeStationPaths,
   type CustomCoasterStationSite,
 } from "./station-sites.ts";
@@ -121,10 +132,17 @@ export interface CoasterTuneOptions {
 export interface FinishCoasterOptions {
   name: string;
   priceTenths?: number;
+  colorTheme?: ColorTheme;
   openImmediately: boolean;
   saveTd6?: boolean;
   savedTracksDir?: string;
   chaosEnabled?: boolean;
+}
+
+export interface SyncPartnerInfo {
+  rideId: number;
+  name: string;
+  timeline: TrackTimedPoint[];
 }
 
 export interface CoasterDraftDeps {
@@ -133,10 +151,13 @@ export interface CoasterDraftDeps {
   stage: Stage;
   segmentsByType: Map<number, TrackSegmentInfo>;
   pathStyle: FootpathStyleConfig;
+  existingTracks?: RideTrackPieceInfo[];
+  heatCells?: GuestHeatCell[];
+  syncPartner?: SyncPartnerInfo;
 }
 
 const MAX_MACRO_OPTIONS = 8;
-const RESERVED_HUT_CLEARANCE_Z = 48;
+const RESERVED_HUT_CLEARANCE_Z = 56; // Matches OpenRCT2 kRideEntranceHeight (7 * kCoordsZStep)
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -191,6 +212,60 @@ function simPieceToTrackRemoveCall(piece: CoasterSimPieceInput): EngineActionCal
       sequence: 0,
     },
   };
+}
+
+function simPieceToTrackPlaceStep(rideId: number, rideType: number, piece: CoasterSimPieceInput): BuildStep {
+  return {
+    kind: "track",
+    tile: { x: worldToTile(piece.x), y: worldToTile(piece.y) },
+    z: piece.z,
+    call: simPieceToTrackPlaceCall(rideId, rideType, piece),
+    usesRide: true,
+  };
+}
+
+function simPieceToTrackRemoveStep(piece: CoasterSimPieceInput): BuildStep {
+  return {
+    kind: "demolish",
+    tile: { x: worldToTile(piece.x), y: worldToTile(piece.y) },
+    z: piece.z,
+    call: simPieceToTrackRemoveCall(piece),
+    usesRide: true,
+  };
+}
+
+async function executeStagedSteps(
+  client: IpcClient,
+  stage: Stage,
+  steps: readonly BuildStep[],
+  stopOnError: boolean,
+): Promise<ExecuteBatchResult> {
+  if (steps.length === 0) return { results: [], completedCount: 0 };
+  if (stage.instant) {
+    return client.executeBatch(steps.map((s) => s.call), stopOnError);
+  }
+  const results: EngineActionResult[] = [];
+  let completedCount = 0;
+  try {
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      await stage.presentBuildStep(step, { index: i, total: steps.length });
+      const res = (await client.executeBatch([step.call], true)).results[0] ?? {
+        ok: false,
+        error: 1,
+        cost: 0,
+      };
+      results.push(res);
+      if (res.ok) {
+        completedCount++;
+      } else if (stopOnError) {
+        break;
+      }
+    }
+  } finally {
+    await stage.setHighlight([]).catch(() => {});
+  }
+  return { results, completedCount };
 }
 
 function modeToRideModeCode(mode: CoasterModeName, spec: CoasterRideSpec): number | null {
@@ -317,7 +392,7 @@ export class CoasterDraftSession {
   static async start(
     deps: CoasterDraftDeps,
     site: CustomCoasterStationSite,
-    opts: { name?: string; priceTenths?: number } = {},
+    opts: { name?: string; priceTenths?: number; colorTheme?: ColorTheme } = {},
   ): Promise<
     | { ok: true; session: CoasterDraftSession; view: CoasterBuilderView; cost: number }
     | { ok: false; error: string }
@@ -372,6 +447,9 @@ export class CoasterDraftSession {
         args: { ride: rideId, price: opts.priceTenths, isPrimaryPrice: true },
       });
     }
+    if (opts.colorTheme !== undefined) {
+      configCalls.push(...buildRideAppearanceCalls(rideId, opts.colorTheme));
+    }
     await deps.client.executeBatch(configCalls, false);
 
     const stationPieces: CoasterSimPieceInput[] = walkedStation.pieces.map((wp, i) => ({
@@ -382,9 +460,9 @@ export class CoasterDraftSession {
       direction: wp.direction,
     }));
 
-    const placeCalls = stationPieces.map((p) => simPieceToTrackPlaceCall(rideId, site.rideItem.rideType, p));
-    const placed = await deps.client.executeBatch(placeCalls, true);
-    if (placed.completedCount !== placeCalls.length) {
+    const placeSteps = stationPieces.map((p) => simPieceToTrackPlaceStep(rideId, site.rideItem.rideType, p));
+    const placed = await executeStagedSteps(deps.client, deps.stage, placeSteps, true);
+    if (placed.completedCount !== placeSteps.length) {
       await demolishDraft();
       return { ok: false, error: describeEngineError(placed.results) };
     }
@@ -433,7 +511,7 @@ export class CoasterDraftSession {
       this.origin,
     );
     const allTiles: PieceTile[] = walked ? walked.pieces.flatMap((wp) => wp.tiles) : [];
-    // Reserve the entrance/exit hut tiles so drafted track never blocks future huts.
+    // Reserve the entrance/exit hut tiles and planned queue/exit path clearance so drafted track never blocks future huts or paths.
     allTiles.push(
       {
         x: this.site.entrance.x,
@@ -447,6 +525,7 @@ export class CoasterDraftSession {
         lowZ: this.origin.z,
         highZ: this.origin.z + RESERVED_HUT_CLEARANCE_Z,
       },
+      ...plannedPathTilesToSpans(this.site),
     );
     this.occupiedSpans = buildOccupiedSpans(allTiles);
   }
@@ -560,11 +639,18 @@ export class CoasterDraftSession {
 
     const options: CoasterElementOption[] = [];
     if (!this.isClosed) {
+      const attractors = scanSpatialAttractors(
+        grid,
+        this.deps.existingTracks ?? [],
+        this.deps.heatCells ?? [],
+        this.rideId,
+      );
       const supportedMacros = getSupportedMacroElements(this.spec, this.deps.segmentsByType);
       const rankedMacros = this.rankMacroCandidates(supportedMacros);
+      const rawOptions: Array<{ opt: CoasterElementOption; starScore: number }> = [];
 
       for (const macro of rankedMacros) {
-        if (options.length >= MAX_MACRO_OPTIONS) break;
+        if (rawOptions.length >= MAX_MACRO_OPTIONS) break;
         if (macro.minEntrySpeedMph && this.lastSim.headSpeedMph < macro.minEntrySpeedMph) {
           continue;
         }
@@ -591,7 +677,8 @@ export class CoasterDraftSession {
           continue;
         }
 
-        const preSim = await this.simulatePieces([...this.pieces, ...walked.pieces]);
+        const candPieces = [...this.pieces, ...walked.pieces];
+        const preSim = await this.simulatePieces(candPieces);
         if (!preSim.ok || preSim.placementError) continue;
 
         const exitMph = Math.round(preSim.headSpeedMph);
@@ -599,18 +686,51 @@ export class CoasterDraftSession {
         const sign = relHeightFt >= 0 ? "+" : "";
         const warning = simWarningLabel(preSim);
 
-        options.push({
-          choice: options.length + 1,
-          kind: "macro",
-          macroId: macro.id,
-          label: macro.label,
-          category: macro.category,
-          preview: `exit ${exitMph} mph, ${sign}${relHeightFt}ft, ${walked.pieces.length} pcs`,
-          ...(warning ? { warning } : {}),
-          pieces: walked.pieces,
-          macroSpecs: macro.pieces,
-          nextHead: walked.next,
+        let starBadge = "";
+        let starScore = 0;
+        const attractorHit = evaluateMacroAttractors(walked.tiles, attractors);
+        if (attractorHit) {
+          starBadge = attractorHit.badge;
+          starScore = attractorHit.score;
+        }
+        if (this.deps.syncPartner && userSections >= 1) {
+          const tl = computePieceTimeline(candPieces, preSim, this.deps.segmentsByType);
+          const duelHit = findDuelingNearMisses(
+            tl,
+            this.deps.syncPartner.timeline,
+            this.deps.syncPartner.name,
+            this.pieces.length,
+          );
+          if (duelHit) {
+            starBadge = duelHit.badge;
+            starScore = 80;
+          }
+        }
+
+        const label = starBadge ? `${starBadge} — ${macro.label}` : macro.label;
+        rawOptions.push({
+          starScore,
+          opt: {
+            choice: 0,
+            kind: "macro",
+            macroId: macro.id,
+            label,
+            category: macro.category,
+            preview: `exit ${exitMph} mph, ${sign}${relHeightFt}ft, ${walked.pieces.length} pcs`,
+            ...(warning ? { warning } : {}),
+            pieces: walked.pieces,
+            macroSpecs: macro.pieces,
+            nextHead: walked.next,
+          },
         });
+      }
+
+      // Surface starred attractor / dueling options near the top while keeping station exit (section 0) lift-first
+      if (userSections >= 1) {
+        rawOptions.sort((a, b) => b.starScore - a.starScore);
+      }
+      for (const entry of rawOptions) {
+        options.push({ ...entry.opt, choice: options.length + 1 });
       }
 
       if (closeRoute?.found && userSections >= 2) {
@@ -708,9 +828,9 @@ export class CoasterDraftSession {
       };
     }
 
-    const calls = option.pieces.map((p) => simPieceToTrackPlaceCall(this.rideId, this.rideItem.rideType, p));
-    const exec = await this.deps.client.executeBatch(calls, true);
-    if (exec.completedCount !== calls.length) {
+    const steps = option.pieces.map((p) => simPieceToTrackPlaceStep(this.rideId, this.rideItem.rideType, p));
+    const exec = await executeStagedSteps(this.deps.client, this.deps.stage, steps, true);
+    if (exec.completedCount !== steps.length) {
       if (exec.completedCount > 0) {
         const rollbackCalls = option.pieces
           .slice(0, exec.completedCount)
@@ -766,9 +886,9 @@ export class CoasterDraftSession {
     const firstRemovedIndex = removedSections[0]!.startIndex;
     const toRemove = this.pieces.slice(firstRemovedIndex);
 
-    const removeCalls = [...toRemove].reverse().map(simPieceToTrackRemoveCall);
-    if (removeCalls.length > 0) {
-      await this.deps.client.executeBatch(removeCalls, false);
+    const removeSteps = [...toRemove].reverse().map(simPieceToTrackRemoveStep);
+    if (removeSteps.length > 0) {
+      await executeStagedSteps(this.deps.client, this.deps.stage, removeSteps, false);
     }
 
     this.sections.length = keepCount;
@@ -1067,9 +1187,9 @@ export class CoasterDraftSession {
         };
       }
 
-      const closeCalls = route.pieces.map((p) => simPieceToTrackPlaceCall(this.rideId, this.rideItem.rideType, p));
-      const exec = await this.deps.client.executeBatch(closeCalls, true);
-      if (exec.completedCount !== closeCalls.length) {
+      const closeSteps = route.pieces.map((p) => simPieceToTrackPlaceStep(this.rideId, this.rideItem.rideType, p));
+      const exec = await executeStagedSteps(this.deps.client, this.deps.stage, closeSteps, true);
+      if (exec.completedCount !== closeSteps.length) {
         if (exec.completedCount > 0) {
           await this.deps.client.executeBatch(
             route.pieces.slice(0, exec.completedCount).reverse().map(simPieceToTrackRemoveCall),
@@ -1125,40 +1245,89 @@ export class CoasterDraftSession {
     }
 
     const paths =
-      routeStationPaths(grid, this.origin, this.pieces, this.deps.segmentsByType, this.site.entrance, this.site.exit) ??
-      { exitPath: this.site.exitPath, queue: this.site.queue };
+      routeStationPaths(
+        grid,
+        this.origin,
+        this.pieces,
+        this.deps.segmentsByType,
+        this.site.entrance,
+        this.site.exit,
+        undefined,
+        { allowDirectQueueConnection: this.site.queue.length === 0 },
+      ) ?? { exitPath: this.site.exitPath, queue: this.site.queue };
 
-    const hutCalls: EngineActionCall[] = [
+    const hutSteps: BuildStep[] = [
       {
-        action: "rideentranceexitplace",
-        args: {
-          x: tileToWorld(this.site.entrance.x),
-          y: tileToWorld(this.site.entrance.y),
-          direction: this.site.entrance.direction,
-          station: 0,
-          isExit: false,
-          ride: this.rideId,
+        kind: "entrance",
+        tile: { x: this.site.entrance.x, y: this.site.entrance.y },
+        z: this.origin.z,
+        call: {
+          action: "rideentranceexitplace",
+          args: {
+            x: tileToWorld(this.site.entrance.x),
+            y: tileToWorld(this.site.entrance.y),
+            direction: this.site.entrance.direction,
+            station: 0,
+            isExit: false,
+            ride: this.rideId,
+          },
         },
+        usesRide: true,
       },
       {
-        action: "rideentranceexitplace",
-        args: {
-          x: tileToWorld(this.site.exit.x),
-          y: tileToWorld(this.site.exit.y),
-          direction: this.site.exit.direction,
-          station: 0,
-          isExit: true,
-          ride: this.rideId,
+        kind: "exit",
+        tile: { x: this.site.exit.x, y: this.site.exit.y },
+        z: this.origin.z,
+        call: {
+          action: "rideentranceexitplace",
+          args: {
+            x: tileToWorld(this.site.exit.x),
+            y: tileToWorld(this.site.exit.y),
+            direction: this.site.exit.direction,
+            station: 0,
+            isExit: true,
+            ride: this.rideId,
+          },
         },
+        usesRide: true,
       },
     ];
 
-    const exitCalls = [...paths.exitPath].reverse().map((p) => pathTileToActionCall(p, this.deps.pathStyle));
-    const queueCalls = [...paths.queue].reverse().map((p) => pathTileToActionCall(p, this.deps.pathStyle));
+    const exitSteps: BuildStep[] = [...paths.exitPath].reverse().map((p) => ({
+      kind: "path",
+      tile: { x: p.x, y: p.y },
+      z: p.baseZ,
+      call: pathTileToActionCall(p, this.deps.pathStyle),
+      usesRide: false,
+    }));
+    const queueSteps: BuildStep[] = [...paths.queue].reverse().map((p) => ({
+      kind: "queue",
+      tile: { x: p.x, y: p.y },
+      z: p.baseZ,
+      call: pathTileToActionCall(p, this.deps.pathStyle),
+      usesRide: false,
+    }));
     const finishName = opts.name.trim().slice(0, 32) || this.rideName;
     this.rideName = finishName;
 
     const statusCode = opts.openImmediately ? RideStatus.OPEN : RideStatus.TESTING;
+    const appearanceCalls = opts.colorTheme ? buildRideAppearanceCalls(this.rideId, opts.colorTheme) : [];
+    const syncCalls: EngineActionCall[] = this.deps.syncPartner
+      ? [
+          {
+            action: "ridesetsetting",
+            args: { ride: this.rideId, setting: RideSetSetting.DEPARTURE, value: RideDepartFlag.DEFAULT_SYNC },
+          },
+          {
+            action: "ridesetsetting",
+            args: {
+              ride: this.deps.syncPartner.rideId,
+              setting: RideSetSetting.DEPARTURE,
+              value: RideDepartFlag.DEFAULT_SYNC,
+            },
+          },
+        ]
+      : [];
     const postCalls: EngineActionCall[] = [
       { action: "ridesetname", args: { ride: this.rideId, name: finishName } },
       ...(opts.priceTenths !== undefined
@@ -1169,16 +1338,18 @@ export class CoasterDraftSession {
             } satisfies EngineActionCall,
           ]
         : []),
+      ...appearanceCalls,
+      ...syncCalls,
       { action: "ridesetstatus", args: { ride: this.rideId, status: statusCode } },
     ];
 
-    const allPlaceCalls = [...hutCalls, ...exitCalls, ...queueCalls];
-    const placeRes = await this.deps.client.executeBatch(allPlaceCalls, true);
-    if (placeRes.completedCount !== allPlaceCalls.length) {
+    const allPlaceSteps = [...hutSteps, ...exitSteps, ...queueSteps];
+    const placeRes = await executeStagedSteps(this.deps.client, this.deps.stage, allPlaceSteps, true);
+    if (placeRes.completedCount !== allPlaceSteps.length) {
       // Clean up any footpaths that succeeded
       const undoPaths: EngineActionCall[] = [];
-      for (let i = placeRes.completedCount - 1; i >= hutCalls.length; i--) {
-        const call = allPlaceCalls[i];
+      for (let i = placeRes.completedCount - 1; i >= hutSteps.length; i--) {
+        const call = allPlaceSteps[i]?.call;
         if (call?.action === "footpathplace" && placeRes.results[i]?.ok) {
           undoPaths.push({
             action: "footpathremove",
@@ -1197,7 +1368,11 @@ export class CoasterDraftSession {
       };
     }
 
-    await this.deps.client.executeBatch(postCalls, false);
+    if (!this.deps.stage.instant && this.deps.stage.performActions) {
+      await this.deps.stage.performActions(postCalls, false);
+    } else {
+      await this.deps.client.executeBatch(postCalls, false);
+    }
 
     let td6Path: string | undefined;
     let td6Note = "";
@@ -1215,10 +1390,16 @@ export class CoasterDraftSession {
 
     await this.deps.stage.setHighlight([]);
     await this.deps.stage.focus({ x: this.origin.x, y: this.origin.y, z: this.origin.z });
+    if (!this.deps.stage.instant) {
+      await this.deps.stage.inspectRide?.(this.rideId, "measurements");
+      await this.deps.stage.settle?.();
+    }
 
     const ratingStr = formatRatingsShort(finalSim.ratings);
     const statusWord = opts.openImmediately ? "opened" : "placed in test mode";
-    const summary = `Finished & ${statusWord} custom coaster "${finishName}" (#${this.rideId})${ratingStr ? ` [${ratingStr}]` : ""}.${td6Note}`;
+    const themeNote = opts.colorTheme ? ` [${opts.colorTheme} theme]` : "";
+    const syncNote = this.deps.syncPartner ? ` Synchronized with "${this.deps.syncPartner.name}".` : "";
+    const summary = `Finished & ${statusWord} custom coaster "${finishName}" (#${this.rideId})${ratingStr ? ` [${ratingStr}]` : ""}${themeNote}.${syncNote}${td6Note}`;
     return { ok: true, message: summary, rideId: this.rideId, td6Path };
   }
 

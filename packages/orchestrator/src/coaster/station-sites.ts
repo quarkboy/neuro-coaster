@@ -1,4 +1,5 @@
 import {
+  CLEARANCE_Z,
   LAND_STEP_Z,
   TrackElemType,
   dirDelta,
@@ -114,6 +115,38 @@ function buildTrackZMapFromPieces(
  * and tile grid. Used both during site selection and right before finishing a draft
  * so any newly added coaster track is bridged/cleared properly.
  */
+/** Tiles immediately ahead and behind a station that must stay clear of surface queue/exit paths. */
+export function stationRunwayKeys(stationTiles: readonly TileXY[], direction: number): Set<string> {
+  const fwd = dirDelta(direction);
+  const first = stationTiles[0]!;
+  const last = stationTiles[stationTiles.length - 1]!;
+  const keys = new Set<string>();
+  for (let k = 1; k <= 3; k++) {
+    keys.add(tileKey(last.x + fwd.dx * k, last.y + fwd.dy * k));
+  }
+  for (let k = 1; k <= 2; k++) {
+    keys.add(tileKey(first.x - fwd.dx * k, first.y - fwd.dy * k));
+  }
+  return keys;
+}
+
+/** Converts planned queue/exit path tiles into 3D vertical clearance spans for track routing. */
+export function plannedPathTilesToSpans(paths: {
+  queue: readonly PlannedPathTile[];
+  exitPath: readonly PlannedPathTile[];
+}): PieceTile[] {
+  const spans: PieceTile[] = [];
+  for (const pt of [...paths.queue, ...paths.exitPath]) {
+    spans.push({
+      x: pt.x,
+      y: pt.y,
+      lowZ: pt.baseZ,
+      highZ: pt.baseZ + (pt.slopeType === 1 ? CLEARANCE_Z + LAND_STEP_Z : CLEARANCE_Z),
+    });
+  }
+  return spans;
+}
+
 export function routeStationPaths(
   grid: TileGrid,
   origin: TrackHead,
@@ -121,8 +154,11 @@ export function routeStationPaths(
   segmentsByType: Map<number, TrackSegmentInfo>,
   entrance: StationHutSpec,
   exit: StationHutSpec,
+  extraBlockedTiles?: Iterable<string>,
+  opts?: { allowDirectQueueConnection?: boolean },
 ): { exitPath: PlannedPathTile[]; queue: PlannedPathTile[] } | null {
   const hutKeys = [tileKey(entrance.x, entrance.y), tileKey(exit.x, exit.y)];
+  const extra = extraBlockedTiles ? [...extraBlockedTiles] : [];
   const qStart = hutDoorstep(entrance);
   const eStart = hutDoorstep(exit);
   const trackZ = buildTrackZMapFromPieces(pieces, segmentsByType, origin);
@@ -130,22 +166,64 @@ export function routeStationPaths(
   const exitPath = findPath(grid, eStart, [], {
     isQueue: false,
     connectToAnyExistingPath: true,
-    blockedTiles: new Set([...hutKeys, tileKey(qStart.x, qStart.y)]),
+    blockedTiles: new Set([...hutKeys, ...extra, tileKey(qStart.x, qStart.y)]),
     blockedZIntervals: trackZ,
-    maxIterations: 2500,
+    maxIterations: 4000,
   });
   if (!exitPath) return null;
 
   const queue = findPath(grid.withSimulatedPaths(pathToSimulatedSteps(exitPath)), qStart, [], {
     isQueue: true,
     connectToAnyExistingPath: true,
-    blockedTiles: new Set(hutKeys),
+    blockedTiles: new Set([...hutKeys, ...extra]),
     blockedZIntervals: trackZ,
-    maxIterations: 2500,
+    allowDirectQueueConnection: opts?.allowDirectQueueConnection,
+    maxIterations: 4000,
   });
   if (!queue) return null;
 
   return { exitPath, queue };
+}
+
+function hasClearParallelFlank(
+  grid: TileGrid,
+  stationTiles: readonly TileXY[],
+  originZ: number,
+  hutSideDir: number,
+): boolean {
+  const oppDelta = dirDelta(reverseDir(hutSideDir));
+  for (const st of stationTiles) {
+    const px = st.x + oppDelta.dx;
+    const py = st.y + oppDelta.dy;
+    const cell = grid.get(px, py);
+    if (!cell || !grid.isClearForBuilding(px, py, true) || effectiveGroundZ(cell) > originZ) {
+      return false;
+    }
+  }
+  for (const [entIdx, exitIdx] of [
+    [1, 2],
+    [0, 3],
+  ] as const) {
+    const eSt = stationTiles[entIdx]!;
+    const xSt = stationTiles[exitIdx]!;
+    const ex = eSt.x + oppDelta.dx * 2;
+    const ey = eSt.y + oppDelta.dy * 2;
+    const xx = xSt.x + oppDelta.dx * 2;
+    const xy = xSt.y + oppDelta.dy * 2;
+    const ec = grid.get(ex, ey);
+    const xc = grid.get(xx, xy);
+    if (
+      ec &&
+      xc &&
+      grid.isClearForBuilding(ex, ey, true) &&
+      grid.isClearForBuilding(xx, xy, true) &&
+      effectiveGroundZ(ec) <= originZ &&
+      effectiveGroundZ(xc) <= originZ
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function countCorridorClearTiles(
@@ -366,8 +444,14 @@ export function planCustomCoasterStationSites(
 
         if (hutOptions.length === 0) continue;
 
-        const minElev = hutOptions[0]!.zOffset;
-        const preScore = corridorTiles * 2 + aheadClear * 6 - nearestPathDist * 6 - minElev * 1.5;
+        const firstHut = hutOptions[0]!;
+        const minElev = firstHut.zOffset;
+        const flankBonus =
+          firstHut.entrance.direction === firstHut.exit.direction &&
+          hasClearParallelFlank(grid, stationTiles, firstHut.entrance.z, reverseDir(firstHut.entrance.direction))
+            ? 40
+            : 0;
+        const preScore = corridorTiles * 2 + aheadClear * 6 - nearestPathDist * 6 - minElev * 1.5 + flankBonus;
         geomCandidates.push({
           origin: {
             x: tileToWorld(x),
@@ -412,7 +496,8 @@ export function planCustomCoasterStationSites(
         z: origin.z,
         direction: origin.direction,
       }));
-      const paths = routeStationPaths(grid, origin, stationPieces, segmentsByType, hut.entrance, hut.exit);
+      const runwayKeys = stationRunwayKeys(cand.stationTiles, origin.direction);
+      const paths = routeStationPaths(grid, origin, stationPieces, segmentsByType, hut.entrance, hut.exit, runwayKeys);
       if (!paths) continue;
 
       // Confirm a starter lift out of this station still has a collision-free return path back to it.
@@ -424,8 +509,9 @@ export function planCustomCoasterStationSites(
       if (!starterWalk) continue;
       const occTiles: PieceTile[] = [
         ...starterWalk.pieces.flatMap((wp) => wp.tiles),
-        { x: hut.entrance.x, y: hut.entrance.y, lowZ: origin.z, highZ: origin.z + 48 },
-        { x: hut.exit.x, y: hut.exit.y, lowZ: origin.z, highZ: origin.z + 48 },
+        { x: hut.entrance.x, y: hut.entrance.y, lowZ: origin.z, highZ: origin.z + 56 },
+        { x: hut.exit.x, y: hut.exit.y, lowZ: origin.z, highZ: origin.z + 56 },
+        ...plannedPathTilesToSpans(paths),
       ];
       if (
         !canCloseCircuit(grid, starterWalk.end, origin, spec, segmentsByType, buildOccupiedSpans(occTiles), {

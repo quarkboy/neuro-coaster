@@ -17,6 +17,7 @@ import {
   type GetMapTilesParams,
   type GetMapTilesResult,
   type GetObjectsResult,
+  type GetRideTracksResult,
   type GuestsSummary,
   type HudStateParams,
   type HudStateResult,
@@ -271,6 +272,10 @@ export class IpcClient {
 
   async getTrackSegments(types?: number[]): Promise<TrackSegmentInfo[]> {
     return (await this.request("get_track_segments", types ? { types } : {})).segments;
+  }
+
+  getRideTracks(rideId?: number): Promise<GetRideTracksResult> {
+    return this.request("get_ride_tracks", rideId !== undefined ? { rideId } : {});
   }
 
   queryBatch(calls: EngineActionCall[]): Promise<QueryBatchResult> {

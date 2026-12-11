@@ -14,6 +14,7 @@ import {
   type StaffSummary,
 } from "@neuro-coaster/protocol";
 import { MOTOR_TIMING } from "./trajectories.ts";
+import type { RideInspectPage } from "../stage/stage.ts";
 import { finiteNumber as num, MAX_SPINNER_CLICKS, resultOf, UiFlowError, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
 
 /** The game state and the direct route the flows fall back on; `IpcClient` in a live session. */
@@ -28,7 +29,15 @@ export interface ManagementLink {
 
 /** Pages of the windows the flows visit. */
 const RIDE_PAGE_MAIN = 0;
+const RIDE_PAGE_COLOUR = 4;
+const RIDE_PAGE_MEASUREMENTS = 6;
 const RIDE_PAGE_INCOME = 8;
+
+const RIDE_INSPECT_PAGE: Record<RideInspectPage, number> = {
+  main: RIDE_PAGE_MAIN,
+  colour: RIDE_PAGE_COLOUR,
+  measurements: RIDE_PAGE_MEASUREMENTS,
+};
 const STAFF_PAGE_OVERVIEW = 0;
 const STAFF_PAGE_ORDERS = 1;
 const FINANCES_PAGE_SUMMARY = 0;
@@ -176,6 +185,31 @@ export class UiManagement {
   settle(signal?: AbortSignal): Promise<void> {
     if (!this.operator.hasOpenWindows) return Promise.resolve();
     return this.operator.engine.run((s) => this.operator.settle(s), signal).catch(() => this.operator.dropEverything());
+  }
+
+  /** Opens the ride window onto a chosen inspection tab for viewers; returns false on UI fallback. */
+  async inspectRideWindow(
+    rideId: number,
+    page: RideInspectPage = "measurements",
+    holdMs = 1400,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!this.active) return false;
+    try {
+      await this.operator.engine.run(async (s) => {
+        await this.operator.prepare(s);
+        await this.openRide(rideId, s);
+        await this.operator.selectTab("ride", rideId, RIDE_INSPECT_PAGE[page], s);
+        if (holdMs > 0) {
+          await this.operator.engine.wait(holdMs, s);
+        }
+      }, signal);
+      return true;
+    } catch (err) {
+      if (!(err instanceof UiFlowError)) throw err;
+      this.note(`inspectRide(#${rideId}): skipped window (${err.message}).`);
+      return false;
+    }
   }
 
   private async runFlow(

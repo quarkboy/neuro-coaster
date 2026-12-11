@@ -1,5 +1,9 @@
 import type { AdCampaign, ResearchFocus } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions } from "../coaster/session.ts";
+import type { ColorTheme } from "../solver/color-themes.ts";
+import type { DecorateDensity, DecorateTargetType } from "../solver/scenery.ts";
+import type { GroundStyle, TerraformOperation } from "../solver/terraform.ts";
+import type { FurnishItemKind, FurnishTargetType } from "../solver/upkeep.ts";
 import type { NeuroActionDef } from "../neuro/types.ts";
 import type {
   ActionExecutionFeedback,
@@ -20,9 +24,11 @@ import {
   ACTION_APPLY_FIX,
   ACTION_CANCEL_BUILD,
   ACTION_CHOOSE_SITE,
+  ACTION_DECORATE_AREA,
   ACTION_DEMOLISH_RIDE,
   ACTION_FINISH_COASTER,
   ACTION_FOCUS_CAMERA,
+  ACTION_FURNISH_AREA,
   ACTION_GUEST_ACTION,
   ACTION_INSPECT_PARK,
   ACTION_MANAGE_FINANCES,
@@ -31,6 +37,7 @@ import {
   ACTION_RESOLVE_EVENT,
   ACTION_SCRAP_COASTER,
   ACTION_START_BUILD,
+  ACTION_TERRAFORM_ZONE,
   ACTION_TUNE_COASTER,
   ACTION_UNDO_ELEMENTS,
   ACTION_UPDATE_RIDE,
@@ -157,8 +164,26 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     async prepare(ops, args) {
       const category = args.category as BuildCategory;
       const itemNumber = args.item_number as number | undefined;
+      const syncWithRideId = args.sync_with_ride_id as number | undefined;
       const needsItem = category !== "path_expansion";
-      const catalog = await ops.engine.listBuildCatalog(category, await ops.world());
+      const world = await ops.world();
+
+      if (syncWithRideId !== undefined) {
+        if (category !== "custom_coaster") {
+          return {
+            ok: false,
+            message: 'sync_with_ride_id can only be used with category="custom_coaster".',
+          };
+        }
+        if (!world.rides.some((r) => r.id === syncWithRideId)) {
+          return {
+            ok: false,
+            message: `Unknown ride #${syncWithRideId} for sync_with_ride_id.`,
+          };
+        }
+      }
+
+      const catalog = await ops.engine.listBuildCatalog(category, world);
 
       if (needsItem && itemNumber === undefined) {
         return {
@@ -189,8 +214,10 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
             ops.tell("Skipped start_build: a placement menu is already open.");
             return;
           }
-          const world = await ops.refreshWorld();
-          const { itemName, proposals } = await ops.engine.proposeSites(category, option, world);
+          const latestWorld = await ops.refreshWorld();
+          const { itemName, proposals } = await ops.engine.proposeSites(category, option, latestWorld, {
+            syncWithRideId,
+          });
           if (proposals.length === 0) {
             await ops.report({ ok: false, message: `No valid build sites found for ${itemName}.` });
             return;
@@ -234,6 +261,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         run: ops.beginBuild(menu, proposal, {
           name: args.name as string | undefined,
           priceTenths: dollarsToTenths(args.price_dollars),
+          colorTheme: args.color_theme as ColorTheme | undefined,
         }),
       };
     },
@@ -373,6 +401,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       }
       const name = args.name as string;
       const priceTenths = dollarsToTenths(args.price_dollars);
+      const colorTheme = args.color_theme as ColorTheme | undefined;
       const openImmediately = args.open_immediately as boolean;
       const saveTd6 = args.save_td6 as boolean | undefined;
       return {
@@ -383,6 +412,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
             await ops.engine.finishCoaster({
               name,
               priceTenths,
+              colorTheme,
               openImmediately,
               saveTd6,
               chaosEnabled: ops.chaosEnabled(),
@@ -491,6 +521,55 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         };
       }
       return engineAction(ops, "Updating park finances.", () => ops.engine.manageFinances(change));
+    },
+  },
+
+  {
+    def: ACTION_FURNISH_AREA,
+    modes: MANAGE,
+    prepare(ops, args) {
+      const targetType = args.target_type as FurnishTargetType;
+      const targetId = args.target_id as number | undefined;
+      const item = args.item as FurnishItemKind;
+      const budgetCapTenths = dollarsToTenths(args.budget_cap_dollars);
+      if ((targetType === "ride" || targetType === "zone") && targetId === undefined) {
+        return { ok: false, message: `target_id is required when target_type is "${targetType}".` };
+      }
+      return engineAction(ops, `Furnishing ${targetType} with ${item}.`, async () =>
+        ops.engine.furnishArea({ targetType, targetId, item, budgetCapTenths, world: await ops.world() }),
+      );
+    },
+  },
+
+  {
+    def: ACTION_DECORATE_AREA,
+    modes: MANAGE,
+    prepare(ops, args) {
+      const targetType = args.target_type as DecorateTargetType;
+      const targetId = args.target_id as number | undefined;
+      const style = args.style as string;
+      const density = args.density as DecorateDensity;
+      const budgetCapTenths = dollarsToTenths(args.budget_cap_dollars);
+      if ((targetType === "ride" || targetType === "zone") && targetId === undefined) {
+        return { ok: false, message: `target_id is required when target_type is "${targetType}".` };
+      }
+      return engineAction(ops, `Decorating ${targetType} (${style}, ${density}).`, async () =>
+        ops.engine.decorateArea({ targetType, targetId, style, density, budgetCapTenths, world: await ops.world() }),
+      );
+    },
+  },
+
+  {
+    def: ACTION_TERRAFORM_ZONE,
+    modes: MANAGE,
+    prepare(ops, args) {
+      const zoneId = args.zone_id as number;
+      const operation = args.operation as TerraformOperation;
+      const groundStyle = args.ground_style as GroundStyle | undefined;
+      const budgetCapTenths = dollarsToTenths(args.budget_cap_dollars);
+      return engineAction(ops, `Terraforming zone #${zoneId} (${operation}).`, async () =>
+        ops.engine.terraformZone({ zoneId, operation, groundStyle, budgetCapTenths, world: await ops.world() }),
+      );
     },
   },
 

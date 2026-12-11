@@ -6,12 +6,14 @@ import {
   PeepPickupType,
   RESEARCH_FUNDING_NORMAL,
   ResearchCategoryBit,
+  RideMode,
   RideModifyType,
   RideStatus,
   RideType,
   StaffOrders,
   StaffType,
   TILE_SIZE,
+  TrackElemType,
   describeEngineError,
   manhattan,
   tileKey,
@@ -24,6 +26,7 @@ import {
   type GameSpeed,
   type HudStateParams,
   type InventedRideInfo,
+  type LoadedObjectSummary,
   type TileXY,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
@@ -31,17 +34,26 @@ import { resolveFootpathStyle } from "../bridge/footpath-style.ts";
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import {
   CoasterDraftSession,
+  computePieceTimeline,
   describeStationSite,
+  orderRideTrackPieces,
   planCustomCoasterStationSites,
+  planSyncedParallelStationSites,
   type CoasterTuneOptions,
   type CustomCoasterStationSite,
+  type SyncPartnerInfo,
 } from "../coaster/index.ts";
 import { bindStep, planBounds, withRideOptions, type BuildPlan } from "../solver/build-plan.ts";
+import type { ColorTheme } from "../solver/color-themes.ts";
 import { FLAT_RIDE_SPECS, planFlatRideAt, planFlatRideSites } from "../solver/flat-rides.ts";
 import { planPathExpansions } from "../solver/path-expansion.ts";
 import { pathTileToActionCall, type FootpathStyleConfig } from "../solver/pathfinder.ts";
+import { planDecorateArea, type DecorateDensity, type DecorateTargetType } from "../solver/scenery.ts";
 import { matchTd6ToInventedRide, planTd6At, planTd6Sites } from "../solver/td6-placement.ts";
 import { scanTd6Directory, type ParsedTd6 } from "../solver/td6.ts";
+import { planTerraformZone, type GroundStyle, type TerraformOperation } from "../solver/terraform.ts";
+import { planTransportRideRoutes } from "../solver/transport.ts";
+import { planFurnishArea, type FurnishItemKind, type FurnishTargetType } from "../solver/upkeep.ts";
 import type { Stage } from "../stage/stage.ts";
 import { analyzePark } from "../world/analyzer.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
@@ -103,6 +115,10 @@ interface StaticCatalog {
   td6Designs: ParsedTd6[];
   segmentsByType: Map<number, TrackSegmentInfo>;
   pathStyle: FootpathStyleConfig;
+  footpathAdditions: LoadedObjectSummary[];
+  smallScenery: LoadedObjectSummary[];
+  sceneryGroups: LoadedObjectSummary[];
+  terrainSurfaces: LoadedObjectSummary[];
 }
 
 /** What a proposal needs to be built later, possibly on a map that has changed. */
@@ -119,6 +135,7 @@ type ProposalPayload =
       kind: "custom_coaster_station";
       stationSite: CustomCoasterStationSite;
       revision: number;
+      syncPartner?: SyncPartnerInfo;
     };
 
 export interface LiveDirectorEngineOptions {
@@ -156,14 +173,22 @@ export class LiveDirectorEngine implements DirectorEngine {
   private staticCatalog(): Promise<StaticCatalog> {
     if (!this.catalog) {
       const loading = (async (): Promise<StaticCatalog> => {
-        const [segments, pathStyle] = await Promise.all([
+        const [segments, pathStyle, addObjs, scObjs, grpObjs, surfObjs] = await Promise.all([
           this.client.getTrackSegments(),
           resolveFootpathStyle(this.client),
+          this.client.getObjects("footpath_addition"),
+          this.client.getObjects("small_scenery"),
+          this.client.getObjects("scenery_group"),
+          this.client.getObjects("terrain_surface"),
         ]);
         return {
           td6Designs: scanTd6Directory(this.tracksDir),
           segmentsByType: new Map(segments.map((s) => [s.type, s])),
           pathStyle,
+          footpathAdditions: addObjs.objects,
+          smallScenery: scObjs.objects,
+          sceneryGroups: grpObjs.objects,
+          terrainSurfaces: surfObjs.objects,
         };
       })();
       this.catalog = loading;
@@ -201,6 +226,27 @@ export class LiveDirectorEngine implements DirectorEngine {
   async listBuildCatalog(category: BuildCategory, world: DirectorWorldView): Promise<BuildMenuOption[]> {
     if (category === "path_expansion") {
       return [{ number: 1, label: "Extend park footpath network" }];
+    }
+
+    if (category === "transport_ride") {
+      const options: BuildMenuOption[] = [];
+      for (const ride of world.research.inventedRides) {
+        if (ride.category !== "transport") continue;
+        const spec = await this.getCoasterSpec(ride.rideType, ride.objectIndex);
+        if (!spec || !spec.hasTrack || !spec.modes.includes(RideMode.CONTINUOUS_CIRCUIT)) continue;
+        if (
+          !spec.supportedTrackTypes.includes(TrackElemType.BEGIN_STATION) ||
+          !spec.supportedTrackTypes.includes(TrackElemType.LEFT_QUARTER_TURN_3_TILES)
+        ) {
+          continue;
+        }
+        options.push({
+          number: options.length + 1,
+          label: `${ride.name} (2-station transport loop)`,
+          rideItem: ride,
+        });
+      }
+      return options;
     }
 
     if (category === "custom_coaster") {
@@ -247,6 +293,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     category: BuildCategory,
     option: BuildMenuOption | null,
     world: DirectorWorldView,
+    opts?: { syncWithRideId?: number },
   ): Promise<{ itemName: string; proposals: SiteProposal[] }> {
     const catalog = await this.staticCatalog();
     const grid = await this.world.getGrid();
@@ -263,7 +310,17 @@ export class LiveDirectorEngine implements DirectorEngine {
       return { itemName: "Unknown", proposals: [] };
     } else if (category === "custom_coaster") {
       itemName = option.rideItem.name;
-      proposals = await this.proposeCustomCoasterStationSites(grid, option.rideItem, catalog, revision);
+      proposals = await this.proposeCustomCoasterStationSites(
+        grid,
+        option.rideItem,
+        catalog,
+        revision,
+        world,
+        opts?.syncWithRideId,
+      );
+    } else if (category === "transport_ride") {
+      itemName = option.rideItem.name;
+      proposals = await this.proposeTransportSites(grid, option.rideItem, catalog, search, revision);
     } else if (category === "prebuilt_coaster") {
       const td6 = catalog.td6Designs.find((d) => d.name === option.td6Name);
       if (!td6) return { itemName: option.label, proposals: [] };
@@ -292,18 +349,79 @@ export class LiveDirectorEngine implements DirectorEngine {
     return { itemName, proposals };
   }
 
-  private async proposeCustomCoasterStationSites(
+  private async proposeTransportSites(
     grid: TileGrid,
     rideItem: InventedRideInfo,
     catalog: StaticCatalog,
+    search: { existingRides: DirectorWorldView["rides"]; heatCells: DirectorWorldView["guests"]["heatCells"] },
     revision: number,
   ): Promise<SiteProposal[]> {
     const spec = await this.getCoasterSpec(rideItem.rideType, rideItem.objectIndex);
     if (!spec) return [];
 
-    const candidates = planCustomCoasterStationSites(grid, rideItem, spec, catalog.segmentsByType, {
-      maxSites: MAX_PROPOSALS * 2,
-    });
+    const routes = planTransportRideRoutes(grid, rideItem, spec, catalog.segmentsByType, catalog.pathStyle, search);
+    const proposals: SiteProposal[] = [];
+
+    for (const r of routes) {
+      const pathCalls = r.plan.steps.filter((s) => s.call.action === "footpathplace").map((s) => s.call);
+      if (pathCalls.length > 0) {
+        const dry = await this.client.queryBatch(pathCalls);
+        if (!dry.results.every((x) => x.ok)) continue;
+      }
+      proposals.push(
+        makeProposal(proposals.length + 1, {
+          summary: r.summary,
+          cost: 0,
+          plan: r.plan,
+          revision,
+          replan: () => r.plan,
+        }),
+      );
+      if (proposals.length >= MAX_PROPOSALS) break;
+    }
+
+    return proposals;
+  }
+
+  private async proposeCustomCoasterStationSites(
+    grid: TileGrid,
+    rideItem: InventedRideInfo,
+    catalog: StaticCatalog,
+    revision: number,
+    world: DirectorWorldView,
+    syncWithRideId?: number,
+  ): Promise<SiteProposal[]> {
+    const spec = await this.getCoasterSpec(rideItem.rideType, rideItem.objectIndex);
+    if (!spec) return [];
+
+    let candidates: CustomCoasterStationSite[];
+    let syncPartner: SyncPartnerInfo | undefined;
+
+    if (syncWithRideId !== undefined) {
+      const partnerRide = world.rides.find((r) => r.id === syncWithRideId);
+      if (!partnerRide) return [];
+      const { pieces } = await this.client.getRideTracks(syncWithRideId);
+      const ordered = orderRideTrackPieces(pieces, catalog.segmentsByType);
+      if (!ordered) return [];
+
+      const partnerObjIdx =
+        world.research.inventedRides.find((r) => r.rideType === partnerRide.type)?.objectIndex ?? rideItem.objectIndex;
+      const partnerSim = await this.client.coasterSimulate({
+        rideType: partnerRide.type,
+        rideObject: partnerObjIdx,
+        pieces: ordered.ordered,
+        includeParkTerrain: true,
+        excludeRideId: syncWithRideId,
+      });
+      const timeline = computePieceTimeline(ordered.ordered, partnerSim, catalog.segmentsByType);
+      syncPartner = { rideId: syncWithRideId, name: partnerRide.name, timeline };
+      candidates = planSyncedParallelStationSites(grid, rideItem, spec, ordered.origin, catalog.segmentsByType);
+    } else {
+      candidates = planCustomCoasterStationSites(grid, rideItem, spec, catalog.segmentsByType, {
+        maxSites: MAX_PROPOSALS * 2,
+      });
+    }
+
     const proposals: SiteProposal[] = [];
 
     for (const stationSite of candidates) {
@@ -326,10 +444,13 @@ export class LiveDirectorEngine implements DirectorEngine {
         kind: "custom_coaster_station",
         stationSite,
         revision,
+        ...(syncPartner ? { syncPartner } : {}),
       };
       proposals.push({
         choice,
-        summary: describeStationSite(stationSite),
+        summary: syncPartner
+          ? `Parallel to "${syncPartner.name}" — ${describeStationSite(stationSite)}`
+          : describeStationSite(stationSite),
         cost: 0,
         focus: { x: stationSite.origin.x, y: stationSite.origin.y, z: stationSite.origin.z },
         tiles,
@@ -462,7 +583,7 @@ export class LiveDirectorEngine implements DirectorEngine {
   ): Promise<CommitSiteFeedback> {
     const payload = proposal.payload as ProposalPayload;
     if (payload.kind === "custom_coaster_station") {
-      return this.startCustomCoasterDraft(menu, proposal, payload.stationSite, opts);
+      return this.startCustomCoasterDraft(menu, proposal, payload.stationSite, opts, payload.syncPartner);
     }
 
     const release = this.stage.hold("build");
@@ -516,10 +637,16 @@ export class LiveDirectorEngine implements DirectorEngine {
       if (plan.kind === "path") {
         return { ok: true, message: `Extended park footpath (${plan.steps.length} tiles).` };
       }
-      const what = plan.kind === "td6_coaster" ? "coaster " : "";
+      const what =
+        plan.kind === "td6_coaster"
+          ? "coaster "
+          : plan.kind === "transport_ride"
+            ? "transport ride "
+            : "";
+      const themeNote = opts.colorTheme && plan.ride ? ` [${opts.colorTheme} theme]` : "";
       return {
         ok: true,
-        message: `Built and opened ${what}"${result.name}" (#${result.rideId}) for ${formatDollars(result.cost)} (already open).`,
+        message: `Built and opened ${what}"${result.name}" (#${result.rideId}) for ${formatDollars(result.cost)}${themeNote} (already open).`,
       };
     } finally {
       release();
@@ -531,13 +658,18 @@ export class LiveDirectorEngine implements DirectorEngine {
     proposal: SiteProposal,
     stationSite: CustomCoasterStationSite,
     opts: CommitSiteOptions,
+    syncPartner?: SyncPartnerInfo,
   ): Promise<CommitSiteFeedback> {
     const release = this.stage.hold("coaster station");
     try {
       await this.stage.setHighlight([]);
       await this.stage.focus(proposal.focus);
 
-      const catalog = await this.staticCatalog();
+      const [catalog, tracksRes, guests] = await Promise.all([
+        this.staticCatalog(),
+        this.client.getRideTracks(),
+        this.client.getGuestsSummary(),
+      ]);
       const started = await CoasterDraftSession.start(
         {
           client: this.client,
@@ -545,9 +677,12 @@ export class LiveDirectorEngine implements DirectorEngine {
           stage: this.stage,
           segmentsByType: catalog.segmentsByType,
           pathStyle: catalog.pathStyle,
+          existingTracks: tracksRes.pieces,
+          heatCells: guests.heatCells,
+          syncPartner,
         },
         stationSite,
-        { name: opts.name, priceTenths: opts.priceTenths },
+        { name: opts.name, priceTenths: opts.priceTenths, colorTheme: opts.colorTheme },
       );
 
       if (!started.ok) {
@@ -630,6 +765,7 @@ export class LiveDirectorEngine implements DirectorEngine {
   async finishCoaster(opts: {
     name: string;
     priceTenths?: number;
+    colorTheme?: ColorTheme;
     openImmediately: boolean;
     saveTd6?: boolean;
     chaosEnabled?: boolean;
@@ -648,6 +784,7 @@ export class LiveDirectorEngine implements DirectorEngine {
       }
       this.clearCoasterDraft();
       await this.scene("patrol zones", () => this.rebalanceStaffPatrolZones());
+      await this.stage.settle?.().catch(() => {});
       return { ok: true, message: res.message };
     } finally {
       release();
@@ -861,6 +998,198 @@ export class LiveDirectorEngine implements DirectorEngine {
     return res.results.some((r) => r.ok)
       ? { ok: true, message: "Updated park finances/campaigns." }
       : { ok: false, message: `Finance update failed: ${describeEngineError(res.results)}` };
+  }
+
+  /** Dry-runs `calls`, filters to affordable successes within `maxSpend`, and executes them. */
+  private async executeBudgetedCalls(
+    calls: EngineActionCall[],
+    maxSpend: number,
+    groupSize = 1,
+  ): Promise<{ executed: number; totalCost: number; error?: string }> {
+    if (calls.length === 0) return { executed: 0, totalCost: 0 };
+    const dry = await this.client.queryBatch(calls);
+    const chosen: EngineActionCall[] = [];
+    let running = 0;
+
+    for (let i = 0; i + groupSize - 1 < calls.length; i += groupSize) {
+      let groupOk = true;
+      let groupCost = 0;
+      for (let g = 0; g < groupSize; g++) {
+        const r = dry.results[i + g];
+        if (!r?.ok) {
+          groupOk = false;
+          break;
+        }
+        groupCost += r.cost;
+      }
+      if (!groupOk) continue;
+      if (chosen.length > 0 && running + groupCost > maxSpend) break;
+      if (chosen.length === 0 && groupCost > maxSpend) {
+        return { executed: 0, totalCost: 0, error: `Budget cap (${formatDollars(maxSpend)}) too low (needs ${formatDollars(groupCost)}).` };
+      }
+      for (let g = 0; g < groupSize; g++) {
+        chosen.push(calls[i + g]!);
+      }
+      running += groupCost;
+    }
+
+    if (chosen.length === 0) {
+      return { executed: 0, totalCost: 0, error: describeEngineError(dry.results) };
+    }
+
+    const exec = await this.client.executeBatch(chosen, false);
+    let executed = 0;
+    let totalCost = 0;
+    for (const r of exec.results) {
+      if (r.ok) {
+        executed++;
+        totalCost += r.cost;
+      }
+    }
+    return {
+      executed,
+      totalCost,
+      ...(executed === 0 ? { error: describeEngineError(exec.results) } : {}),
+    };
+  }
+
+  async furnishArea(opts: {
+    targetType: FurnishTargetType;
+    targetId?: number;
+    item: FurnishItemKind;
+    budgetCapTenths?: number;
+    world: DirectorWorldView;
+  }): Promise<ActionExecutionFeedback> {
+    const release = this.stage.hold("furnish area");
+    try {
+      const [catalog, grid, snap] = await Promise.all([
+        this.staticCatalog(),
+        this.world.getGrid(),
+        this.client.getSnapshot(),
+      ]);
+      const plan = planFurnishArea(grid, catalog.footpathAdditions, opts.world, opts);
+      if (plan.calls.length === 0) {
+        return { ok: false, message: plan.missingReason ?? `Nothing to furnish in ${plan.targetLabel}.` };
+      }
+
+      const maxSpend = Math.min(snap.cash, opts.budgetCapTenths ?? snap.cash);
+      const groupSize = opts.item === "repair_vandalism" ? 2 : 1;
+      await this.stage.focus(plan.focus);
+      await this.stage.setHighlight(plan.tiles.slice(0, 24));
+      const res = await this.executeBudgetedCalls(plan.calls, maxSpend, groupSize);
+      await this.stage.setHighlight([]);
+      if (res.executed === 0) {
+        return { ok: false, message: `Could not furnish ${plan.targetLabel}: ${res.error ?? "failed"}.` };
+      }
+      const itemsDone = groupSize === 2 ? Math.floor(res.executed / 2) : res.executed;
+      return {
+        ok: true,
+        message: `Furnished ${itemsDone} tile(s) (${opts.item}) in ${plan.targetLabel} for ${formatDollars(res.totalCost)}.`,
+      };
+    } finally {
+      release();
+    }
+  }
+
+  async decorateArea(opts: {
+    targetType: DecorateTargetType;
+    targetId?: number;
+    style: string;
+    density: DecorateDensity;
+    budgetCapTenths?: number;
+    world: DirectorWorldView;
+  }): Promise<ActionExecutionFeedback> {
+    const release = this.stage.hold("decorate area");
+    try {
+      const [catalog, grid, snap] = await Promise.all([
+        this.staticCatalog(),
+        this.world.getGrid(),
+        this.client.getSnapshot(),
+      ]);
+      const plan = planDecorateArea(grid, catalog.smallScenery, catalog.sceneryGroups, opts.world, opts);
+      if (plan.calls.length === 0) {
+        return {
+          ok: false,
+          message: `${plan.missingReason ?? `Could not decorate ${plan.targetLabel}.`} Available styles: ${plan.availableStyles.join(", ")}.`,
+        };
+      }
+
+      const rideBefore =
+        opts.targetType === "ride" && opts.targetId !== undefined
+          ? (await this.client.getRides()).find((r) => r.id === opts.targetId)
+          : undefined;
+      const maxSpend = Math.min(snap.cash, opts.budgetCapTenths ?? snap.cash);
+      await this.stage.focus(plan.focus);
+      await this.stage.setHighlight(plan.tiles.slice(0, 24));
+      const res = await this.executeBudgetedCalls(plan.calls, maxSpend, 1);
+      await this.stage.setHighlight([]);
+      if (res.executed === 0) {
+        return { ok: false, message: `Could not decorate ${plan.targetLabel}: ${res.error ?? "failed"}.` };
+      }
+
+      let ratingNote = "";
+      if (rideBefore && rideBefore.excitement >= 0) {
+        const rideAfter = (await this.client.getRides()).find((r) => r.id === opts.targetId);
+        if (rideAfter && rideAfter.excitement !== rideBefore.excitement && rideAfter.excitement >= 0) {
+          ratingNote = ` (Excitement ${(rideBefore.excitement / 100).toFixed(2)} -> ${(rideAfter.excitement / 100).toFixed(2)})`;
+        }
+      }
+      return {
+        ok: true,
+        message: `Decorated ${plan.targetLabel} (${plan.styleUsed}, ${res.executed} items) for ${formatDollars(res.totalCost)}${ratingNote}.`,
+      };
+    } finally {
+      release();
+    }
+  }
+
+  async terraformZone(opts: {
+    zoneId: number;
+    operation: TerraformOperation;
+    groundStyle?: GroundStyle;
+    budgetCapTenths?: number;
+    world: DirectorWorldView;
+  }): Promise<ActionExecutionFeedback> {
+    const release = this.stage.hold("terraform zone");
+    try {
+      const [catalog, grid, snap] = await Promise.all([
+        this.staticCatalog(),
+        this.world.getGrid(),
+        this.client.getSnapshot(),
+      ]);
+      const plan = planTerraformZone(grid, catalog.terrainSurfaces, opts.world, opts);
+      if (plan.calls.length === 0) {
+        return { ok: false, message: plan.missingReason ?? `Nothing to terraform in ${plan.zoneLabel}.` };
+      }
+
+      const maxSpend = Math.min(snap.cash, opts.budgetCapTenths ?? snap.cash);
+      await this.stage.focus(plan.focus);
+      await this.stage.setHighlight(plan.tiles.slice(0, 24));
+      const res = await this.executeBudgetedCalls(plan.calls, maxSpend, 1);
+      let totalCost = res.totalCost;
+      let totalExec = res.executed;
+
+      if (totalExec > 0 && plan.followUpCalls.length > 0) {
+        const remaining = Math.max(0, maxSpend - totalCost);
+        const follow = await this.executeBudgetedCalls(plan.followUpCalls, remaining, 1);
+        totalCost += follow.totalCost;
+        totalExec += follow.executed;
+      }
+
+      await this.stage.setHighlight([]);
+      if (totalExec === 0) {
+        return {
+          ok: false,
+          message: `Terraform ${opts.operation} in ${plan.zoneLabel} failed: ${res.error ?? "rejected"}.`,
+        };
+      }
+      return {
+        ok: true,
+        message: `${plan.description} (${totalExec} op(s), ${formatDollars(totalCost)}).`,
+      };
+    } finally {
+      release();
+    }
   }
 
   async focusCamera(opts: {

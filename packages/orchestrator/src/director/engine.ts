@@ -7,6 +7,10 @@ import type {
   TileXY,
 } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions } from "../coaster/session.ts";
+import type { ColorTheme } from "../solver/color-themes.ts";
+import type { DecorateDensity, DecorateTargetType } from "../solver/scenery.ts";
+import type { GroundStyle, TerraformOperation } from "../solver/terraform.ts";
+import type { FurnishItemKind, FurnishTargetType } from "../solver/upkeep.ts";
 import type { BuildMenuOption, DirectorWorldView } from "./presenter.ts";
 import type { BuildCategory } from "./schemas.ts";
 
@@ -81,6 +85,7 @@ export type GuestActionKind = (typeof GUEST_ACTIONS)[number];
 export interface CommitSiteOptions {
   name?: string;
   priceTenths?: number;
+  colorTheme?: ColorTheme;
   /** Aborts an in-progress build (shutdown); what was placed is rolled back. */
   signal?: AbortSignal;
 }
@@ -98,6 +103,7 @@ export interface DirectorEngine {
     category: BuildCategory,
     option: BuildMenuOption | null,
     world: DirectorWorldView,
+    opts?: { syncWithRideId?: number },
   ): Promise<{ itemName: string; proposals: SiteProposal[] }>;
   /** Moves the camera to one proposal of the open menu. */
   previewSite(proposal: SiteProposal): Promise<void>;
@@ -116,6 +122,7 @@ export interface DirectorEngine {
   finishCoaster(opts: {
     name: string;
     priceTenths?: number;
+    colorTheme?: ColorTheme;
     openImmediately: boolean;
     saveTd6?: boolean;
     chaosEnabled?: boolean;
@@ -134,6 +141,28 @@ export interface DirectorEngine {
     parkEntryFeeTenths?: number;
     researchFocus?: ResearchFocus;
     adCampaign?: AdCampaign;
+  }): Promise<ActionExecutionFeedback>;
+  furnishArea(opts: {
+    targetType: FurnishTargetType;
+    targetId?: number;
+    item: FurnishItemKind;
+    budgetCapTenths?: number;
+    world: DirectorWorldView;
+  }): Promise<ActionExecutionFeedback>;
+  decorateArea(opts: {
+    targetType: DecorateTargetType;
+    targetId?: number;
+    style: string;
+    density: DecorateDensity;
+    budgetCapTenths?: number;
+    world: DirectorWorldView;
+  }): Promise<ActionExecutionFeedback>;
+  terraformZone(opts: {
+    zoneId: number;
+    operation: TerraformOperation;
+    groundStyle?: GroundStyle;
+    budgetCapTenths?: number;
+    world: DirectorWorldView;
   }): Promise<ActionExecutionFeedback>;
   focusCamera(opts: {
     targetType: CameraTargetType;

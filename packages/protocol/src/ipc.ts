@@ -7,6 +7,8 @@ import type {
   GetMapTilesResult,
   GetObjectsParams,
   GetObjectsResult,
+  GetRideTracksParams,
+  GetRideTracksResult,
   GetTrackSegmentsParams,
   GetTrackSegmentsResult,
   HudStateParams,
@@ -75,8 +77,11 @@ import type {
  * id, text or value, dropdown contents and the text prompt in
  * `motor_ui_state`, `motor_type_text`, rides and people in `motor_pick`.
  * v6: Phase 2 custom coaster scratch simulator and `.td6` export (`coaster_*`).
+ * v7: Phase 3 footpath addition & vandalism flags (`PATH_HAS_ADDITION`,
+ * `PATH_ADDITION_BROKEN`), terrain object queries, and scenery metadata.
+ * v8: `get_ride_tracks` IPC for multi-ride spatial attractors & dueling coasters.
  */
-export const PROTOCOL_VERSION = 6 as const;
+export const PROTOCOL_VERSION = 8 as const;
 
 type NoParams = Record<string, never>;
 
@@ -102,6 +107,7 @@ export interface IpcMethodMap {
   get_staff: { params: NoParams; result: { staff: StaffSummary[] } };
   get_research: { params: NoParams; result: ResearchSummary };
   get_track_segments: { params: GetTrackSegmentsParams; result: GetTrackSegmentsResult };
+  get_ride_tracks: { params: GetRideTracksParams; result: GetRideTracksResult };
   query_batch: { params: QueryBatchParams; result: QueryBatchResult };
   execute_batch: { params: ExecuteBatchParams; result: ExecuteBatchResult };
   focus_camera: { params: CameraFocusParams; result: CameraFocusResult };

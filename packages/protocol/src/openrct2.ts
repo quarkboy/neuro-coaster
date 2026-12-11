@@ -249,3 +249,95 @@ export function isGameSpeed(v: unknown): v is GameSpeed {
 
 /** Side length of a guest heat-map cell, in tiles. */
 export const HEAT_CELL_TILES = 8;
+
+/** Null `ObjectEntryIndex` (`uint16_t` max). */
+export const OBJECT_ENTRY_INDEX_NULL = 65535;
+
+/** `landraise` / `landlower` `selectionType` (`OpenRCT2::MapSelectType`). */
+export const MapSelectType = {
+  CORNER_0: 0,
+  CORNER_1: 1,
+  CORNER_2: 2,
+  CORNER_3: 3,
+  FULL: 4,
+} as const;
+
+/** `clearscenery.itemsToClear` bitmask (`OpenRCT2::GameActions::ClearableItem`). */
+export const ClearableItemFlag = {
+  SMALL_SCENERY: 1 << 0,
+  LARGE_SCENERY: 1 << 1,
+  FOOTPATHS: 1 << 2,
+  WALLS: 1 << 3,
+  PATH_ADDITIONS: 1 << 4,
+} as const;
+
+/** `SmallSceneryObject.flags` bits (`OpenRCT2::SmallSceneryFlag`). */
+export const SmallSceneryFlag = {
+  FULL_TILE: 1 << 0,
+  REQUIRES_FLAT: 1 << 2,
+  CAN_WITHER: 1 << 5,
+  IS_FOUNTAIN: 1 << 11,
+  IS_CUPID_FOUNTAIN: 1 << 12,
+  IS_STACKABLE: 1 << 17,
+} as const;
+
+/** `ridesetsetting` value bits when `setting === RideSetSetting.DEPARTURE` (`Ride.h`). */
+export const RideDepartFlag = {
+  WAIT_FOR_LOAD_MASK: 7,
+  WAIT_FOR_LOAD: 1 << 3,
+  LEAVE_WHEN_ANOTHER_ARRIVES: 1 << 4,
+  SYNCHRONISE_WITH_ADJACENT_STATIONS: 1 << 5,
+  WAIT_FOR_MINIMUM_LENGTH: 1 << 6,
+  WAIT_FOR_MAXIMUM_LENGTH: 1 << 7,
+  /** Wait for any load + synchronise with adjacent stations. */
+  DEFAULT_SYNC: (1 << 5) | (1 << 3) | 4,
+} as const;
+
+/** `ridesetappearance.type` (`OpenRCT2::GameActions::RideSetAppearanceType`). */
+export const RideSetAppearanceType = {
+  TRACK_COLOUR_MAIN: 0,
+  TRACK_COLOUR_ADDITIONAL: 1,
+  TRACK_COLOUR_SUPPORTS: 2,
+  VEHICLE_COLOUR_BODY: 3,
+  VEHICLE_COLOUR_TRIM: 4,
+  VEHICLE_COLOUR_TERTIARY: 5,
+  VEHICLE_COLOUR_SCHEME: 6,
+  ENTRANCE_STYLE: 7,
+  SELLING_ITEM_COLOUR_IS_RANDOM: 8,
+} as const;
+
+/** Standard 0..31 `OpenRCT2::Drawing::Colour` indices (`Colour.h`). */
+export const RctColour = {
+  BLACK: 0,
+  GREY: 1,
+  WHITE: 2,
+  DARK_PURPLE: 3,
+  LIGHT_PURPLE: 4,
+  BRIGHT_PURPLE: 5,
+  DARK_BLUE: 6,
+  LIGHT_BLUE: 7,
+  ICY_BLUE: 8,
+  DARK_WATER: 9,
+  LIGHT_WATER: 10,
+  SATURATED_GREEN: 11,
+  DARK_GREEN: 12,
+  MOSS_GREEN: 13,
+  BRIGHT_GREEN: 14,
+  OLIVE_GREEN: 15,
+  DARK_OLIVE_GREEN: 16,
+  BRIGHT_YELLOW: 17,
+  YELLOW: 18,
+  DARK_YELLOW: 19,
+  LIGHT_ORANGE: 20,
+  DARK_ORANGE: 21,
+  LIGHT_BROWN: 22,
+  SATURATED_BROWN: 23,
+  DARK_BROWN: 24,
+  SALMON_PINK: 25,
+  BORDEAUX_RED: 26,
+  SATURATED_RED: 27,
+  BRIGHT_RED: 28,
+  DARK_PINK: 29,
+  BRIGHT_PINK: 30,
+  LIGHT_PINK: 31,
+} as const;

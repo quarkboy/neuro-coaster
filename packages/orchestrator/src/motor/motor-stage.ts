@@ -9,7 +9,7 @@ import {
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import { isSpatialStep, type BuildPlan, type BuildStep, type BuildStepKind } from "../solver/build-plan.ts";
-import { BaseStage, type BuildStepContext, type FocusSource, type StagedBuild } from "../stage/stage.ts";
+import { BaseStage, type BuildStepContext, type FocusSource, type RideInspectPage, type StagedBuild } from "../stage/stage.ts";
 import { clampToPark, ViewportStage, type ViewportStageOptions } from "../stage/viewport-stage.ts";
 import { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
@@ -27,6 +27,7 @@ export interface MotorStageOptions extends ViewportStageOptions {
 /** Tool cursor shown while each kind of build step is clicked into place. */
 const STEP_CURSORS: Partial<Record<BuildStepKind, MotorCursor>> = {
   track: "house_down",
+  demolish: "bulldozer",
   entrance: "entrance_down",
   exit: "entrance_down",
   path: "path_down",
@@ -34,7 +35,7 @@ const STEP_CURSORS: Partial<Record<BuildStepKind, MotorCursor>> = {
 };
 
 /** Steps laid in long runs; they are clicked without a hover pause in between. */
-const QUICK_STEPS: ReadonlySet<BuildStepKind> = new Set(["track", "path", "queue"]);
+const QUICK_STEPS: ReadonlySet<BuildStepKind> = new Set(["track", "demolish", "path", "queue"]);
 
 /** How long an auto-director pan glides, at speed 1. */
 const AUTO_PAN_MS = 1200;
@@ -113,6 +114,21 @@ export class MotorStage extends BaseStage {
 
   settle(): Promise<void> {
     return this.management.settle();
+  }
+
+  async inspectRide(
+    rideId: number,
+    page: RideInspectPage = "measurements",
+    holdMs = 1400,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.instant || !this.management.active) return;
+    const release = this.hold("ride inspection");
+    try {
+      await this.management.inspectRideWindow(rideId, page, holdMs, signal);
+    } finally {
+      release();
+    }
   }
 
   async beginBuild(plan: BuildPlan, signal?: AbortSignal): Promise<StagedBuild | null> {

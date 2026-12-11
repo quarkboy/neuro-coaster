@@ -1,9 +1,9 @@
 diff --git a/src/openrct2/scripting/NeuroCoaster.cpp b/src/openrct2/scripting/NeuroCoaster.cpp
 new file mode 100644
-index 0000000..96091ee
+index 0000000..2e2b03d
 --- /dev/null
 +++ b/src/openrct2/scripting/NeuroCoaster.cpp
-@@ -0,0 +1,1044 @@
+@@ -0,0 +1,1042 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -238,60 +238,58 @@ index 0000000..96091ee
 +            double maxLateralG{};
 +        };
 +
-+        std::vector<TileElement> BuildScratchTiles(
-+            const std::vector<TileElement>& liveTiles, bool includeParkTerrain, std::optional<RideId> excludeRideId)
++        std::vector<TileElement> BuildScratchTiles(bool includeParkTerrain, std::optional<RideId> excludeRideId)
 +        {
++            const size_t numTiles = static_cast<size_t>(kMaximumMapSizeTechnical) * kMaximumMapSizeTechnical;
++            TileElement defaultSurf{};
++            defaultSurf.clearAs(TileElementType::surface);
++            defaultSurf.setLastForTile(true);
++            defaultSurf.baseHeight = 14;
++            defaultSurf.clearanceHeight = 14;
++            defaultSurf.asSurface()->setWaterHeight(0);
++            defaultSurf.asSurface()->setSlope(kTileSlopeFlat);
++            defaultSurf.asSurface()->setGrassLength(GRASS_LENGTH_CLEAR_0);
++            defaultSurf.asSurface()->setOwnership(OwnershipFlag::landOwned);
++            defaultSurf.asSurface()->setParkFences(0);
++            defaultSurf.asSurface()->setSurfaceObjectIndex(0);
++            defaultSurf.asSurface()->setEdgeObjectIndex(0);
++
 +            if (!includeParkTerrain)
 +            {
-+                const size_t numTiles = static_cast<size_t>(kMaximumMapSizeTechnical) * kMaximumMapSizeTechnical;
-+                TileElement surf{};
-+                surf.clearAs(TileElementType::surface);
-+                surf.setLastForTile(true);
-+                surf.baseHeight = 14;
-+                surf.clearanceHeight = 14;
-+                surf.asSurface()->setWaterHeight(0);
-+                surf.asSurface()->setSlope(kTileSlopeFlat);
-+                surf.asSurface()->setGrassLength(GRASS_LENGTH_CLEAR_0);
-+                surf.asSurface()->setOwnership(OwnershipFlag::landOwned);
-+                surf.asSurface()->setParkFences(0);
-+                surf.asSurface()->setSurfaceObjectIndex(0);
-+                surf.asSurface()->setEdgeObjectIndex(0);
-+                return std::vector<TileElement>(numTiles, surf);
-+            }
-+
-+            if (!excludeRideId.has_value())
-+            {
-+                return liveTiles;
++                return std::vector<TileElement>(numTiles, defaultSurf);
 +            }
 +
 +            std::vector<TileElement> out;
-+            out.reserve(liveTiles.size());
-+            size_t tileStartOut = 0;
-+            bool tileHasAny = false;
-+            for (const auto& el : liveTiles)
++            out.reserve(std::max(numTiles, getGameState().tileElements.size()));
++            for (int32_t y = 0; y < kMaximumMapSizeTechnical; y++)
 +            {
-+                const bool isExcluded =
-+                    (el.getType() == TileElementType::track && el.asTrack()->getRideIndex() == *excludeRideId)
-+                    || (el.getType() == TileElementType::entrance && el.asEntrance()->getRideIndex() == *excludeRideId);
-+                if (!isExcluded)
++                for (int32_t x = 0; x < kMaximumMapSizeTechnical; x++)
 +                {
-+                    if (!tileHasAny)
++                    const size_t tileStartOut = out.size();
++                    const auto* el = MapGetFirstElementAt(TileCoordsXY{ x, y });
++                    if (el != nullptr)
 +                    {
-+                        tileStartOut = out.size();
-+                        tileHasAny = true;
++                        do
++                        {
++                            const bool isExcluded = excludeRideId.has_value()
++                                && ((el->getType() == TileElementType::track
++                                     && el->asTrack()->getRideIndex() == *excludeRideId)
++                                    || (el->getType() == TileElementType::entrance
++                                        && el->asEntrance()->getRideIndex() == *excludeRideId));
++                            if (!isExcluded)
++                            {
++                                TileElement copy = *el;
++                                copy.setLastForTile(false);
++                                out.push_back(copy);
++                            }
++                        } while (!(el++)->isLastForTile());
 +                    }
-+                    TileElement copy = el;
-+                    copy.setLastForTile(false);
-+                    out.push_back(copy);
-+                }
 +
-+                if (el.isLastForTile())
-+                {
-+                    if (tileHasAny && out.size() > tileStartOut)
++                    if (out.size() == tileStartOut)
 +                    {
-+                        out.back().setLastForTile(true);
++                        out.push_back(defaultSurf);
 +                    }
-+                    tileHasAny = false;
++                    out.back().setLastForTile(true);
 +                }
 +            }
 +            return out;
@@ -638,7 +636,7 @@ index 0000000..96091ee
 +        const TileCoordsXY liveMapSize = live.mapSize;
 +        const CheatsState liveCheats = live.cheats;
 +        const ObjectEntryIndex entranceStyle = live.lastEntranceStyle != kObjectEntryIndexNull ? live.lastEntranceStyle : 0;
-+        std::vector<TileElement> scratchTiles = BuildScratchTiles(live.tileElements, includeParkTerrain, excludeRideId);
++        std::vector<TileElement> scratchTiles = BuildScratchTiles(includeParkTerrain, excludeRideId);
 +
 +        // Guard swaps into scratch GameState_t and restores live state unconditionally on return.
 +        ScratchGuard guard;

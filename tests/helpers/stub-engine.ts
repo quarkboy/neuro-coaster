@@ -1,5 +1,9 @@
 import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView, CoasterTuneOptions } from "../../packages/orchestrator/src/coaster/session.ts";
+import type { ColorTheme } from "../../packages/orchestrator/src/solver/color-themes.ts";
+import type { DecorateDensity, DecorateTargetType } from "../../packages/orchestrator/src/solver/scenery.ts";
+import type { GroundStyle, TerraformOperation } from "../../packages/orchestrator/src/solver/terraform.ts";
+import type { FurnishItemKind, FurnishTargetType } from "../../packages/orchestrator/src/solver/upkeep.ts";
 import type {
   ActionExecutionFeedback,
   CoasterDraftFeedback,
@@ -176,7 +180,7 @@ export class StubDirectorEngine implements DirectorEngine {
     stubProposal(2, "East lake ($600)", 20, 20),
   ];
 
-  commits: Array<{ item: string; choice: number; name?: string; priceTenths?: number }> = [];
+  commits: Array<{ item: string; choice: number; name?: string; priceTenths?: number; colorTheme?: ColorTheme }> = [];
   coasterEvents: string[] = [];
   coasterDraft: CoasterBuilderView | null = null;
   previews: number[] = [];
@@ -193,11 +197,16 @@ export class StubDirectorEngine implements DirectorEngine {
     if (category === "custom_coaster") {
       return [{ number: 1, label: "Wooden Roller Coaster (max 68ft)" }];
     }
+    if (category === "transport_ride") {
+      return [{ number: 1, label: "Monorail (2-station transport loop)" }];
+    }
     return [{ number: 1, label: "Merry-Go-Round", rideItem: this.world.research.inventedRides[0] }];
   }
   async proposeSites(
     _category: BuildCategory,
     option: BuildMenuOption | null,
+    _world: DirectorWorldView,
+    _opts?: { syncWithRideId?: number },
   ): Promise<{ itemName: string; proposals: SiteProposal[] }> {
     return { itemName: option?.label ?? "Path Expansion", proposals: this.proposals };
   }
@@ -217,6 +226,7 @@ export class StubDirectorEngine implements DirectorEngine {
       choice: proposal.choice,
       name: opts.name,
       priceTenths: opts.priceTenths,
+      ...(opts.colorTheme ? { colorTheme: opts.colorTheme } : {}),
     });
     if (menu.category === "custom_coaster") {
       this.coasterDraft = makeStubCoasterDraft({
@@ -291,11 +301,14 @@ export class StubDirectorEngine implements DirectorEngine {
   async finishCoaster(opts: {
     name: string;
     priceTenths?: number;
+    colorTheme?: ColorTheme;
     openImmediately: boolean;
     saveTd6?: boolean;
   }): Promise<CoasterDraftFeedback> {
     if (!this.coasterDraft) return { ok: false, message: "No active coaster draft." };
-    this.coasterEvents.push(`finish:${opts.name}:${opts.openImmediately}:${Boolean(opts.saveTd6)}`);
+    this.coasterEvents.push(
+      `finish:${opts.name}:${opts.openImmediately}:${Boolean(opts.saveTd6)}${opts.colorTheme ? `:${opts.colorTheme}` : ""}`,
+    );
     this.coasterDraft = null;
     return {
       ok: true,
@@ -319,6 +332,27 @@ export class StubDirectorEngine implements DirectorEngine {
   }
   async manageFinances(): Promise<ActionExecutionFeedback> {
     return { ok: true, message: "Finances updated." };
+  }
+  async furnishArea(opts: {
+    targetType: FurnishTargetType;
+    targetId?: number;
+    item: FurnishItemKind;
+  }): Promise<ActionExecutionFeedback> {
+    return { ok: true, message: `Furnished ${opts.targetType} with ${opts.item}.` };
+  }
+  async decorateArea(opts: {
+    targetType: DecorateTargetType;
+    targetId?: number;
+    style: string;
+    density: DecorateDensity;
+  }): Promise<ActionExecutionFeedback> {
+    return { ok: true, message: `Decorated ${opts.targetType} (${opts.style}, ${opts.density}).` };
+  }
+  async terraformZone(opts: {
+    zoneId: number;
+    operation: TerraformOperation;
+  }): Promise<ActionExecutionFeedback> {
+    return { ok: true, message: `Terraformed zone #${opts.zoneId} (${opts.operation}).` };
   }
   async focusCamera(opts: { targetType: string; targetId?: number }): Promise<ActionExecutionFeedback> {
     this.cameraFocuses.push({ targetType: opts.targetType, targetId: opts.targetId });

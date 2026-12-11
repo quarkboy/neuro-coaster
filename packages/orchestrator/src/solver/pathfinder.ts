@@ -49,6 +49,8 @@ export interface PathPlanOptions {
   blockedZIntervals?: Map<string, ZInterval[]>;
   /** When true, requires `start` tile to be a flat (non-sloped) path tile (e.g., walk-up stall front). */
   requireFlatStart?: boolean;
+  /** When true, allows 0-tile queue if entrance doorstep is already an existing reachable regular footpath. */
+  allowDirectQueueConnection?: boolean;
   maxIterations?: number;
 }
 
@@ -182,10 +184,14 @@ function canSupportPathAt(
   const tile = grid.get(tx, ty);
   if (!tile || !tile.owned) return false;
   if (blockedTiles?.has(`${tx},${ty}`)) return false;
-  if (tile.hasPath || tile.hasTrack || tile.hasEntrance || tile.hasScenery) return false;
+  if (tile.hasPath || tile.hasEntrance || tile.hasScenery) return false;
+  if (tile.hasTrack && (!tile.spans || tile.spans.length === 0)) return false;
 
   const pathLowZ = baseZ;
   const pathHighZ = baseZ + (slopeType === 1 ? CLEARANCE_Z + LAND_STEP : CLEARANCE_Z);
+  if (tile.hasTrack && !grid.isZRangeFree(tx, ty, pathLowZ, pathHighZ)) {
+    return false;
+  }
   if (overlapsBlockedZ(blockedZIntervals, tx, ty, pathLowZ, pathHighZ)) {
     return false;
   }
@@ -266,7 +272,7 @@ export function findPath(
 
   const initNodes: SearchNode[] = [];
   if (startTile.hasPath) {
-    if (options.isQueue) {
+    if (options.isQueue && !options.allowDirectQueueConnection) {
       return null;
     }
     if (!startTile.pathIsQueue && options.connectToAnyExistingPath) {
@@ -506,7 +512,8 @@ export function findPath(
         const nextKey = `${nx},${ny},${tr.exitZ},${nextRequiredDir ?? -1}`;
         if (closed.has(nextKey)) continue;
 
-        const zIntervalPenalty = options.blockedZIntervals?.has(`${nx},${ny}`) ? 0.8 : 0;
+        const zIntervalPenalty =
+          options.blockedZIntervals?.has(`${nx},${ny}`) || grid.get(nx, ny)?.hasTrack ? 0.8 : 0;
         const g = current.g + tr.stepCost + zIntervalPenalty;
         const existing = open.get(nextKey);
         if (!existing || g < existing.g) {

@@ -1,6 +1,6 @@
 import type { TileRect, TileXY, WorldXY } from "./coords.ts";
 import type { MapTilesWire } from "./map-codec.ts";
-import type { LoadedObjectSummary, TrackSegmentInfo } from "./state.ts";
+import type { LoadedObjectSummary, RideTrackPieceInfo, TrackSegmentInfo } from "./state.ts";
 
 export interface EngineActionCall {
   action: string;
@@ -95,7 +95,9 @@ export type QueryObjectType =
   | "footpath_addition"
   | "small_scenery"
   | "large_scenery"
-  | "scenery_group";
+  | "scenery_group"
+  | "terrain_surface"
+  | "terrain_edge";
 
 export interface GetObjectsParams {
   objectType: QueryObjectType;
@@ -121,6 +123,14 @@ export interface GetTrackSegmentsParams {
 
 export interface GetTrackSegmentsResult {
   segments: TrackSegmentInfo[];
+}
+
+export interface GetRideTracksParams {
+  rideId?: number;
+}
+
+export interface GetRideTracksResult {
+  pieces: RideTrackPieceInfo[];
 }
 
 /**

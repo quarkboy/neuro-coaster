@@ -8,6 +8,7 @@ import type {
 import type { BuildPlan, BuildStep } from "../solver/build-plan.ts";
 
 export type FocusSource = "manual" | "auto";
+export type RideInspectPage = "main" | "colour" | "measurements";
 
 /**
  * Why the stage is held: something is being carried out on it (`scripted`),
@@ -85,6 +86,9 @@ export interface Stage {
 
   /** Ends a scene of `performActions` calls: puts away what they left on screen. */
   settle?(): Promise<void>;
+
+  /** Opens a ride window on a chosen tab (`main`, `colour`, or `measurements`) for the audience. */
+  inspectRide?(rideId: number, page?: RideInspectPage, holdMs?: number, signal?: AbortSignal): Promise<void>;
 
   /**
    * Marks the stage as busy with something scripted (an open placement menu,
