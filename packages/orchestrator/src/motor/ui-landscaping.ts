@@ -123,6 +123,15 @@ export class UiLandscaping {
         }
 
         if (outcome === null) {
+          await this.operator.engine.run(async (s) => {
+            await this.operator.prepare(s);
+            for (const entry of TOOL_WINDOWS) {
+              if (await this.operator.inspect(entry.kind)) {
+                if (entry.kind === "scenery") this.selectedSceneryKey = null;
+                await this.operator.close(entry.kind, undefined, s);
+              }
+            }
+          }, signal).catch(() => {});
           await this.operator.engine.capture(false).catch(() => false);
           await this.fallbackStep(step, { index: i, total: steps.length, signal });
           const direct = (await this.client.executeBatch([step.call], true)).results[0] ?? {
@@ -192,7 +201,11 @@ export class UiLandscaping {
     }
     const spec = TOOL_WINDOWS.find((t) => t.kind === kind);
     if (!spec) throw new UiFlowError(`unknown tool window ${kind}`);
+    const alreadyOpen = (await op.inspect(kind)) !== null;
     await op.openFromToolbar(spec.toolbar, spec.kind, signal);
+    if (!alreadyOpen) {
+      await op.parkWindow(spec.kind, undefined, signal);
+    }
   }
 
   private async setToolSize(kind: MotorWindowKind, wanted: number, signal: AbortSignal): Promise<boolean> {
@@ -227,7 +240,7 @@ export class UiLandscaping {
       { x: cx, y: cy, z },
       (p) => p.type !== "none",
       signal,
-      { reach: 14 },
+      { reach: 14, strict: true },
     );
   }
 
@@ -410,12 +423,14 @@ export class UiLandscaping {
     const z = num(step.call.args.z) ?? step.z ?? 0;
     await op.engine.setPlacement(isSmall ? null : z);
     try {
-      const expectedPickType = isSmall ? "terrain" : "footpath";
       const spot = await op.findInWorld(
         { x: wx + TILE_SIZE / 2, y: wy + TILE_SIZE / 2, z },
-        (p) => (p.type === expectedPickType || p.type !== "none") && p.x === wx && p.y === wy,
+        (p) =>
+          (isSmall ? p.type === "terrain" || p.type === "scenery" : p.type === "footpath") &&
+          p.x === wx &&
+          p.y === wy,
         signal,
-        { reach: 16 },
+        { reach: 16, strict: true },
       );
       if (!spot) return null;
 

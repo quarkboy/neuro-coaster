@@ -9,10 +9,8 @@ import {
   type EngineActionResult,
   type MotorActionEntry,
   type MotorListItem,
-  type MotorSeeThrough,
   type MotorUiState,
   type MotorWindowKind,
-  type ScreenXY,
   type WorldXYZ,
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
@@ -20,8 +18,9 @@ import type { BuildPlan, BuildStep } from "../solver/build-plan.ts";
 import type { BuildStepContext, StagedBuild } from "../stage/stage.ts";
 import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
-import { num } from "./ui-operator.ts";
-import { distance, MOTOR_TIMING, panDurationMs } from "./trajectories.ts";
+import { num, UiFlowError } from "./ui-operator.ts";
+import { MOTOR_TIMING } from "./trajectories.ts";
+import { WorldSight } from "./world-sight.ts";
 
 /**
  * Real milliseconds the game is given to react to a click. Generous: the New
@@ -32,9 +31,6 @@ const REACT_MS = 2500;
 const PLACE_MS = 1200;
 /** A whole track design is one action, but a long one. */
 const DESIGN_PLACE_MS = 5000;
-
-/** Where a construction window is dragged to when the game opened it over the site. */
-const WINDOW_HOME: ScreenXY = { x: 2, y: 30 };
 
 /** Unit steps of the four directions, as the game orders them. */
 const DIRECTION_DELTA: ReadonlyArray<{ x: number; y: number }> = [
@@ -75,31 +71,6 @@ const DIRECTION_KEYS = ["direction_nw", "direction_ne", "direction_sw", "directi
 /** Its slope buttons, indexed by the game's own numbering: level, up, down. */
 const PITCH_KEYS = ["level", "slope_up", "slope_down"] as const;
 
-/** Things that stand on a tile and hide what is behind them. */
-const SOLID_TYPES: ReadonlySet<string> = new Set([
-  "ride",
-  "park_entrance",
-  "scenery",
-  "wall",
-  "large_scenery",
-  "banner",
-  "path_addition",
-]);
-
-/** The ones a turn of the view seldom gets rid of. */
-const SMALL_TYPES: ReadonlySet<string> = new Set(["scenery", "wall", "banner", "path_addition"]);
-
-/** Which see-through options take each kind of thing out of the way, best guess first. */
-const SEE_THROUGH_FOR: Record<string, readonly MotorSeeThrough[]> = {
-  ride: ["rides"],
-  park_entrance: ["rides"],
-  scenery: ["vegetation", "scenery"],
-  wall: ["scenery", "vegetation"],
-  large_scenery: ["scenery", "vegetation"],
-  banner: ["paths"],
-  path_addition: ["paths"],
-};
-
 /** One piece of footpath: its tile in world units, base height, and 0 for flat or 4 + the direction it rises in. */
 export interface PathPiece {
   x: number;
@@ -138,9 +109,6 @@ export function pitchFor(target: PathPiece, direction: number, height: number): 
   if (target.slope === (4 | ((direction + 2) & 3))) return target.z === height - PATH_STEP ? 2 : null;
   return null;
 }
-
-/** Thrown inside a gesture when the game's windows are not doing what the plan needs. */
-class UiFlowError extends Error {}
 
 function tileCentre(x: number, y: number, z: number): WorldXYZ {
   return { x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z };
@@ -182,11 +150,7 @@ export class UiBuild implements StagedBuild {
   /** Path pieces laid so far, by tile. */
   private readonly laid = new Map<string, PathPiece>();
   /** Tiles the plan builds on; what stands there is the build's own business, not an obstacle. */
-  private readonly ownTiles: ReadonlySet<string>;
-  /** View turns spent on getting obstacles out of the way. */
-  private turns = 0;
-  /** See-through options this build switched on, to switch off again. */
-  private readonly seeThrough: MotorSeeThrough[] = [];
+  private readonly worldSight: WorldSight;
   /** Path pieces that needed the pinned height because the path tools alone could not place them. */
   private pinnedPieces = 0;
 
@@ -202,7 +166,12 @@ export class UiBuild implements StagedBuild {
     this.choreographer = choreographer;
     this.client = client;
     this.plan = plan;
-    this.ownTiles = new Set(plan.footprint.map((t) => tileKey(t.x, t.y)));
+    const ownTiles = new Set(plan.footprint.map((t) => tileKey(t.x, t.y)));
+    this.worldSight = new WorldSight(engine, choreographer, {
+      keepOpen: KEEP_OPEN,
+      ownTiles,
+      maxTurns: MAX_TURNS,
+    });
   }
 
   /**
@@ -294,12 +263,12 @@ export class UiBuild implements StagedBuild {
       );
       this.pinnedPieces = 0;
     }
-    if (this.seeThrough.length > 0 && !this.abandoned && this.engine.animating) {
+    if (this.worldSight.hasActiveSeeThrough && !this.abandoned && this.engine.animating) {
       // Put the view back the way it was found.
       await this.engine
         .run(async (s) => {
           await this.engine.capture(true);
-          for (const option of this.seeThrough.splice(0)) await this.setSeeThrough(option, false, s);
+          await this.worldSight.restoreSeeThrough(s);
         })
         .catch(() => {});
     }
@@ -742,7 +711,7 @@ export class UiBuild implements StagedBuild {
       if (!(await engine.waitFor(async () => onTool(await engine.uiState()) || null, REACT_MS, signal))) return undefined;
     }
     const point = tileCentre(target.x, target.y, target.slope === 0 ? target.z : target.z + PATH_STEP / 2);
-    const { at } = await this.sight(point, true, signal);
+    const { at } = await this.worldSight.sight(point, signal, { strict: true });
     await engine.moveCursor(at, { targetWidth: 32 }, signal);
     // The tool looks through scenery to the land, as it does for a player; what counts is its preview.
     if (!(await this.previewMatches(target, signal))) return undefined;
@@ -767,7 +736,7 @@ export class UiBuild implements StagedBuild {
     const delta = DIRECTION_DELTA[start.direction]!;
     const centre = tileCentre(start.piece.x, start.piece.y, start.height);
     const point = { x: centre.x + delta.x * 10, y: centre.y + delta.y * 10, z: centre.z };
-    const { at, clear } = await this.sight(point, true, signal);
+    const { at, clear } = await this.worldSight.sight(point, signal, { strict: true });
     if (!clear) return false;
     await engine.moveCursor(at, { targetWidth: 24 }, signal);
     await engine.wait(MOTOR_TIMING.readPauseMs / 4, signal);
@@ -848,7 +817,7 @@ export class UiBuild implements StagedBuild {
     }
     await engine.setPlacement(target.z, target.slope);
     try {
-      const { at } = await this.sight(tileCentre(target.x, target.y, target.z), false, signal);
+      const { at } = await this.worldSight.sight(tileCentre(target.x, target.y, target.z), signal, { strict: false });
       const mark = await engine.actionMark();
       await engine.moveCursor(at, { targetWidth: 32, then: "click", holdMs: MOTOR_TIMING.quickPressMs }, signal);
       // A refusal is left to the planned action, which reports the reason properly.
@@ -880,7 +849,7 @@ export class UiBuild implements StagedBuild {
       }
       await this.need(() => engine.inspectWindow("footpath"), "footpath window", signal);
       // The game puts it wherever there is room, which is often right over the site.
-      await this.parkWindow("footpath", signal);
+      await this.worldSight.parkWindow("footpath", undefined, signal);
     }
 
     const selected = (ui: MotorUiState | null): boolean =>
@@ -911,22 +880,6 @@ export class UiBuild implements StagedBuild {
 
   // --- Shared gestures ---------------------------------------------------
 
-  /** Drags a window by its title bar to the left edge, where the construction windows live. */
-  private async parkWindow(kind: MotorWindowKind, signal: AbortSignal): Promise<void> {
-    const { engine } = this;
-    const w = await engine.inspectWindow(kind);
-    if (!w) return;
-    const dx = WINDOW_HOME.x - w.x;
-    const dy = WINDOW_HOME.y - w.y;
-    if (Math.abs(dx) <= 8 && Math.abs(dy) <= 8) return;
-    const grab = { x: w.x + Math.round(w.width / 2), y: w.y + 7 };
-    await engine.moveCursor(grab, { targetWidth: 12 }, signal);
-    await engine.cursorAction("press", {}, signal);
-    await engine.moveCursor({ x: grab.x + dx, y: grab.y + dy }, { targetWidth: 40 }, signal);
-    await engine.cursorAction("release", {}, signal);
-    await engine.wait(MOTOR_TIMING.releaseMs, signal);
-  }
-
   /** Clicks the rotate button of a window until the tool faces the planned way. */
   private async rotateTo(
     kind: MotorWindowKind,
@@ -954,139 +907,9 @@ export class UiBuild implements StagedBuild {
     throw new UiFlowError(`${kind} never reached direction ${direction}`);
   }
 
-  /** A screen point for a world position that a click can actually reach. */
-  private async aim(point: WorldXYZ, signal: AbortSignal): Promise<ScreenXY> {
-    let at = await this.choreographer.frameWorld(point, signal);
-    let cover = "a window";
-    let nudged = false;
-    for (let attempt = 0; at; attempt++) {
-      const seen = await this.engine.pick(at);
-      if (!seen || seen.overWorld) return { x: at.x, y: at.y };
-      cover = seen.window ?? "another window";
-      if (attempt >= 4) break;
-      if (seen.window === "error") {
-        // The game's own error bubble sits at the cursor and goes away by itself.
-        await this.engine.wait(600, signal);
-        continue;
-      }
-      if (seen.window && !KEEP_OPEN.has(seen.window)) {
-        // Some other window is in the way (the scenario's objective, a ride someone was looking at): close it.
-        if (!(await this.choreographer.clickWidget(seen.window, seen.windowNumber, "close", {}, signal))) break;
-        await this.engine.wait(MOTOR_TIMING.releaseMs, signal);
-        continue;
-      }
-      if (!seen.window && !nudged) {
-        // Often just the game's hover tooltip, which trails the cursor: going to the spot carries it away.
-        nudged = true;
-        await this.engine.moveCursor(at, { targetWidth: 32 }, signal);
-        await this.engine.wait(MOTOR_TIMING.releaseMs, signal);
-        continue;
-      }
-      // A window that has to stay: centre the view on the spot instead.
-      const screen = (await this.engine.worldToScreen([point]))?.screen;
-      const centre = screen ? { x: screen.width / 2, y: screen.height / 2 } : at;
-      if (distance(at, centre) < 4) break;
-      await this.engine.pan(point, panDurationMs(distance(at, centre), this.engine.speed), signal);
-      at = (await this.engine.worldToScreen([point]))?.points[0] ?? null;
-    }
-    throw new UiFlowError(at ? `spot is covered by ${cover.replace(/_/g, " ")}` : "spot cannot be brought on screen");
-  }
-
   private async hoverWorld(point: WorldXYZ, signal: AbortSignal): Promise<void> {
-    const { at } = await this.sight(point, false, signal);
+    const { at } = await this.worldSight.sight(point, signal, { strict: false });
     await this.engine.moveCursor(at, { targetWidth: 32 }, signal);
-  }
-
-  /**
-   * A screen point for a world position that can be seen as well as clicked.
-   * When something stands in front of it the view is turned, and when no turn
-   * helps the thing in the way is made see-through from the toolbar's view
-   * menu, as a player would. `strict` is for clicks that land on the ground or
-   * on a path: there the pixel has to show that very tile, so a hill in front
-   * counts too. `clear` is false when the spot stayed hidden.
-   */
-  private async sight(point: WorldXYZ, strict: boolean, signal: AbortSignal): Promise<{ at: ScreenXY; clear: boolean }> {
-    let at = await this.aim(point, signal);
-    let turnsHere = 0;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const blocker = await this.blocker(at, point, strict);
-      if (!blocker) return { at, clear: true };
-      // Trees and fences tend to be on every side; turning is for the big things, and for hills.
-      const turnable = !SMALL_TYPES.has(blocker);
-      if (turnable && turnsHere < 3 && this.turns < MAX_TURNS && (await this.turnView(signal))) {
-        turnsHere++;
-        this.turns++;
-        at = await this.aim(point, signal);
-        continue;
-      }
-      const shown = (await this.engine.uiState())?.seeThrough ?? {};
-      const option = (SEE_THROUGH_FOR[blocker] ?? []).find((o) => !shown[o]);
-      if (!option || !(await this.setSeeThrough(option, true, signal))) break;
-      at = await this.aim(point, signal);
-    }
-    return { at, clear: false };
-  }
-
-  /** What hides a world position at its screen point: a kind of object, `terrain`, or null when it is in plain view. */
-  private async blocker(at: ScreenXY, point: WorldXYZ, strict: boolean): Promise<string | null> {
-    const seen = await this.engine.pick(at);
-    if (!seen || seen.ghost) return null;
-    const key = seen.x === undefined || seen.y === undefined ? null : pieceKey(seen.x, seen.y);
-    const here = key !== null && key === pieceKey(point.x, point.y);
-    if (SOLID_TYPES.has(seen.type)) {
-      if (here) return null;
-      // Scenery on the build's own tiles is cleared by the build; a ride there is the one just placed, and it does hide things.
-      if (seen.type !== "ride" && key !== null && this.ownTiles.has(key)) return null;
-      return seen.type;
-    }
-    return strict && !here ? "terrain" : null;
-  }
-
-  /** One click on the toolbar's rotate button. */
-  private async turnView(signal: AbortSignal): Promise<boolean> {
-    const before = (await this.engine.uiState())?.rotation;
-    if (before === undefined) return false;
-    if (!(await this.choreographer.clickWidget("top_toolbar", undefined, "rotate_clockwise", {}, signal))) return false;
-    const turned = await this.engine.waitFor(
-      async () => {
-        const now = (await this.engine.uiState())?.rotation;
-        return now !== undefined && now !== before ? true : null;
-      },
-      REACT_MS,
-      signal,
-    );
-    return turned === true;
-  }
-
-  /** Ticks or unticks a see-through option in the toolbar's view menu: press the button, slide to the entry, let go. */
-  private async setSeeThrough(option: MotorSeeThrough, on: boolean, signal: AbortSignal): Promise<boolean> {
-    const { engine, choreographer } = this;
-    const isOn = async (): Promise<boolean> => (await engine.uiState())?.seeThrough[option] === true;
-    // The game clears these by itself when a construction window closes, so the list is only a hint.
-    const forget = (): void => {
-      const index = this.seeThrough.indexOf(option);
-      if (!on && index >= 0) this.seeThrough.splice(index, 1);
-    };
-    if ((await isOn()) === on) {
-      forget();
-      return true;
-    }
-    if (!(await choreographer.hoverWidget("top_toolbar", undefined, "view_menu", signal))) return false;
-    await engine.cursorAction("press", {}, signal);
-    try {
-      const open = await engine.waitFor(async () => (await engine.uiState())?.dropdown ?? null, REACT_MS, signal);
-      const entry = open ? await engine.locate({ kind: "dropdown", viewOption: option }) : null;
-      if (!entry) return false;
-      await this.hoverItem(entry, signal);
-      await engine.wait(MOTOR_TIMING.readPauseMs / 4, signal);
-    } finally {
-      await engine.cursorAction("release", {}).catch(() => {});
-    }
-    const done = await engine.waitFor(async () => ((await isOn()) === on ? true : null), REACT_MS, signal);
-    if (done !== true) return false;
-    if (on && this.seeThrough.indexOf(option) < 0) this.seeThrough.push(option);
-    forget();
-    return true;
   }
 
   private async hoverItem(item: MotorListItem, signal: AbortSignal): Promise<void> {

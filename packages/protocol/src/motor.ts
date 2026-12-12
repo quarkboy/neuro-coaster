@@ -265,6 +265,17 @@ export interface MotorPlacementParams {
 export const MOTOR_SEE_THROUGH = ["rides", "vehicles", "vegetation", "scenery", "paths", "supports"] as const;
 export type MotorSeeThrough = (typeof MOTOR_SEE_THROUGH)[number];
 
+export interface MotorConstructionPreview {
+  valid: boolean;
+  trackType: number;
+  direction: number;
+  x: number;
+  y: number;
+  z: number;
+  chainLift: boolean;
+  brakeSpeed: number;
+}
+
 export interface MotorUiState {
   captured: boolean;
   /** Main view rotation, 0-3. */
@@ -276,10 +287,14 @@ export interface MotorUiState {
   construction: {
     ride: number;
     direction: number;
+    state?: string;
     /** Waiting for a click that places the ride itself. */
     placing: boolean;
     /** Which hut the next click places, when in that mode. */
     hut: "entrance" | "exit" | null;
+    chainLift?: boolean;
+    brakeSpeed?: number;
+    preview?: MotorConstructionPreview | null;
   } | null;
   /** Present while a track design is being positioned. */
   trackPlace: { direction: number } | null;
@@ -363,6 +378,8 @@ export interface MotorLocateParams {
   sceneryObject?: number;
   /** `scenery`: locate the group tab owning the item instead of its grid tile. */
   tab?: boolean;
+  /** `dropdown`, while Ride Construction's special-track dropdown is open: `TrackElemType`. */
+  trackType?: number;
   /** Scroll the list so the entry can be clicked. */
   scroll?: boolean;
 }

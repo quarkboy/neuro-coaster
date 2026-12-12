@@ -221,6 +221,9 @@ export class UiManagement {
     try {
       await this.operator.engine.run(async (s) => {
         await this.operator.prepare(s);
+        if (await this.operator.inspect("ride_construction")) {
+          await this.operator.close("ride_construction", undefined, s);
+        }
         await this.openRide(rideId, s);
         await this.operator.selectTab("ride", rideId, RIDE_INSPECT_PAGE[page], s);
         if (holdMs > 0) {
@@ -791,7 +794,7 @@ export class UiManagement {
         targetPoint,
         (p) => p.type === "footpath" || p.type === "water" || p.type === "terrain",
         signal,
-        { reach: 16 },
+        { reach: 16, strict: true },
       );
       if (!spot) {
         return await placeDirectly();

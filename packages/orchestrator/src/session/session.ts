@@ -204,6 +204,7 @@ export function createSession(options: SessionOptions): Session {
             .catch((err) => log("session", `Event ${evt.event} failed: ${errorText(err)}`));
         }),
       );
+      await stage.dismissStartupWindows?.();
       await director.start(opts);
       camera.start();
       if (!headless) presence.start();

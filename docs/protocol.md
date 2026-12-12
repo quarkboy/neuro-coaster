@@ -1,4 +1,4 @@
-# Neuro-Coaster IPC Protocol (v12)
+# Neuro-Coaster IPC Protocol (v13)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
@@ -14,21 +14,21 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":12,"type":"req","id":1,"method":"ping","params":{}}
+{"v":13,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
 ```json
-{"v":12,"type":"res","id":1,"ok":true,"result":{...}}
+{"v":13,"type":"res","id":1,"ok":true,"result":{...}}
 ```
 Or on error:
 ```json
-{"v":12,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":13,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":12,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":13,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
@@ -86,8 +86,8 @@ These drive the virtual cursor, camera glides and native windows of the patched 
 | `motor_cancel` | `{}` | `{ cancelled: number[], cursor? }` | Stops the running path, pan and idle wander where they are. |
 | `motor_capture` | `{ enabled }` | `{ captured }` | While captured the virtual cursor is the game's pointer: the real mouse is ignored and `motor_cursor` clicks are real clicks. Needs motor API 2. Lapses 5 s after the last request of any kind. |
 | `motor_placement` | `{ z: number \| null, pathSlope? }` | `{ captured }` | Pins the height the construction tools build at, so nothing in front of the tile can take the click. `pathSlope` (footpaths) is 0 for flat or 4 + the slope direction. `null` unpins. |
-| `motor_ui_state` | `{}` | `{ state: MotorUiState \| null }` | Active tool (with its window's number), ride being constructed, track-design placement direction, selected path type, the Footpaths window's mode with its piece-by-piece position, direction, slope and preview piece, the Land tool's `size` and selected `surface`, the view's see-through options, the open dropdown with its entries (`text`, `value`, `checked`, `disabled`, `separator`), the open text prompt (`text`, `maxLength`), error bubble, view rotation, game speed. |
-| `motor_locate` | `{ kind, rideType?, rideObject?, name?, index?, id?, text?, value?, terrainSurface?, pathObject?, legacy?, viewOption?, sceneryType?, sceneryObject?, tab?, scroll? }` | `{ item }` | Rectangle of a New Ride entry, a track-design row, a staff-list or ride-list row (`id`), a Scenery tab (`tab: true`) or grid tile (`sceneryType` + `sceneryObject`), or a dropdown entry (by position, text/value, `terrainSurface`, footpath object, or the view menu's see-through option); `scroll` brings it into view first. |
+| `motor_ui_state` | `{}` | `{ state: MotorUiState \| null }` | Active tool (with its window's number), Ride Construction state/direction/chainLift/brakeSpeed and active piece `preview`, track-design placement direction, selected path type, the Footpaths window's mode with its piece-by-piece position, direction, slope and preview piece, the Land tool's `size` and selected `surface`, the view's see-through options, the open dropdown with its entries (`text`, `value`, `checked`, `disabled`, `separator`), the open text prompt (`text`, `maxLength`), error bubble, view rotation, game speed. |
+| `motor_locate` | `{ kind, rideType?, rideObject?, name?, index?, id?, text?, value?, terrainSurface?, pathObject?, legacy?, viewOption?, sceneryType?, sceneryObject?, tab?, trackType?, scroll? }` | `{ item }` | Rectangle of a New Ride entry, a track-design row, a staff-list or ride-list row (`id`), a Scenery tab (`tab: true`) or grid tile (`sceneryType` + `sceneryObject`), or a dropdown entry (by position, text/value, `terrainSurface`, `trackType` in Ride Construction special pieces, footpath object, or the view menu's see-through option); `scroll` brings it into view first. |
 | `motor_pick` | `{ x, y, entities? }` | `{ type, x?, y?, z?, ghost?, overWorld, window?, windowNumber?, ride?, entity?, entityType? }` | What the main view shows at a pixel (see-through things excluded, preview pieces flagged `ghost`; with `entities`, the ride or the guest or staff member there), whether a click there reaches the world, and which known window covers it if not. |
 | `motor_type_text` | `{ text }` | `{ typed }` | Replaces the contents of the game's open text prompt, as typing would; `false` if none is open. The caller clicks **OK** itself. Needs motor API 3. |
 | `motor_actions` | `{ after }` | `{ seq, entries: MotorActionEntry[] }` | Game actions that really ran since sequence number `after` (construction, landscaping, ride, staff, park, guest and game-speed actions; previews and ghosts are left out), each with its arguments, cost and error. This is how a click is confirmed. The plugin keeps the last 512. |

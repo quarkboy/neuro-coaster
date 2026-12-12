@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { AdCampaignType, ClearableItemFlag, MOTOR_WINDOW_KINDS, PeepPickupType, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
+import { AdCampaignType, ClearableItemFlag, MOTOR_WINDOW_KINDS, PeepPickupType, TrackElemType, TrackPlaceFlag, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import type { BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { PresenceDirector } from "../packages/orchestrator/src/director/presence-director.ts";
@@ -670,4 +670,390 @@ test("MotorStage performAreaSteps drives native clear_scenery, land, water, and 
   // Tool windows should be closed after settle().
   await stage.settle();
   assert.deepEqual(game.openKinds(), []);
+});
+
+test("WorldSight resolves covering windows, terrain rotation, and see-through visibility for scenery and guest world clicks", async () => {
+  // 1) Covering tool window: placing scenery under the docked Scenery window drags the window aside instead of clicking behind it.
+  {
+    const game = new FakeGame();
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+
+    const out = await stage.performAreaSteps(
+      [{ kind: "scenery", call: call("smallsceneryplace", { x: 32, y: 32, z: 0, direction: 0, object: 2, quadrant: 0 }), usesRide: false }],
+      false,
+    );
+    assert.equal(out.results[0]?.ok, true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.log.some((a) => a.action === "smallsceneryplace" && a.args?.x === 32 && a.args?.y === 32), true);
+    await stage.settle();
+  }
+
+  // 2) Terrain blocker (hill in front): rotates the view clockwise and places scenery through the window.
+  {
+    const game = new FakeGame();
+    game.occluders.push({ x: 160, y: 128, type: "terrain", rotations: [0], pickX: 160, pickY: 160 });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+
+    const out = await stage.performAreaSteps(
+      [{ kind: "scenery", call: call("smallsceneryplace", { x: 160, y: 128, z: 0, direction: 0, object: 2, quadrant: 0 }), usesRide: false }],
+      false,
+    );
+    assert.equal(out.results[0]?.ok, true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.rotation, 1);
+    assert.equal(game.clicks.includes("top_toolbar.rotate_clockwise"), true);
+    await stage.settle();
+  }
+
+  // 3) Occluding scenery/vegetation: toggles View menu -> vegetation see-through, places scenery, and settle() restores see-through.
+  {
+    const game = new FakeGame();
+    game.occluders.push({ x: 160, y: 128, type: "scenery", clearedBy: "vegetation", pickX: 160, pickY: 160 });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+
+    const out = await stage.performAreaSteps(
+      [{ kind: "scenery", call: call("smallsceneryplace", { x: 160, y: 128, z: 0, direction: 0, object: 2, quadrant: 0 }), usesRide: false }],
+      false,
+    );
+    assert.equal(out.results[0]?.ok, true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.seeThrough.vegetation, true);
+    await stage.settle();
+    assert.equal(game.seeThrough.vegetation, false);
+  }
+
+  // 4) Generic across any world click: guest window covering destination is dragged out of the way before dropping guest.
+  {
+    const game = new FakeGame();
+    game.windowSpawnPos.guest = { x: 140, y: 90 };
+    game.guests.push({ id: 9, name: "Bob", at: { x: 128, y: 128, z: 0 } });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+
+    const res = await stage.performActions(
+      [
+        call("peeppickup", { type: PeepPickupType.PICKUP, id: 9, x: -32768, y: 0, z: 0, playerId: 0 }),
+        call("peeppickup", { type: PeepPickupType.PLACE, id: 9, x: 192, y: 160, z: 0, playerId: 0 }),
+      ],
+      false,
+    );
+    assert.equal(res.results[0]?.ok, true);
+    assert.equal(res.results[1]?.ok, true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.guests[0]?.at.x, 192);
+    assert.equal(game.guests[0]?.at.y, 160);
+    await stage.settle();
+  }
+});
+
+test("MotorStage performAreaSteps drives native ride_construction track-builder for stations, pieces, specials, demolish, and huts", async () => {
+  const game = new FakeGame();
+  game.rides.push({ id: 5, name: "Neuro Coaster 1", price: [40, 0], status: 0, at: { x: 320, y: 160, z: 0 }, listPage: 0 });
+  const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+  await engine.init();
+  const stage = makeStageFrom(game, engine);
+
+  const steps: BuildStep[] = [
+    {
+      kind: "track",
+      tile: { x: 10, y: 5 },
+      z: 0,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 320, y: 160, z: 0, direction: 2, trackType: TrackElemType.BEGIN_STATION, trackPlaceFlags: 0, brakeSpeed: 0 }),
+      usesRide: true,
+    },
+    {
+      kind: "track",
+      tile: { x: 11, y: 5 },
+      z: 0,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 352, y: 160, z: 0, direction: 2, trackType: TrackElemType.END_STATION, trackPlaceFlags: 0, brakeSpeed: 0 }),
+      usesRide: true,
+    },
+    {
+      kind: "track",
+      tile: { x: 12, y: 5 },
+      z: 0,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 384, y: 160, z: 0, direction: 2, trackType: TrackElemType.UP_25, trackPlaceFlags: TrackPlaceFlag.CHAIN_LIFT, brakeSpeed: 0 }),
+      usesRide: true,
+    },
+    {
+      kind: "track",
+      tile: { x: 13, y: 5 },
+      z: 16,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 416, y: 160, z: 16, direction: 2, trackType: TrackElemType.FLAT, trackPlaceFlags: 0, brakeSpeed: 0 }),
+      usesRide: true,
+    },
+    {
+      kind: "track",
+      tile: { x: 14, y: 5 },
+      z: 16,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 448, y: 160, z: 16, direction: 2, trackType: TrackElemType.DOWN_25, trackPlaceFlags: 0, brakeSpeed: 0 }),
+      usesRide: true,
+    },
+    {
+      kind: "track",
+      tile: { x: 15, y: 5 },
+      z: 0,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 480, y: 160, z: 0, direction: 2, trackType: TrackElemType.LEFT_VERTICAL_LOOP, trackPlaceFlags: 0, brakeSpeed: 0 }),
+      usesRide: true,
+    },
+    {
+      kind: "track",
+      tile: { x: 16, y: 5 },
+      z: 0,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 512, y: 160, z: 0, direction: 2, trackType: TrackElemType.BRAKES, trackPlaceFlags: 0, brakeSpeed: 12 }),
+      usesRide: true,
+    },
+    {
+      kind: "track",
+      tile: { x: 17, y: 5 },
+      z: 0,
+      call: call("trackplace", { ride: 5, rideType: 52, x: 544, y: 160, z: 0, direction: 2, trackType: TrackElemType.RIGHT_QUARTER_TURN_1_TILE, trackPlaceFlags: 0, brakeSpeed: 0 }),
+      usesRide: true,
+    },
+    {
+      kind: "demolish",
+      tile: { x: 17, y: 5 },
+      z: 0,
+      call: call("trackremove", { x: 544, y: 160, z: 0, direction: 2, trackType: TrackElemType.RIGHT_QUARTER_TURN_1_TILE, sequence: 0 }),
+      usesRide: false,
+    },
+    {
+      kind: "entrance",
+      tile: { x: 11, y: 4 },
+      z: 0,
+      call: call("rideentranceexitplace", { ride: 5, x: 352, y: 128, direction: 1, station: 0, isExit: false }),
+      usesRide: true,
+    },
+    {
+      kind: "exit",
+      tile: { x: 11, y: 6 },
+      z: 0,
+      call: call("rideentranceexitplace", { ride: 5, x: 352, y: 192, direction: 3, station: 0, isExit: true }),
+      usesRide: true,
+    },
+  ];
+
+  const out = await stage.performAreaSteps(steps, true);
+  assert.equal(out.completedCount, steps.length);
+  assert.equal(out.results.every((r) => r.ok), true);
+  assert.deepEqual(game.direct, []);
+  assert.equal(game.log.filter((a) => a.action === "trackplace").length, 8);
+  assert.equal(game.log.filter((a) => a.action === "trackremove").length, 1);
+  assert.equal(game.log.filter((a) => a.action === "rideentranceexitplace").length, 2);
+  assert.equal(game.clicks.includes("ride_construction.slope_up"), true);
+  assert.equal(game.clicks.includes("ride_construction.chain_lift"), true);
+  assert.equal(game.clicks.includes("dropdown.Vertical Loop (Left)"), true);
+  assert.equal(game.clicks.includes("ride_construction.speed_up"), true);
+  assert.equal(game.clicks.includes("ride_construction.demolish"), true);
+  assert.equal(game.clicks.includes("ride_construction.entrance"), true);
+  assert.equal(game.clicks.includes("ride_construction.exit"), true);
+  await stage.settle();
+  assert.deepEqual(game.openKinds(), []);
+});
+
+test("MotorStage dismissStartupWindows closes OpenRCT2's startup park objective window", async () => {
+  const game = new FakeGame();
+  const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+  await engine.init();
+  const stage = makeStageFrom(game, engine);
+
+  await engine.openWindow({ kind: "park", tab: 5 });
+  assert.deepEqual(game.openKinds(), ["park"]);
+
+  await stage.dismissStartupWindows();
+  assert.equal(game.clicks.includes("park.close"), true);
+  assert.deepEqual(game.openKinds(), []);
+  assert.equal(engine.captured, false);
+
+  const clickCount = game.clicks.length;
+  await stage.dismissStartupWindows();
+  assert.equal(game.clicks.length, clickCount);
+});
+
+test("UiCoasterBuilder clicks exact 3-tile/5-tile curves and helices without banking widgets or closing ride_construction", async () => {
+  // 1) Coaster with banking: tight 3-tile turns, wide 5-tile turns, and banked helices never reopen or fall back.
+  {
+    const game = new FakeGame();
+    game.rides.push({ id: 6, name: "Tight & Wide", price: [40, 0], status: 0, at: { x: 320, y: 160, z: 0 }, listPage: 0 });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+
+    const steps: BuildStep[] = [
+      {
+        kind: "track",
+        tile: { x: 10, y: 5 },
+        z: 0,
+        call: call("trackplace", { ride: 6, rideType: 52, x: 320, y: 160, z: 0, direction: 2, trackType: TrackElemType.BEGIN_STATION, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 11, y: 5 },
+        z: 0,
+        call: call("trackplace", { ride: 6, rideType: 52, x: 352, y: 160, z: 0, direction: 2, trackType: TrackElemType.LEFT_QUARTER_TURN_3_TILES, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 12, y: 5 },
+        z: 0,
+        call: call("trackplace", { ride: 6, rideType: 52, x: 384, y: 160, z: 0, direction: 1, trackType: TrackElemType.RIGHT_BANKED_QUARTER_TURN_3_TILES, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 12, y: 6 },
+        z: 0,
+        call: call("trackplace", { ride: 6, rideType: 52, x: 384, y: 192, z: 0, direction: 2, trackType: TrackElemType.BANKED_LEFT_QUARTER_TURN_5_TILES, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 13, y: 6 },
+        z: 0,
+        call: call("trackplace", { ride: 6, rideType: 52, x: 416, y: 192, z: 0, direction: 1, trackType: TrackElemType.RIGHT_QUARTER_TURN_5_TILES, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 13, y: 7 },
+        z: 0,
+        call: call("trackplace", { ride: 6, rideType: 52, x: 416, y: 224, z: 0, direction: 2, trackType: TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_SMALL, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 14, y: 7 },
+        z: -32,
+        call: call("trackplace", { ride: 6, rideType: 52, x: 448, y: 224, z: -32, direction: 0, trackType: TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_LARGE, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+    ];
+
+    const out = await stage.performAreaSteps(steps, true);
+    assert.equal(out.completedCount, steps.length);
+    assert.equal(out.results.every((r) => r.ok), true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.clicks.includes("ride_construction.left_curve_small"), true);
+    assert.equal(game.clicks.includes("ride_construction.right_curve_small"), true);
+    assert.equal(game.clicks.includes("ride_construction.left_curve"), true);
+    assert.equal(game.clicks.includes("ride_construction.right_curve"), true);
+    assert.equal(game.clicks.includes("ride_construction.left_curve_large"), false);
+    assert.equal(game.clicks.includes("ride_construction.right_curve_large"), false);
+    assert.equal(game.clicks.includes("ride_construction.slope_down_steep"), true);
+    assert.equal(game.clicks.includes("ride_construction.slope_up_steep"), true);
+    assert.equal(game.clicks.includes("ride_construction.special_track_dropdown"), false);
+    assert.equal(game.clicks.filter((c) => c === "ride_construction.close").length, 0);
+
+    await stage.settle();
+    assert.deepEqual(game.openKinds(), []);
+  }
+
+  // 2) Non-banking coaster (bank_* widgets hidden & disabled): builds slopes and 3-tile/5-tile turns without falling back.
+  {
+    const game = new FakeGame();
+    game.hideBanking = true;
+    game.rides.push({ id: 7, name: "Junior Coaster", price: [40, 0], status: 0, at: { x: 320, y: 160, z: 0 }, listPage: 0 });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+
+    const steps: BuildStep[] = [
+      {
+        kind: "track",
+        tile: { x: 10, y: 5 },
+        z: 0,
+        call: call("trackplace", { ride: 7, rideType: 52, x: 320, y: 160, z: 0, direction: 2, trackType: TrackElemType.BEGIN_STATION, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 11, y: 5 },
+        z: 0,
+        call: call("trackplace", { ride: 7, rideType: 52, x: 352, y: 160, z: 0, direction: 2, trackType: TrackElemType.UP_25, trackPlaceFlags: TrackPlaceFlag.CHAIN_LIFT, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 12, y: 5 },
+        z: 16,
+        call: call("trackplace", { ride: 7, rideType: 52, x: 384, y: 160, z: 16, direction: 2, trackType: TrackElemType.LEFT_QUARTER_TURN_3_TILES, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 13, y: 5 },
+        z: 16,
+        call: call("trackplace", { ride: 7, rideType: 52, x: 416, y: 160, z: 16, direction: 1, trackType: TrackElemType.RIGHT_QUARTER_TURN_5_TILES, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+    ];
+
+    const out = await stage.performAreaSteps(steps, true);
+    assert.equal(out.completedCount, steps.length);
+    assert.equal(out.results.every((r) => r.ok), true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.clicks.includes("ride_construction.left_curve_small"), true);
+    assert.equal(game.clicks.includes("ride_construction.right_curve"), true);
+    assert.equal(game.clicks.filter((c) => c === "ride_construction.close").length, 0);
+
+    await stage.settle();
+    assert.deepEqual(game.openKinds(), []);
+  }
+
+  // 3) Quarter-helix-only coaster (Inverted / Compact Inverted): builds quarter banked helices via curve + bank + steep slope.
+  {
+    const game = new FakeGame();
+    game.quarterHelixOnly = true;
+    game.rides.push({ id: 8, name: "Inverted Coaster", price: [40, 0], status: 0, at: { x: 320, y: 160, z: 0 }, listPage: 0 });
+    const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
+    await engine.init();
+    const stage = makeStageFrom(game, engine);
+
+    const steps: BuildStep[] = [
+      {
+        kind: "track",
+        tile: { x: 10, y: 5 },
+        z: 0,
+        call: call("trackplace", { ride: 8, rideType: 3, x: 320, y: 160, z: 0, direction: 2, trackType: TrackElemType.BEGIN_STATION, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 11, y: 5 },
+        z: 0,
+        call: call("trackplace", { ride: 8, rideType: 3, x: 352, y: 160, z: 0, direction: 2, trackType: TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+      {
+        kind: "track",
+        tile: { x: 12, y: 5 },
+        z: -16,
+        call: call("trackplace", { ride: 8, rideType: 3, x: 384, y: 160, z: -16, direction: 1, trackType: TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP, trackPlaceFlags: 0, brakeSpeed: 0 }),
+        usesRide: true,
+      },
+    ];
+
+    const out = await stage.performAreaSteps(steps, true);
+    assert.equal(out.completedCount, steps.length);
+    assert.equal(out.results.every((r) => r.ok), true);
+    assert.deepEqual(game.direct, []);
+    assert.equal(game.clicks.includes("ride_construction.left_curve"), true);
+    assert.equal(game.clicks.includes("ride_construction.right_curve"), true);
+    assert.equal(game.clicks.includes("ride_construction.slope_down_steep"), true);
+    assert.equal(game.clicks.includes("ride_construction.slope_up_steep"), true);
+    assert.equal(game.clicks.includes("ride_construction.special_track_dropdown"), false);
+    assert.equal(game.clicks.filter((c) => c === "ride_construction.close").length, 0);
+
+    await stage.settle();
+    assert.deepEqual(game.openKinds(), []);
+  }
 });

@@ -214,6 +214,17 @@ const CLOSE_BRAKE_RUN_TILES = 2;
 const MIN_SECTIONS_TO_CLOSE = 2;
 /** A dueling near-miss outranks every spatial attractor. */
 const DUEL_STAR_SCORE = 80;
+/** Default launch speed value applied to station-launched coasters (matches ~50 mph on LIM Launched). */
+const DEFAULT_LAUNCH_OPTION = 22;
+
+function isStationLaunchMode(code: number): boolean {
+  return (
+    code === RideMode.POWERED_LAUNCH ||
+    code === RideMode.POWERED_LAUNCH_PASSTHROUGH ||
+    code === RideMode.POWERED_LAUNCH_BLOCK_SECTIONED ||
+    code === RideMode.LIM_POWERED_LAUNCH
+  );
+}
 
 /** World Z units to feet, as the game displays heights. */
 function zToFeet(z: number): number {
@@ -339,6 +350,7 @@ export class CoasterDraftSession {
     this.sections = [stationSection];
     this.head = head;
     this.modeCode = site.spec.defaultMode;
+    this.launchSpeedMph = isStationLaunchMode(site.spec.defaultMode) ? DEFAULT_LAUNCH_OPTION : 30;
     this.liftSpeedMph = Math.max(site.spec.liftSpeedMin, site.spec.liftSpeedDefault);
     this.numCarsPerTrain = clamp(4, site.spec.minCarsPerTrain, site.spec.maxCarsPerTrain);
     this.clearanceOpts = { maxHeightAboveGroundZ: maxTrackHeightZ(site.spec) };
@@ -405,6 +417,12 @@ export class CoasterDraftSession {
     }
     if (opts.colorTheme !== undefined) {
       configCalls.push(...buildRideAppearanceCalls(rideId, opts.colorTheme, originColorSeed(site.origin)));
+    }
+    if (isStationLaunchMode(site.spec.defaultMode)) {
+      configCalls.push({
+        action: "ridesetsetting",
+        args: { ride: rideId, setting: RideSetSetting.OPERATION, value: DEFAULT_LAUNCH_OPTION },
+      });
     }
     await deps.client.executeBatch(configCalls, false);
 
@@ -600,7 +618,9 @@ export class CoasterDraftSession {
     const seenSigs = new Set<string>();
     for (const macro of ranked) {
       if (found.length >= MAX_MACRO_OPTIONS) break;
-      if (macro.minEntrySpeedMph && this.lastSim.headSpeedMph < macro.minEntrySpeedMph) continue;
+      if (!this.spec.flags.poweredTrains && macro.minEntrySpeedMph && this.lastSim.headSpeedMph < macro.minEntrySpeedMph) {
+        continue;
+      }
 
       const walked = walkMacroElement(this.head, macro, this.deps.segmentsByType);
       if (!walked || !this.fitsAndCanStillClose(grid, walked)) continue;
@@ -1260,7 +1280,11 @@ export class CoasterDraftSession {
     const finishName = opts.name.trim().slice(0, 32) || this.rideName;
     this.rideName = finishName;
 
-    const statusCode = opts.openImmediately ? RideStatus.OPEN : RideStatus.TESTING;
+    const statusCode = opts.openImmediately
+      ? RideStatus.OPEN
+      : this.spec.flags.noTestMode
+        ? RideStatus.CLOSED
+        : RideStatus.TESTING;
     const appearanceCalls = opts.colorTheme ? buildRideAppearanceCalls(this.rideId, opts.colorTheme, originColorSeed(this.origin)) : [];
     const syncCalls: EngineActionCall[] = this.deps.syncPartner
       ? [

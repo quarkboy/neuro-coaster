@@ -154,8 +154,8 @@ Each row gives the arguments (required ones in bold), the immediate result, and 
 
 | Action | Arguments | Result on acceptance | Then |
 |---|---|---|---|
-| `inspect_park` | **`topic`**: `finances`, `guests`, `rides`, `staff`, `research`, `scenario`, `zones` | "Inspecting rides." | The report (§5.2). |
-| `start_build` | **`category`**: `gentle_ride`, `thrill_ride`, `shop_stall`, `facilities`, `prebuilt_coaster`, `custom_coaster`, `transport_ride`, `path_expansion`; `item_number` ≥ 1; `sync_with_ride_id` | Without `item_number`: "Listing thrill_ride options." With it: "Scanning candidate sites for Twist." | Without: the numbered catalog (§5.3). With: a placement menu (§5.4), or "No valid build sites found for Twist." |
+| `inspect_park` | **`topic`**: `finances`, `guests`, `rides`, `staff`, `research`, `scenario`, `zones`; `page` ≥ 1 | "Inspecting rides." | The report (§5.2), paginated for long `rides`, `staff`, `research`, or `zones` lists. |
+| `start_build` | **`category`**: `gentle_ride`, `thrill_ride`, `shop_stall`, `facilities`, `prebuilt_coaster`, `custom_coaster`, `transport_ride`, `path_expansion`; `item_number` ≥ 1; `page` ≥ 1; `sync_with_ride_id` | Without `item_number`: "Listing thrill_ride options." With it: "Scanning candidate sites for Twist." | Without: the numbered catalog (§5.3), paginated when > 12 items. With: a placement menu (§5.4), or "No valid build sites found for Twist." |
 | `update_ride` | **`ride_id`**; `status`: `open`, `close`, `test`; `price_dollars` 0 to 50; `name` | "Updating ride #3." | "Updated ride #3." or "Ride #3 update failed: ..." |
 | `demolish_ride` | **`ride_id`** | "Demolishing ride #3." | "Demolished ride #3." or the failure. |
 | `manage_staff` | **`action`**: `hire_handyman`, `hire_mechanic`, `hire_security`, `hire_entertainer`, `fire`; `staff_id`; `zone_id` ≥ 1 | "Executing staff action hire_mechanic." | "Hired a new Mechanic and assigned park patrol zones." / "Hired a new Mechanic patrolling West Sector." / "Fired staff #12." or the failure. |
@@ -168,7 +168,7 @@ Each row gives the arguments (required ones in bold), the immediate result, and 
 
 Checks beyond the schema:
 
-- `start_build`: `shop_stall` covers food/drink/souvenir stalls while `facilities` covers Toilets, Information Kiosks, ATMs and First Aid. `sync_with_ride_id` is only allowed with `custom_coaster` and must name an existing ride. An unknown `item_number` is refused, and the catalog is sent as context so the next try can pick a real number. `path_expansion` has no catalog and needs no `item_number`.
+- `start_build`: `shop_stall` covers food/drink/souvenir stalls while `facilities` covers Toilets, Information Kiosks, ATMs and First Aid. When omitting `item_number`, optional `page` (default `1`, 12 items per page) pages large catalogs while keeping global `item_number`s so any listed item can be selected directly. `sync_with_ride_id` is only allowed with `custom_coaster` and must name an existing ride. An unknown `item_number` is refused, and the catalog is sent as context so the next try can pick a real number. `path_expansion` has no catalog and needs no `item_number`.
 - `update_ride`: at least one of `status`, `price_dollars`, `name`.
 - `manage_staff`: `staff_id` is required for `fire`; `zone_id` is allowed only on hire. Without `zone_id`, patrol zones are balanced automatically across unpinned staff; with `zone_id`, the hired staff member is pinned to that zone's patrol area.
 - `manage_finances`: at least one argument. `loan_delta_dollars` is a change, positive to borrow and negative to repay. `ride_id` is required when `ad_campaign` is `ride_voucher` (targeting an existing ride) and disallowed for other campaigns.

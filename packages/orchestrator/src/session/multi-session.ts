@@ -554,6 +554,7 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
         );
       }
 
+      await sharedStage.dismissStartupWindows?.();
       await Promise.all(agents.map((agent) => agent.director.start(opts)));
       camera.start();
       if (!headless) presence.start();

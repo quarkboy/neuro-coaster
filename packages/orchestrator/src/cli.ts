@@ -26,6 +26,7 @@ Options:
   --versus                Enable Twin-Neuro ("Neuro vs. Evil") concurrent play in the same park
   --mock                  Use built-in deterministic MockDirector instead of external Neuro SDK
   --mock-evil             Use built-in MockDirector for Evil Neuro (implies --versus)
+  --coaster-demo          Run MockDirector with the coaster_demo playbook (builds custom coasters right away)
   --agent-id=<id>         Agent ID when running single/attached instance (default "neuro")
   --agent-name=<name>     Agent display name (default "Neuro")
   --attach                Connect to an already-running OpenRCT2 plugin instead of launching OpenRCT2
@@ -59,6 +60,7 @@ const FLAGS = {
   versus: { type: "boolean" },
   mock: { type: "boolean" },
   "mock-evil": { type: "boolean" },
+  "coaster-demo": { type: "boolean" },
   "agent-id": { type: "string" },
   "agent-name": { type: "string" },
   attach: { type: "boolean" },
@@ -147,6 +149,7 @@ async function runConsoleCommand(flags: Flags): Promise<void> {
   const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
   const ipcPort = intFlag(flags, "ipc-port");
   const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
+  const coasterDemo = flags["coaster-demo"] ?? false;
   const mock = flags.mock ?? !flags.sdk;
   const mockEvil = Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"]));
   const config = buildConfigFromFlags(flags);
@@ -163,6 +166,7 @@ async function runConsoleCommand(flags: Flags): Promise<void> {
       headless,
       versus,
       mock,
+      mockPlaybook: coasterDemo ? "coaster_demo" : "balanced",
       mockEvil,
       neuroWsUrl: config.neuroSdkWsUrl,
       evilWsUrl: flags["evil-sdk"] ?? "ws://127.0.0.1:8001",
@@ -215,7 +219,8 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
   const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
   const attachOnly = flags.attach ?? false;
   const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
-  const mock = flags.mock ?? false;
+  const coasterDemo = flags["coaster-demo"] ?? false;
+  const mock = flags.mock ?? (coasterDemo && !flags.sdk);
   const mockEvil = Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"]));
   const config = buildConfigFromFlags(flags);
 
@@ -244,6 +249,7 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
       headless,
       versus,
       mock,
+      mockPlaybook: coasterDemo ? "coaster_demo" : "balanced",
       mockEvil,
       neuroWsUrl: config.neuroSdkWsUrl,
       evilWsUrl: flags["evil-sdk"] ?? "ws://127.0.0.1:8001",

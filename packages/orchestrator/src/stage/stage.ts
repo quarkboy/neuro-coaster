@@ -87,6 +87,9 @@ export interface Stage {
   /** Ends a scene of `performActions` calls: puts away what they left on screen. */
   settle?(): Promise<void>;
 
+  /** Closes scenario-startup windows (such as the Park Objective window) before play begins. */
+  dismissStartupWindows?(signal?: AbortSignal): Promise<void>;
+
   /**
    * Executes staged landscaping / drafting steps through native windows when
    * possible, falling back to `presentBuildStep` + direct actions per step.

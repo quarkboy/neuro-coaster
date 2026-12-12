@@ -16,6 +16,7 @@ import { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
 import type { Rng } from "./trajectories.ts";
 import { UiBuild } from "./ui-builder.ts";
+import { COASTER_BUILDER_ACTIONS, UiCoasterBuilder } from "./ui-coaster-builder.ts";
 import { UiLandscaping } from "./ui-landscaping.ts";
 import { UiManagement } from "./ui-management.ts";
 import { UiOperator } from "./ui-operator.ts";
@@ -68,6 +69,7 @@ export class MotorStage extends BaseStage {
   private readonly onNote: (message: string) => void;
   private readonly management: UiManagement;
   private readonly landscaping: UiLandscaping;
+  private readonly coaster: UiCoasterBuilder;
 
   constructor(client: IpcClient, engine: MotorEngine, options: MotorStageOptions = {}) {
     super(options);
@@ -80,6 +82,12 @@ export class MotorStage extends BaseStage {
     const operator = new UiOperator(engine, this.choreographer);
     this.management = new UiManagement(operator, client, this.onNote);
     this.landscaping = new UiLandscaping(
+      operator,
+      client,
+      (step, ctx) => this.presentBuildStep(step, ctx),
+      this.onNote,
+    );
+    this.coaster = new UiCoasterBuilder(
       operator,
       client,
       (step, ctx) => this.presentBuildStep(step, ctx),
@@ -131,6 +139,28 @@ export class MotorStage extends BaseStage {
     return this.management.settle();
   }
 
+  async dismissStartupWindows(signal?: AbortSignal): Promise<void> {
+    if (!this.engine.available) return;
+    const release = this.hold("startup");
+    try {
+      await this.engine.run(async (s) => {
+        if (!(await this.engine.inspectWindow("park"))) return;
+        const captured = this.engine.canCapture && this.engine.animating ? await this.engine.capture(true) : false;
+        try {
+          await this.choreographer.closeWindow("park", undefined, s);
+        } finally {
+          if (captured) await this.engine.capture(false).catch(() => false);
+        }
+      }, signal);
+    } catch {
+      if (await this.engine.inspectWindow("park").catch(() => null)) {
+        await this.engine.closeWindow("park").catch(() => false);
+      }
+    } finally {
+      release();
+    }
+  }
+
   async performAreaSteps(
     steps: readonly BuildStep[],
     stopOnError: boolean,
@@ -153,8 +183,12 @@ export class MotorStage extends BaseStage {
       }
       return { results, completedCount };
     }
-    const release = this.hold("landscaping");
+    const hasCoaster = steps.some((s) => COASTER_BUILDER_ACTIONS.has(s.call.action));
+    const release = this.hold(hasCoaster ? "coaster builder" : "landscaping");
     try {
+      if (hasCoaster) {
+        return await this.coaster.performSteps(steps, stopOnError, signal);
+      }
       return await this.landscaping.performSteps(steps, stopOnError, signal);
     } finally {
       release();

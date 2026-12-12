@@ -1,9 +1,9 @@
 diff --git a/src/openrct2/scripting/NeuroCoaster.cpp b/src/openrct2/scripting/NeuroCoaster.cpp
 new file mode 100644
-index 0000000..8f3944c
+index 0000000..a3a6af2
 --- /dev/null
 +++ b/src/openrct2/scripting/NeuroCoaster.cpp
-@@ -0,0 +1,1054 @@
+@@ -0,0 +1,1069 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -468,6 +468,18 @@ index 0000000..8f3944c
 +
 +        const bool noInversions = rideEntry != nullptr && rideEntry->flags.has(RideEntryFlag::noInversions);
 +        const bool noBanked = rideEntry != nullptr && rideEntry->flags.has(RideEntryFlag::noBankedTrack);
++        bool poweredTrains = false;
++        if (rideEntry != nullptr)
++        {
++            for (const auto& car : rideEntry->Cars)
++            {
++                if (car.flags.has(CarEntryFlag::isPowered) || car.poweredAcceleration > 0)
++                {
++                    poweredTrains = true;
++                    break;
++                }
++            }
++        }
 +
 +        JSValue supportedTrackTypes = JS_NewArray(ctx);
 +        uint32_t trackArrIdx = 0;
@@ -534,6 +546,9 @@ index 0000000..8f3944c
 +                || groups.get(EnumValue(TrackGroup::helixUpBankedHalf))
 +                || groups.get(EnumValue(TrackGroup::helixDownBankedQuarter))
 +                || groups.get(EnumValue(TrackGroup::helixUpBankedQuarter)));
++        SetBool(ctx, flags, "poweredTrains", poweredTrains);
++        SetBool(ctx, flags, "upInclineRequiresLift", rtd.flags.has(RtdFlag::upInclineRequiresLift));
++        SetBool(ctx, flags, "noTestMode", rtd.flags.has(RtdFlag::noTestMode));
 +        JS_SetPropertyStr(ctx, out, "flags", flags);
 +
 +        return out;

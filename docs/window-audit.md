@@ -97,10 +97,11 @@ by the orchestrator automatically, so Neuro has no say in them.
   - Rotate the design *(we use it)* — `rotate`
   - Mirror the design — `mirror`
 - **Ride construction**
-  - Build this piece — `construct`
   - Place the entrance *(we use it)* — `entrance`
   - Place the exit *(we use it)* — `exit`
   - Rotate *(we use it)* — `rotate`
+  - Increase brake or booster target speed — `speed_up`
+  - Decrease brake or booster target speed — `speed_down`
 - **Footpaths**
   - Path surface *(we use it)* — `footpath_type`
   - Queue surface *(we use it)* — `queue_type`
@@ -144,7 +145,6 @@ Parts of keyed windows that have no key or no playbook:
 - **Guests list:** Finding a guest's row (the list has no locator yet; a guest window is opened by a click in the park).
 - **New ride:** The Research page's funding controls (the same ones are keyed in the Research and Finances windows).
 - **Track designs:** The filter box.
-- **Ride construction:** The track builder: piece shape, slope, banking, chain lift, special pieces, previous/next and demolish. Planned for Phase 2; prebuilt designs are placed whole until then.
 - **Land:** Square patches raise, lower and paint through the Land window; non-square zone surface paints fall back to direct action.
 - **Scenery:** Typing into the filter box; tab switching and grid selection locate objects directly.
 - **Map:** The scenario editor's map size, land rights and entrance tools.
@@ -578,10 +578,36 @@ Opened by: Creating a ride, or Construction in its window.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
-| `construct` | Build this piece |  | button | setting | `trackplace` |  |  |  |
+| `left_curve_very_small` | Sharp left turn |  | button | setting | `trackplace` | add_element |  |  |
+| `left_curve_small` | Small left turn |  | button | setting | `trackplace` | add_element |  |  |
+| `left_curve` | Medium left turn |  | button | setting | `trackplace` | add_element |  |  |
+| `left_curve_large` | Wide left turn |  | button | setting | `trackplace` | add_element |  |  |
+| `straight` | Straight track |  | button | setting | `trackplace` | add_element |  |  |
+| `right_curve_large` | Wide right turn |  | button | setting | `trackplace` | add_element |  |  |
+| `right_curve` | Medium right turn |  | button | setting | `trackplace` | add_element |  |  |
+| `right_curve_small` | Small right turn |  | button | setting | `trackplace` | add_element |  |  |
+| `right_curve_very_small` | Sharp right turn |  | button | setting | `trackplace` | add_element |  |  |
+| `special_track_dropdown` | Special track pieces (station, loops, helices, brakes) |  | dropdown | setting | `trackplace` | add_element |  |  |
+| `slope_down_vertical` | Vertical down slope |  | button | setting | `trackplace` | add_element |  |  |
+| `slope_down_steep` | Steep down slope |  | button | setting | `trackplace` | add_element |  |  |
+| `slope_down` | Gentle down slope |  | button | setting | `trackplace` | add_element |  |  |
+| `level` | Level track |  | button | setting | `trackplace` | add_element |  |  |
+| `slope_up` | Gentle up slope |  | button | setting | `trackplace` | add_element |  |  |
+| `slope_up_steep` | Steep up slope |  | button | setting | `trackplace` | add_element |  |  |
+| `slope_up_vertical` | Vertical up slope |  | button | setting | `trackplace` | add_element |  |  |
+| `chain_lift` | Chain lift hill |  | toggle | setting | `trackplace` | add_element |  |  |
+| `bank_left` | Bank left |  | button | setting | `trackplace` | add_element |  |  |
+| `bank_straight` | No roll / level banking |  | button | setting | `trackplace` | add_element |  |  |
+| `bank_right` | Bank right |  | button | setting | `trackplace` | add_element |  |  |
+| `construct` | Build this piece |  | button | setting | `trackplace` | add_element |  |  |
+| `demolish` | Demolish the last track piece |  | button | setting | `trackremove` | undo_elements |  |  |
+| `previous_section` | Step back along the track |  | button | nav |  |  |  |  |
+| `next_section` | Step forward along the track |  | button | nav |  |  |  |  |
 | `entrance` | Place the entrance |  | button | tool | `rideentranceexitplace` |  | Builds place the planned entrance with it. |  |
 | `exit` | Place the exit |  | button | tool | `rideentranceexitplace` |  | Builds place the planned exit with it. |  |
-| `rotate` | Rotate |  | button | setting |  |  | Flat rides are turned to the planned direction. |  |
+| `rotate` | Rotate |  | button | setting |  |  | Flat rides and initial stations are turned to the planned direction. |  |
+| `speed_up` | Increase brake or booster target speed |  | button | setting | `trackplace` |  |  |  |
+| `speed_down` | Decrease brake or booster target speed |  | button | setting | `trackplace` |  |  |  |
 
 ### Footpaths (`footpath`)
 

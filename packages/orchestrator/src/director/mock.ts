@@ -1,6 +1,8 @@
 import type net from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 
+export type MockPlaybook = "balanced" | "coaster_demo";
+
 export interface MockDirectorOptions {
   port?: number;
   host?: string;
@@ -9,7 +11,11 @@ export interface MockDirectorOptions {
   loop?: boolean;
   /** When true, includes a `custom_coaster` build sequence in the deterministic plan. */
   customCoaster?: boolean;
+  /** Playbook profile: `"balanced"` (default park build) or `"coaster_demo"` (fast custom coaster showcase). */
+  playbook?: MockPlaybook;
 }
+
+const DEMO_THEMES = ["neon", "classic", "pastel", "goth", "wood"] as const;
 
 export interface MockDirectorStats {
   actionsSent: number;
@@ -65,6 +71,7 @@ export class MockDirector {
   private readonly thinkMs: number;
   private readonly stepIntervalMs: number;
   private readonly loop: boolean;
+  private readonly playbook: MockPlaybook;
 
   private wss: WebSocketServer | null = null;
   private sockets = new Set<WebSocket>();
@@ -95,6 +102,7 @@ export class MockDirector {
   private loopBuildOffsets = new Map<string, number>();
   private coasterFixAttempts = 0;
   private coasterAddAttempts = 0;
+  private coasterDemoThemeIdx = 0;
 
   private readonly queue: PlanStep[];
   private queueIdx = 0;
@@ -115,31 +123,42 @@ export class MockDirector {
     this.thinkMs = options.thinkMs ?? 0;
     this.stepIntervalMs = options.stepIntervalMs ?? 80;
     this.loop = options.loop ?? false;
-    this.queue = [
-      { type: "browse", category: "gentle_ride" },
-      { type: "build", category: "gentle_ride", itemNumber: 1 },
-      { type: "browse", category: "shop_stall" },
-      { type: "build", category: "shop_stall", itemNumber: 1 },
-      { type: "hire", action: "hire_handyman" },
-      { type: "hire", action: "hire_mechanic" },
-      { type: "browse", category: "thrill_ride" },
-      { type: "build", category: "thrill_ride", itemNumber: 1 },
-      { type: "loan", deltaDollars: 8000 },
-      { type: "browse", category: "prebuilt_coaster" },
-      { type: "build", category: "prebuilt_coaster", itemNumber: 1 },
-      ...(options.customCoaster
-        ? ([
+    this.playbook = options.playbook ?? "balanced";
+    this.queue =
+      this.playbook === "coaster_demo"
+        ? [
+            { type: "loan", deltaDollars: 15000 },
             { type: "browse", category: "custom_coaster" },
             { type: "build", category: "custom_coaster", itemNumber: 1 },
-          ] satisfies PlanStep[])
-        : []),
-      // Once there are rides and paths worth it: a way across the park, then the park's upkeep and looks.
-      { type: "browse", category: "transport_ride" },
-      { type: "build", category: "transport_ride", itemNumber: 1 },
-      { type: "furnish", item: "benches_and_bins" },
-      { type: "decorate", density: "light" },
-      { type: "ad", campaign: "park_ads" },
-    ];
+            { type: "hire", action: "hire_mechanic" },
+            { type: "furnish", item: "benches_and_bins" },
+            { type: "decorate", density: "light" },
+          ]
+        : [
+            { type: "browse", category: "gentle_ride" },
+            { type: "build", category: "gentle_ride", itemNumber: 1 },
+            { type: "browse", category: "shop_stall" },
+            { type: "build", category: "shop_stall", itemNumber: 1 },
+            { type: "hire", action: "hire_handyman" },
+            { type: "hire", action: "hire_mechanic" },
+            { type: "browse", category: "thrill_ride" },
+            { type: "build", category: "thrill_ride", itemNumber: 1 },
+            { type: "loan", deltaDollars: 8000 },
+            { type: "browse", category: "prebuilt_coaster" },
+            { type: "build", category: "prebuilt_coaster", itemNumber: 1 },
+            ...(options.customCoaster
+              ? ([
+                  { type: "browse", category: "custom_coaster" },
+                  { type: "build", category: "custom_coaster", itemNumber: 1 },
+                ] satisfies PlanStep[])
+              : []),
+            // Once there are rides and paths worth it: a way across the park, then the park's upkeep and looks.
+            { type: "browse", category: "transport_ride" },
+            { type: "build", category: "transport_ride", itemNumber: 1 },
+            { type: "furnish", item: "benches_and_bins" },
+            { type: "decorate", density: "light" },
+            { type: "ad", campaign: "park_ads" },
+          ];
   }
 
   /** True once the opening playbook has been played through and its last action has reported back. */
@@ -326,11 +345,21 @@ export class MockDirector {
         const num = this.buildSeq++;
         this.hasActiveForce = false;
         this.awaitingBuildComplete = true;
-        this.sendAction("finish_coaster", {
-          name: `Mock Custom ${num}`,
-          open_immediately: true,
-          save_td6: true,
-        });
+        if (this.playbook === "coaster_demo") {
+          const colorTheme = DEMO_THEMES[this.coasterDemoThemeIdx++ % DEMO_THEMES.length];
+          this.sendAction("finish_coaster", {
+            name: `Neuro Coaster ${num}`,
+            color_theme: colorTheme,
+            open_immediately: true,
+            save_td6: true,
+          });
+        } else {
+          this.sendAction("finish_coaster", {
+            name: `Mock Custom ${num}`,
+            open_immediately: true,
+            save_td6: true,
+          });
+        }
         return;
       }
 
@@ -343,7 +372,13 @@ export class MockDirector {
         .filter((x): x is { choice: number; text: string } => x !== null);
 
       const closeOpt = optionLines.find((o) => /Close circuit/i.test(o.text));
-      if (closeOpt && (sections >= 2 || !optionLines.some((o) => o !== closeOpt))) {
+      const minSectionsBeforeClose = this.playbook === "coaster_demo" ? 4 : 2;
+      if (
+        closeOpt &&
+        (sections >= minSectionsBeforeClose ||
+          this.coasterAddAttempts >= 8 ||
+          !optionLines.some((o) => o !== closeOpt))
+      ) {
         this.hasActiveForce = false;
         this.sendAction("add_element", { step_id: stepId, choice: closeOpt.choice });
         return;
@@ -366,7 +401,13 @@ export class MockDirector {
           ? (pool.find((o) => /lift/i.test(o.text)) ?? pool[0])
           : sections === 1
             ? (pool.find((o) => /drop/i.test(o.text)) ?? pool[0])
-            : (pool.find((o) => /hill|turn|loop|banked/i.test(o.text)) ?? pool[0]);
+            : this.playbook === "coaster_demo"
+              ? sections === 2
+                ? (pool.find((o) => /loop|corkscrew|hill|airtime/i.test(o.text)) ??
+                  pool.find((o) => /turn|banked/i.test(o.text)) ??
+                  pool[0])
+                : (pool.find((o) => /turn|banked|hill|helix/i.test(o.text)) ?? pool[0])
+              : (pool.find((o) => /hill|turn|loop|banked/i.test(o.text)) ?? pool[0]);
 
       this.hasActiveForce = false;
       this.sendAction("add_element", { step_id: stepId, choice: pick?.choice ?? 1 });
@@ -410,6 +451,23 @@ export class MockDirector {
 
   private enqueueLoopWave(): void {
     const cycle = this.loopCycle++;
+    if (this.playbook === "coaster_demo") {
+      const available = this.catalogCounts.get("custom_coaster") ?? 0;
+      const prevOffset = this.loopBuildOffsets.get("custom_coaster") ?? 1;
+      const nextItem = available > 0 ? (prevOffset % available) + 1 : 1;
+      this.loopBuildOffsets.set("custom_coaster", nextItem);
+      this.queue.push({ type: "browse", category: "custom_coaster" });
+      this.queue.push({ type: "build", category: "custom_coaster", itemNumber: nextItem });
+      this.queue.push({ type: "focus", targetType: "ride" });
+      if (cycle % 2 === 0) this.queue.push({ type: "ad", campaign: "park_ads" });
+      if (cycle % 3 === 1 && this.loopHires < 4) {
+        this.loopHires++;
+        this.queue.push({ type: "hire", action: "hire_mechanic" });
+      }
+      if (cycle % 2 === 1) this.queue.push({ type: "decorate", density: "medium" });
+      return;
+    }
+
     const topics: ReadonlyArray<"rides" | "guests" | "finances"> = ["rides", "guests", "finances"];
     this.queue.push({ type: "inspect", topic: topics[cycle % topics.length] });
 

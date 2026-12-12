@@ -13,6 +13,7 @@ import {
 import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
+import { UiFlowError, WorldSight, type WorldSightOptions } from "./world-sight.ts";
 
 /** Real milliseconds the game is given to react to a click (open a window, show a dropdown). */
 const REACT_MS = 2500;
@@ -32,8 +33,7 @@ const OPERATOR_WINDOWS: readonly MotorWindowKind[] = [
   "new_campaign",
 ];
 
-/** Thrown inside a flow when the game's windows are not doing what it needs. */
-export class UiFlowError extends Error {}
+export { UiFlowError };
 
 export interface OpenWindow {
   kind: MotorWindowKind;
@@ -87,12 +87,14 @@ export function resultOf(entry: MotorActionEntry): EngineActionResult {
 export class UiOperator {
   readonly engine: MotorEngine;
   readonly choreographer: Choreographer;
+  readonly sight: WorldSight;
   /** Windows opened by flows and not closed yet, oldest first. */
   private readonly opened: OpenWindow[] = [];
 
   constructor(engine: MotorEngine, choreographer: Choreographer) {
     this.engine = engine;
     this.choreographer = choreographer;
+    this.sight = new WorldSight(engine, choreographer);
   }
 
   /** Whether the game can be operated this way right now. */
@@ -100,14 +102,19 @@ export class UiOperator {
     return this.engine.canOperate && this.engine.animating;
   }
 
-  /** Whether any flow left a window open. */
+  /** Whether any flow left a window open or changed a view option. */
   get hasOpenWindows(): boolean {
-    return this.opened.length > 0;
+    return this.opened.length > 0 || this.sight.hasActiveSeeThrough;
   }
 
   private remember(kind: MotorWindowKind, number?: number): void {
     if (this.opened.some((w) => w.kind === kind && w.number === number)) return;
     this.opened.push(number === undefined ? { kind } : { kind, number });
+  }
+
+  /** Registers an externally opened window so `settle()` / `dropEverything()` cleans it up. */
+  trackWindow(kind: MotorWindowKind, number?: number): void {
+    this.remember(kind, number);
   }
 
   private forget(kind: MotorWindowKind, number?: number): void {
@@ -280,7 +287,7 @@ export class UiOperator {
     kind: MotorWindowKind,
     number: number | undefined,
     key: string,
-    entry: Pick<MotorLocateParams, "index" | "text" | "value" | "terrainSurface">,
+    entry: Pick<MotorLocateParams, "index" | "text" | "value" | "terrainSurface" | "viewOption" | "trackType">,
     signal: AbortSignal,
   ): Promise<boolean> {
     const { engine, choreographer } = this;
@@ -351,31 +358,43 @@ export class UiOperator {
     return shown;
   }
 
+  /** Drags an open window by its title bar to the left-edge dock. */
+  parkWindow(kind: MotorWindowKind, number: number | undefined, signal: AbortSignal): Promise<void> {
+    return this.sight.parkWindow(kind, number, signal);
+  }
+
   /**
-   * Looks for a pixel near a world position where a click would land on what
-   * `accept` wants, and that no window covers. Null when there is none.
+   * Resolves a screen pixel near `point` where a world click lands on what
+   * `accept` wants: moves or closes covering windows, rotates the view past
+   * terrain/buildings, and toggles see-through options when needed.
    */
   async findInWorld(
     point: WorldXYZ,
     accept: (picked: NonNullable<Awaited<ReturnType<MotorEngine["pick"]>>>) => boolean,
     signal: AbortSignal,
-    options: { entities?: boolean; reach?: number } = {},
+    options: { entities?: boolean; reach?: number; strict?: boolean; keepOpen?: ReadonlySet<MotorWindowKind> } = {},
   ): Promise<ScreenXY | null> {
-    const at = await this.choreographer.frameWorld(point, signal);
-    if (!at) return null;
-    const reach = options.reach ?? 24;
-    const offsets: ScreenXY[] = [{ x: 0, y: 0 }];
-    for (const r of [reach / 3, (reach * 2) / 3, reach]) {
-      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1]] as const) {
-        offsets.push({ x: Math.round(dx * r), y: Math.round(dy * r) });
-      }
+    try {
+      const res = await this.sight.sight(point, signal, {
+        accept,
+        entities: options.entities,
+        reach: options.reach ?? 24,
+        strict: options.strict ?? false,
+        keepOpen: options.keepOpen,
+      });
+      return res.clear ? res.at : null;
+    } catch (err) {
+      if (err instanceof UiFlowError) return null;
+      throw err;
     }
-    for (const offset of offsets) {
-      const spot = { x: at.x + offset.x, y: at.y + offset.y };
-      const picked = await this.engine.pick(spot, options.entities ? { entities: true } : {});
-      if (picked && picked.overWorld && accept(picked)) return spot;
-    }
-    return null;
+  }
+
+  /** Resolves occlusion/visibility around `point` and clicks it when clear. */
+  async clickWorld(point: WorldXYZ, signal: AbortSignal, options: WorldSightOptions = {}): Promise<ScreenXY | null> {
+    const res = await this.sight.sight(point, signal, options);
+    if (!res.clear) return null;
+    await this.clickAt(res.at, signal);
+    return res.at;
   }
 
   /** Clicks a spot of the main view with the plain pointer. */
@@ -393,14 +412,17 @@ export class UiOperator {
   }
 
   /**
-   * Closes everything the flows opened, newest first, each by its X, and
-   * gives the mouse back. Used when a scene is over.
+   * Restores any see-through view options enabled during the scene, closes
+   * everything the flows opened (newest first), and gives the mouse back.
    */
   async settle(signal?: AbortSignal): Promise<void> {
     if (!this.engine.canCapture) return;
     try {
-      if (this.opened.length > 0 && this.engine.animating && !signal?.aborted) {
+      if ((this.opened.length > 0 || this.sight.hasActiveSeeThrough) && this.engine.animating && !signal?.aborted) {
         await this.engine.capture(true);
+        if (this.sight.hasActiveSeeThrough) {
+          await this.sight.restoreSeeThrough(signal);
+        }
         for (const w of [...this.opened].reverse()) {
           await this.close(w.kind, w.number, signal);
         }
@@ -415,7 +437,12 @@ export class UiOperator {
   /** Closes what is left without ceremony. Safe at any time, including after an abort. */
   async dropEverything(): Promise<void> {
     const left = this.opened.splice(0).reverse();
+    this.sight.resetBudget();
     try {
+      if (this.sight.hasActiveSeeThrough && this.engine.animating) {
+        await this.engine.capture(true).catch(() => false);
+        await this.sight.restoreSeeThrough().catch(() => {});
+      }
       for (const kind of OPERATOR_WINDOWS) {
         if (await this.engine.inspectWindow(kind)) await this.engine.closeWindow(kind);
       }

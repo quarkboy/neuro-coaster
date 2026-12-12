@@ -17,6 +17,7 @@
     "audit:windows": "node scripts/window-audit.ts",
     "bench": "node packages/orchestrator/src/cli.ts bench --days=5",
     "console": "node packages/orchestrator/src/cli.ts console",
+    "demo:coaster": "node packages/orchestrator/src/cli.ts watch --mock --coaster-demo --think-ms=1200",
     "start": "node packages/orchestrator/src/cli.ts"
   },
   "dependencies": {

@@ -6,7 +6,7 @@ OpenRCT2 (`v0.5.7`) + Neuro SDK v1 integration allowing Neuro-sama (or Gary / bu
 
 New here? [docs/overview.md](docs/overview.md) explains the project in plain language.
 
-See [PLAN.md](PLAN.md) for the architecture and design, the per-phase plans in [docs/](docs/) for what each milestone built ([phase 3](docs/phase-3-plan.md)), [docs/development-guide.md](docs/development-guide.md) for the code map and how to extend it, [docs/neuro-integration.md](docs/neuro-integration.md) for the actions, prompts and replies on the Neuro side, and [docs/protocol.md](docs/protocol.md) for the plugin IPC protocol.
+See [PLAN.md](PLAN.md) for the architecture and design, the per-phase plans in [docs/](docs/) for what each milestone built ([phase 3](docs/phase-3-plan.md)), [docs/development-guide.md](docs/development-guide.md) for the code map and how to extend it, [docs/neuro-integration.md](docs/neuro-integration.md) for the actions, prompts and replies on the Neuro side, [docs/coaster-compatibility.md](docs/coaster-compatibility.md) for the 44-coaster builder compatibility matrix, and [docs/protocol.md](docs/protocol.md) for the plugin IPC protocol.
 
 ## Prerequisites
 
@@ -59,6 +59,12 @@ Play with the deterministic local director without an external Neuro SDK server:
 npm start -- watch --mock
 ```
 
+Or launch directly into a **Custom Roller Coaster Showcase** (opens a loan, picks a tracked coaster, drafts lift/drop/elements piece-by-piece in `COASTER_BUILDER`, closes the circuit, runs `coaster_simulate`, themes & opens it):
+
+```bash
+npm run demo:coaster
+```
+
 ### 3. Remote Stream Control Console
 
 Start the web console on its own so you can remotely configure, **Start / Stop / Restart** OpenRCT2, **Pause / Resume**, and switch **1x / 2x / 4x / 8x** simulation speeds from any browser:
@@ -88,6 +94,7 @@ Run `npm start -- help` for all options. Common flags:
 - `--scenario=<path>`: Path to a `.SC6` / `.park` scenario file
 - `--sdk=<ws://...>`: Neuro SDK WebSocket URL (default `ws://127.0.0.1:8000`)
 - `--mock`: Use built-in deterministic `MockDirector`
+- `--coaster-demo`: Use `MockDirector`'s `coaster_demo` playbook (goes straight to building custom roller coasters; also selectable in the Stream Console UI under **Playbook -> Custom Coaster Demo**)
 - `--console-host=<ip>`: Streamer Web Console bind address (default `127.0.0.1`; set `0.0.0.0` or `CONSOLE_HOST` for remote access)
 - `--console-port=<port>`: Streamer Web Console port (default `4185`)
 - `--console-token=<tok>`: Optional bearer token (or `CONSOLE_TOKEN`) protecting `/api/*` and `/ws`
@@ -118,10 +125,10 @@ When running `console`, `watch`, or `headless`:
   - `solver/`: pure planners that turn a grid into `BuildPlan`s (sites, A\* paths, flat rides, `.td6` coasters, path extensions, furnishing, scenery, terraforming, colour themes)
   - `coaster/`: the custom coaster builder: macro element catalog, 3D return-to-station router, diagnostics and fixes, station sites, the live `CoasterDraftSession`, spatial attractors, dueling helpers and the two-station transport route planner
   - `stage/`: camera, tile highlight, and build pacing (headless and GUI implementations)
-  - `motor/`: the virtual cursor: kinematics, the serialized `MotorEngine`, gesture `Choreographer`, `MotorStage`, `UiBuild` (rides, stalls, prebuilt designs, paths), `UiManagement` (ride, staff, guest, and money windows), `UiLandscaping` (`clear_scenery`, `land`, `water`, and `scenery` windows), and `controls.ts`, the registry of window controls behind `npm run audit:windows`
+  - `motor/`: the virtual cursor: kinematics, the serialized `MotorEngine`, gesture `Choreographer`, `MotorStage`, `WorldSight` (generic window/terrain/scenery occlusion & visibility handling), `UiBuild` (rides, stalls, prebuilt designs, paths), `UiManagement` (ride, staff, guest, and money windows), `UiLandscaping` (`clear_scenery`, `land`, `water`, and `scenery` windows), `UiCoasterBuilder` (`ride_construction` track-builder window for `COASTER_BUILDER`), and `controls.ts`, the registry of window controls behind `npm run audit:windows`
   - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine (`live-engine.ts` facade over `live/`), build executor, auto-camera, `MockDirector`
   - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
 - `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
 - `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator), and the `neuroMotor` self-test plugin
 - `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests; shared fixtures in `tests/helpers/`
-- `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the IPC protocol, per-phase plans, and the generated window audit
+- `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the custom coaster compatibility guide, the IPC protocol, per-phase plans, and the generated window audit

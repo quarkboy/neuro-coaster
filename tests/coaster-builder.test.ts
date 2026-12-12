@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
+import { MockDirector } from "../packages/orchestrator/src/director/mock.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
+import { createSession } from "../packages/orchestrator/src/session/session.ts";
 import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
 import { parseTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
@@ -373,4 +375,49 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
       "Scrapped draft ride should be completely removed from the park",
     );
   });
+});
+
+test("MockDirector coaster_demo playbook builds, closes, and opens a custom roller coaster on Crazy Castle", async () => {
+  const config = loadConfig();
+  const mock = new MockDirector({
+    port: 0,
+    thinkMs: 0,
+    stepIntervalMs: 60,
+    loop: false,
+    playbook: "coaster_demo",
+  });
+  await mock.start();
+
+  const session = createSession({
+    config,
+    headless: true,
+    neuroWsUrl: mock.getWsUrl(),
+    ipcRequestTimeoutMs: 20_000,
+    launch: {
+      userDataPath: path.resolve(config.rootDir, "run/test-coaster-demo-user"),
+      ipcPort: 19874,
+      hostPort: 11915,
+    },
+    settings: { autoPauseOnModal: false },
+  });
+
+  try {
+    await session.connect();
+    await session.startDirector({ waitForNeuro: true });
+
+    const deadline = Date.now() + 35_000;
+    let opened: Array<{ id: number; name: string; status: string }> = [];
+    while (Date.now() < deadline) {
+      const rides = await session.ipc.getRides();
+      opened = rides.filter((r) => r.name.startsWith("Neuro Coaster") && r.status === "open");
+      if (opened.length >= 1) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    assert.ok(opened.length >= 1, `Expected an opened Neuro Coaster, stats=${JSON.stringify(mock.getStats())}`);
+    assert.equal(mock.getStats().actionsRejected, 0, `Unexpected rejected action: ${mock.getStats().lastError ?? ""}`);
+  } finally {
+    await session.close();
+    await mock.close();
+  }
 });

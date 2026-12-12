@@ -89,7 +89,7 @@ interface NeuroMotorApi {
   capture(enabled: boolean): boolean;
   setPlacement(options?: { z?: number; pathSlope?: number }): void;
   uiState(): MotorUiState;
-  locate(kind: string, query: Omit<MotorLocateParams, "kind">): MotorListItem | null;
+  locate(kind: string, query: Omit<MotorLocateParams, "kind"> & { trackType?: number }): MotorListItem | null;
   pick(
     point: ScreenXY & { entities?: boolean },
   ): Omit<MotorPickResult, "overWorld" | "window"> & { overWorld?: boolean; window?: string };
@@ -569,6 +569,7 @@ export function motorLocate(params: Partial<MotorLocateParams>): MotorLocateResu
     "terrainSurface",
     "sceneryType",
     "sceneryObject",
+    "trackType",
   ] as const) {
     const value = optionalFinite(params[key], key);
     if (value !== undefined) query[key] = value;

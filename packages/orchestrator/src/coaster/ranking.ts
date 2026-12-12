@@ -18,10 +18,20 @@ const FAST_MPH = 20;
 const HAS_HEIGHT_Z = 8;
 
 function score(m: MacroElementDef, s: RankingState): number {
-  // Straight out of the station: get up a lift (or a launch) first.
+  // Straight out of the station: if station-launched at speed, head into hills/elements; otherwise climb or power out.
   if (s.userSections === 0) {
+    if (s.headSpeedMph >= FAST_MPH) {
+      if (m.category === "hill") return 115;
+      if (m.category === "inversion") return 110;
+      if (m.id.startsWith("banked_")) return 105;
+      if (m.category === "straight") return 95;
+      if (m.category === "turn") return 85;
+      if (m.category === "helix") return 80;
+      return 30;
+    }
     if (m.category === "lift") return m.id === "lift_medium" ? 120 : m.id === "lift_short" ? 115 : 105;
-    if (m.id === "booster_run") return 95;
+    if (m.id === "booster_3") return 95;
+    if (m.category === "hill") return 88;
     if (m.category === "straight") return 80;
     if (m.category === "turn") return 70;
     return 10;

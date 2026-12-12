@@ -279,6 +279,12 @@ export function renderConsoleHtml(): string {
         <option value="false">Neuro SDK</option>
       </select>
     </label>
+    <label id="wrap-playbook" class="setup-field">Playbook
+      <select id="cfg-playbook" onchange="launchDirty = true">
+        <option value="balanced">Balanced Park</option>
+        <option value="coaster_demo">Custom Coaster Demo</option>
+      </select>
+    </label>
     <label id="wrap-sdk" class="setup-field" style="display:none;">SDK URL
       <input id="cfg-sdk" type="text" style="min-width:170px;" oninput="launchDirty = true" />
     </label>
@@ -312,7 +318,6 @@ export function renderConsoleHtml(): string {
     </div>
     <div class="row">
       <button onclick="override({type:'open_park'})">Open Park</button>
-      <button onclick="override({type:'toggle_pause'})">Toggle Pause</button>
       <button onclick="override({type:'hire_handyman'})">+ Handyman</button>
       <button onclick="override({type:'hire_mechanic'})">+ Mechanic</button>
     </div>
@@ -325,15 +330,6 @@ export function renderConsoleHtml(): string {
       <label class="toggle"><span>Auto-Director Camera</span><input id="t-cam" type="checkbox" onchange="saveSettings()" /></label>
       <label class="toggle"><span>In-Window Retro HUD</span><input id="t-hud" type="checkbox" onchange="saveSettings()" /></label>
       <label class="toggle"><span>Auto-Pause in Placement</span><input id="t-autopause" type="checkbox" onchange="saveSettings()" /></label>
-      <label class="toggle">
-        <span>Simulation Speed</span>
-        <select id="t-speed" onchange="saveSettings()">
-          <option value="1">1x (Normal)</option>
-          <option value="2">2x (Fast)</option>
-          <option value="3">4x (Turbo)</option>
-          <option value="4">8x (Hyper)</option>
-        </select>
-      </label>
       <label class="toggle">
         <span>Cursor Speed</span>
         <span class="slider">
@@ -352,6 +348,9 @@ export function renderConsoleHtml(): string {
       <input id="nudge-input" type="text" placeholder="Send stream hint / nudge to Neuro..." />
       <button class="primary" type="submit">Send</button>
     </form>
+    <div class="row">
+      <button type="button" onclick="nudgeCustomCoaster()">Nudge: Build Custom Coaster</button>
+    </div>
     <div id="active-menu" style="margin-top:12px"></div>
   </section>
 
@@ -434,6 +433,7 @@ async function unlockToken(e) {
 function syncSetupSdkVisibility() {
   const useMock = document.getElementById('cfg-mock').value === 'true';
   const versus = document.getElementById('cfg-versus').value === 'true';
+  document.getElementById('wrap-playbook').style.display = useMock ? '' : 'none';
   document.getElementById('wrap-sdk').style.display = useMock ? 'none' : '';
   document.getElementById('wrap-evil-sdk').style.display = !useMock && versus ? '' : 'none';
 }
@@ -443,6 +443,7 @@ function readLaunchPatch() {
   const headless = document.getElementById('cfg-headless').value === 'true';
   const versus = document.getElementById('cfg-versus').value === 'true';
   const mock = document.getElementById('cfg-mock').value === 'true';
+  const mockPlaybook = document.getElementById('cfg-playbook').value;
   const neuroWsUrl = document.getElementById('cfg-sdk').value.trim();
   const evilWsUrl = document.getElementById('cfg-evil-sdk').value.trim();
   return {
@@ -450,10 +451,25 @@ function readLaunchPatch() {
     headless,
     versus,
     mock,
+    mockPlaybook,
     mockEvil: mock,
     ...(neuroWsUrl ? { neuroWsUrl } : {}),
     ...(evilWsUrl ? { evilWsUrl } : {}),
   };
+}
+
+async function nudgeCustomCoaster() {
+  const sel = document.getElementById('nudge-agent');
+  const agentId = currentState && currentState.multiAgent ? sel.value : undefined;
+  await apiFetch('/api/nudge', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: "Build a custom roller coaster! Start with start_build(category='custom_coaster'), add a lift hill, drops, hills or loops, close the circuit, and open it.",
+      ...(agentId ? { agentId } : {}),
+    }),
+  });
+  showNotice('Sent custom coaster nudge.', false);
 }
 
 async function gameAction(action) {
@@ -527,11 +543,12 @@ function renderStreamDeck(state) {
       document.getElementById('cfg-headless').value = String(!!stream.config.headless);
       document.getElementById('cfg-versus').value = String(!!stream.config.versus);
       document.getElementById('cfg-mock').value = String(!!stream.config.mock);
+      document.getElementById('cfg-playbook').value = stream.config.mockPlaybook || 'balanced';
       document.getElementById('cfg-sdk').value = stream.config.neuroWsUrl || '';
       document.getElementById('cfg-evil-sdk').value = stream.config.evilWsUrl || '';
       syncSetupSdkVisibility();
     }
-    for (const id of ['cfg-scenario', 'cfg-headless', 'cfg-versus', 'cfg-mock', 'cfg-sdk', 'cfg-evil-sdk']) {
+    for (const id of ['cfg-scenario', 'cfg-headless', 'cfg-versus', 'cfg-mock', 'cfg-playbook', 'cfg-sdk', 'cfg-evil-sdk']) {
       document.getElementById(id).disabled = !editable;
     }
 
@@ -757,7 +774,6 @@ function render(state) {
   document.getElementById('t-cam').checked = !!state.settings.autoCamera;
   document.getElementById('t-hud').checked = !!state.settings.hudVisible;
   document.getElementById('t-autopause').checked = !!state.settings.autoPauseOnModal;
-  document.getElementById('t-speed').value = String(state.settings.gameSpeed);
 
   const menuEl = document.getElementById('active-menu');
   if (state.activeCoasterDraft) {
@@ -818,7 +834,6 @@ async function saveSettings(motorMoved) {
       autoCamera: document.getElementById('t-cam').checked,
       hudVisible: document.getElementById('t-hud').checked,
       autoPauseOnModal: document.getElementById('t-autopause').checked,
-      gameSpeed: Number(document.getElementById('t-speed').value),
       ...(motorMoved ? { motorSpeed: Number(slider.value) } : {}),
     }),
   });

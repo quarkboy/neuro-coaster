@@ -86,10 +86,10 @@ index 18d6d2c..0ad281c 100644
                          break;
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.cpp b/src/openrct2-ui/scripting/NeuroMotor.cpp
 new file mode 100644
-index 0000000..78d8c67
+index 0000000..a1cf472
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.cpp
-@@ -0,0 +1,1849 @@
+@@ -0,0 +1,1883 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -938,6 +938,16 @@ index 0000000..78d8c67
 +                return Windows::ResearchOpen();
 +            case WindowClass::constructRide:
 +                return Windows::NewRideOpen();
++            case WindowClass::rideConstruction:
++            {
++                if (!id.has_value() || *id < 0 || *id >= static_cast<int32_t>(RideId::GetNull().ToUnderlying()))
++                    return nullptr;
++                auto* ride = GetRide(RideId::FromUnderlying(static_cast<uint16_t>(*id)));
++                if (ride == nullptr)
++                    return nullptr;
++                RideConstructionStart(*ride);
++                return windowMgr->FindByClass(WindowClass::rideConstruction);
++            }
 +            case WindowClass::footpath:
 +                return Windows::FootpathOpen();
 +            case WindowClass::parkInformation:
@@ -1550,14 +1560,34 @@ index 0000000..78d8c67
 +
 +        if (windowMgr->FindByClass(WindowClass::rideConstruction) != nullptr)
 +        {
++            const auto info = Windows::NeuroMotorRideConstructionState();
 +            JSValue construction = JS_NewObject(ctx);
-+            SetInt(ctx, construction, "ride", _currentRideIndex.IsNull() ? -1 : _currentRideIndex.ToUnderlying());
-+            SetInt(ctx, construction, "direction", _currentTrackPieceDirection & 3);
-+            SetBool(ctx, construction, "placing", _rideConstructionState == RideConstructionState::place);
-+            const bool huts = _rideConstructionState == RideConstructionState::entranceExit;
-+            JS_SetPropertyStr(
-+                ctx, construction, "hut",
-+                huts ? JS_NewString(ctx, gRideEntranceExitPlaceType == EntranceType::rideExit ? "exit" : "entrance") : JS_NULL);
++            SetInt(ctx, construction, "ride", info.ride);
++            JS_SetPropertyStr(ctx, construction, "state", JS_NewString(ctx, info.state));
++            SetInt(ctx, construction, "direction", info.direction);
++            SetBool(ctx, construction, "placing", info.placing);
++            JS_SetPropertyStr(ctx, construction, "hut", info.hut != nullptr ? JS_NewString(ctx, info.hut) : JS_NULL);
++            SetBool(ctx, construction, "chainLift", info.chainLift);
++            SetInt(ctx, construction, "brakeSpeed", info.brakeSpeed);
++            const bool hasPreview = _rideConstructionState == RideConstructionState::front
++                || _rideConstructionState == RideConstructionState::back;
++            if (hasPreview)
++            {
++                JSValue preview = JS_NewObject(ctx);
++                SetBool(ctx, preview, "valid", info.preview.valid);
++                SetInt(ctx, preview, "trackType", info.preview.trackType);
++                SetInt(ctx, preview, "direction", info.preview.direction);
++                SetInt(ctx, preview, "x", info.preview.x);
++                SetInt(ctx, preview, "y", info.preview.y);
++                SetInt(ctx, preview, "z", info.preview.z);
++                SetBool(ctx, preview, "chainLift", info.preview.chainLift);
++                SetInt(ctx, preview, "brakeSpeed", info.preview.brakeSpeed);
++                JS_SetPropertyStr(ctx, construction, "preview", preview);
++            }
++            else
++            {
++                JS_SetPropertyStr(ctx, construction, "preview", JS_NULL);
++            }
 +            JS_SetPropertyStr(ctx, obj, "construction", construction);
 +        }
 +        else
@@ -1767,6 +1797,10 @@ index 0000000..78d8c67
 +            {
 +                index = Windows::NeuroMotorLandSurfaceDropdownIndex(static_cast<uint16_t>(std::lround(*terrainSurface)));
 +            }
++            else if (const auto trackType = OptionalNumber(ctx, query, "trackType"); trackType.has_value())
++            {
++                index = Windows::NeuroMotorSpecialTrackDropdownIndex(static_cast<int32_t>(std::lround(*trackType))).value_or(-1);
++            }
 +            const auto rect = Windows::NeuroMotorDropdownItemRect(index);
 +            if (!rect.has_value())
 +                return JS_NULL;
@@ -1941,10 +1975,10 @@ index 0000000..78d8c67
 +#endif
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.h b/src/openrct2-ui/scripting/NeuroMotor.h
 new file mode 100644
-index 0000000..bee7e8d
+index 0000000..4cb6863
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.h
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,257 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -2044,6 +2078,32 @@ index 0000000..bee7e8d
 +
 +    /** Advances cursor and camera animations and draws the cursor. Called once per frame. */
 +    void Draw(Drawing::RenderTarget& rt);
++
++    /** Preview piece and selection readout from the active Ride Construction window. */
++    struct RideConstructionPreviewState
++    {
++        bool valid{};
++        int32_t trackType{};
++        int32_t direction{};
++        int32_t x{};
++        int32_t y{};
++        int32_t z{};
++        bool chainLift{};
++        int32_t brakeSpeed{};
++    };
++
++    /** Full live state of the open Ride Construction window. */
++    struct RideConstructionInfo
++    {
++        int32_t ride{ -1 };
++        const char* state{ "none" };
++        int32_t direction{};
++        bool placing{};
++        const char* hut{};
++        bool chainLift{};
++        int32_t brakeSpeed{};
++        RideConstructionPreviewState preview{};
++    };
 +} // namespace OpenRCT2::Ui::NeuroMotor
 +
 +namespace OpenRCT2::Ui::Windows
@@ -2130,6 +2190,10 @@ index 0000000..bee7e8d
 +    /** Finds a scenery item (or its group tab when `locateTab` is true) in the Scenery window. */
 +    std::optional<NeuroMotor::ListItem> NeuroMotorSceneryLocate(
 +        WindowBase& w, uint8_t sceneryType, uint16_t entryIndex, bool locateTab, bool scrollIntoView);
++    /** Entry of the Ride Construction special-track dropdown for `trackType`, or nullopt. */
++    std::optional<int32_t> NeuroMotorSpecialTrackDropdownIndex(int32_t trackType);
++    /** Live state & active piece preview of the Ride Construction window. */
++    NeuroMotor::RideConstructionInfo NeuroMotorRideConstructionState();
 +} // namespace OpenRCT2::Ui::Windows
 +
 +#ifdef ENABLE_SCRIPTING
@@ -3036,7 +3100,7 @@ index 7d92d3e..d45752e 100644
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/RideConstruction.cpp b/src/openrct2-ui/windows/RideConstruction.cpp
-index fd48c45..5403ff2 100644
+index fd48c45..ac0850d 100644
 --- a/src/openrct2-ui/windows/RideConstruction.cpp
 +++ b/src/openrct2-ui/windows/RideConstruction.cpp
 @@ -16,6 +16,7 @@
@@ -3047,7 +3111,27 @@ index fd48c45..5403ff2 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Cheats.h>
  #include <openrct2/Context.h>
-@@ -3017,6 +3018,16 @@ namespace OpenRCT2::Ui::Windows
+@@ -252,6 +253,19 @@ namespace OpenRCT2::Ui::Windows
+         u8string _brakeSpeedText{};
+ 
+     public:
++        std::optional<int32_t> neuroMotorSpecialTrackIndex(int32_t trackType) const
++        {
++            for (size_t i = 0; i < _specialElementDropdownState.Elements.size(); i++)
++            {
++                const auto& entry = _specialElementDropdownState.Elements[i];
++                if (!entry.Disabled && static_cast<int32_t>(entry.TrackType) == trackType)
++                {
++                    return static_cast<int32_t>(i);
++                }
++            }
++            return std::nullopt;
++        }
++
+         void onOpen() override
+         {
+             auto currentRide = GetRide(_currentRideIndex);
+@@ -3017,6 +3031,16 @@ namespace OpenRCT2::Ui::Windows
       */
      static std::optional<CoordsXY> RideGetPlacePositionFromScreenPosition(ScreenCoordsXY screenCoords)
      {
@@ -3064,7 +3148,7 @@ index fd48c45..5403ff2 100644
          CoordsXY mapCoords;
          auto& im = GetInputManager();
  
-@@ -5081,4 +5092,17 @@ namespace OpenRCT2::Ui::Windows
+@@ -5081,4 +5105,110 @@ namespace OpenRCT2::Ui::Windows
              }
          }
      }
@@ -3074,12 +3158,105 @@ index fd48c45..5403ff2 100644
 +    {
 +        static constexpr NeuroMotor::WidgetKey kKeys[] = {
 +            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "left_curve_very_small", WIDX_LEFT_CURVE_VERY_SMALL, NeuroMotor::kAnyPage },
++            { "left_curve_small", WIDX_LEFT_CURVE_SMALL, NeuroMotor::kAnyPage },
++            { "left_curve", WIDX_LEFT_CURVE, NeuroMotor::kAnyPage },
++            { "left_curve_large", WIDX_LEFT_CURVE_LARGE, NeuroMotor::kAnyPage },
++            { "straight", WIDX_STRAIGHT, NeuroMotor::kAnyPage },
++            { "right_curve_large", WIDX_RIGHT_CURVE_LARGE, NeuroMotor::kAnyPage },
++            { "right_curve", WIDX_RIGHT_CURVE, NeuroMotor::kAnyPage },
++            { "right_curve_small", WIDX_RIGHT_CURVE_SMALL, NeuroMotor::kAnyPage },
++            { "right_curve_very_small", WIDX_RIGHT_CURVE_VERY_SMALL, NeuroMotor::kAnyPage },
++            { "special_track_dropdown", WIDX_SPECIAL_TRACK_DROPDOWN, NeuroMotor::kAnyPage },
++            { "slope_down_vertical", WIDX_SLOPE_DOWN_VERTICAL, NeuroMotor::kAnyPage },
++            { "slope_down_steep", WIDX_SLOPE_DOWN_STEEP, NeuroMotor::kAnyPage },
++            { "slope_down", WIDX_SLOPE_DOWN, NeuroMotor::kAnyPage },
++            { "level", WIDX_LEVEL, NeuroMotor::kAnyPage },
++            { "slope_up", WIDX_SLOPE_UP, NeuroMotor::kAnyPage },
++            { "slope_up_steep", WIDX_SLOPE_UP_STEEP, NeuroMotor::kAnyPage },
++            { "slope_up_vertical", WIDX_SLOPE_UP_VERTICAL, NeuroMotor::kAnyPage },
++            { "chain_lift", WIDX_CHAIN_LIFT, NeuroMotor::kAnyPage },
++            { "bank_left", WIDX_BANK_LEFT, NeuroMotor::kAnyPage },
++            { "bank_straight", WIDX_BANK_STRAIGHT, NeuroMotor::kAnyPage },
++            { "bank_right", WIDX_BANK_RIGHT, NeuroMotor::kAnyPage },
 +            { "construct", WIDX_CONSTRUCT, NeuroMotor::kAnyPage },
++            { "demolish", WIDX_DEMOLISH, NeuroMotor::kAnyPage },
++            { "previous_section", WIDX_PREVIOUS_SECTION, NeuroMotor::kAnyPage },
++            { "next_section", WIDX_NEXT_SECTION, NeuroMotor::kAnyPage },
 +            { "entrance", WIDX_ENTRANCE, NeuroMotor::kAnyPage },
 +            { "exit", WIDX_EXIT, NeuroMotor::kAnyPage },
 +            { "rotate", WIDX_ROTATE, NeuroMotor::kAnyPage },
++            { "speed_up", WIDX_SPEED_SETTING_SPINNER_UP, NeuroMotor::kAnyPage },
++            { "speed_down", WIDX_SPEED_SETTING_SPINNER_DOWN, NeuroMotor::kAnyPage },
 +        };
 +        return kKeys;
++    }
++
++    std::optional<int32_t> NeuroMotorSpecialTrackDropdownIndex(int32_t trackType)
++    {
++        auto* w = GetWindowManager()->FindByClass(WindowClass::rideConstruction);
++        auto* rcw = dynamic_cast<RideConstructionWindow*>(w);
++        return rcw != nullptr ? rcw->neuroMotorSpecialTrackIndex(trackType) : std::nullopt;
++    }
++
++    static const char* RideConstructionStateName(RideConstructionState state)
++    {
++        switch (state)
++        {
++            case RideConstructionState::front:
++                return "front";
++            case RideConstructionState::back:
++                return "back";
++            case RideConstructionState::selected:
++                return "selected";
++            case RideConstructionState::place:
++                return "place";
++            case RideConstructionState::entranceExit:
++                return "entrance_exit";
++            case RideConstructionState::mazeBuild:
++                return "maze_build";
++            case RideConstructionState::mazeMove:
++                return "maze_move";
++            case RideConstructionState::mazeFill:
++                return "maze_fill";
++            default:
++                return "none";
++        }
++    }
++
++    NeuroMotor::RideConstructionInfo NeuroMotorRideConstructionState()
++    {
++        NeuroMotor::RideConstructionInfo info{};
++        info.ride = _currentRideIndex.IsNull() ? -1 : _currentRideIndex.ToUnderlying();
++        info.state = RideConstructionStateName(_rideConstructionState);
++        info.direction = _currentTrackPieceDirection & 3;
++        info.placing = _rideConstructionState == RideConstructionState::place;
++        info.hut = _rideConstructionState == RideConstructionState::entranceExit
++            ? (gRideEntranceExitPlaceType == EntranceType::rideExit ? "exit" : "entrance")
++            : nullptr;
++        info.chainLift = _currentTrackHasLiftHill;
++        info.brakeSpeed = _currentBrakeSpeed;
++
++        if (_rideConstructionState == RideConstructionState::front
++            || _rideConstructionState == RideConstructionState::back)
++        {
++            TrackElemType tt{};
++            int32_t dir{};
++            RideId rid{};
++            SelectedLiftAndInverted liftAndAlt{};
++            CoordsXYZ pos{};
++            int32_t props{};
++            const bool failed = WindowRideConstructionUpdateState(&tt, &dir, &rid, &liftAndAlt, &pos, &props);
++            info.preview.valid = !failed;
++            info.preview.trackType = static_cast<int32_t>(tt);
++            info.preview.direction = dir & 3;
++            info.preview.x = pos.x;
++            info.preview.y = pos.y;
++            info.preview.z = pos.z;
++            info.preview.chainLift = liftAndAlt.has(LiftHillAndInverted::liftHill);
++            info.preview.brakeSpeed = props;
++        }
++        return info;
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/RideList.cpp b/src/openrct2-ui/windows/RideList.cpp

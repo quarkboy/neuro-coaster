@@ -1,5 +1,6 @@
 import {
   LAND_STEP_Z,
+  RideMode,
   TrackElemType,
   tileKey,
   type CoasterRideSpec,
@@ -319,6 +320,52 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
     minEntrySpeedMph: 26,
     pieces: [p(E.FLAT_TO_RIGHT_BANK), p(E.RIGHT_HALF_BANKED_HELIX_UP_SMALL), p(E.RIGHT_BANK_TO_FLAT)],
   },
+  {
+    id: "helix_quarter_down_left",
+    label: "Banked helix down left (180°)",
+    category: "helix",
+    pieces: [
+      p(E.FLAT_TO_LEFT_BANK),
+      p(E.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN),
+      p(E.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN),
+      p(E.LEFT_BANK_TO_FLAT),
+    ],
+  },
+  {
+    id: "helix_quarter_down_right",
+    label: "Banked helix down right (180°)",
+    category: "helix",
+    pieces: [
+      p(E.FLAT_TO_RIGHT_BANK),
+      p(E.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN),
+      p(E.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN),
+      p(E.RIGHT_BANK_TO_FLAT),
+    ],
+  },
+  {
+    id: "helix_quarter_up_left",
+    label: "Banked helix up left (180°)",
+    category: "helix",
+    minEntrySpeedMph: 26,
+    pieces: [
+      p(E.FLAT_TO_LEFT_BANK),
+      p(E.LEFT_QUARTER_BANKED_HELIX_LARGE_UP),
+      p(E.LEFT_QUARTER_BANKED_HELIX_LARGE_UP),
+      p(E.LEFT_BANK_TO_FLAT),
+    ],
+  },
+  {
+    id: "helix_quarter_up_right",
+    label: "Banked helix up right (180°)",
+    category: "helix",
+    minEntrySpeedMph: 26,
+    pieces: [
+      p(E.FLAT_TO_RIGHT_BANK),
+      p(E.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP),
+      p(E.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP),
+      p(E.RIGHT_BANK_TO_FLAT),
+    ],
+  },
 
   // Inversions
   {
@@ -385,21 +432,69 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   },
 ];
 
+const UPWARD_SLOPE_TYPES: ReadonlySet<number> = new Set([
+  E.FLAT_TO_UP_25,
+  E.UP_25,
+  E.UP_25_TO_FLAT,
+  E.UP_60,
+  E.UP_25_TO_UP_60,
+  E.UP_60_TO_UP_25,
+]);
+
+/** True when a coaster supports continuous-circuit station launches (LIM Launched, etc.). */
+export function supportsStationLaunch(spec: CoasterRideSpec): boolean {
+  return spec.modes.some(
+    (m) =>
+      m === RideMode.POWERED_LAUNCH ||
+      m === RideMode.POWERED_LAUNCH_PASSTHROUGH ||
+      m === RideMode.POWERED_LAUNCH_BLOCK_SECTIONED,
+  );
+}
+
+/** True when the custom coaster builder has station, turns, 25° slopes, and propulsion to close circuits. */
+export function isCustomCoasterEligible(spec: CoasterRideSpec): boolean {
+  if (!spec.hasTrack || !spec.isCoaster) return false;
+  const supported = new Set(spec.supportedTrackTypes);
+  if (!supported.has(E.BEGIN_STATION)) return false;
+  const hasQuarterTurn =
+    supported.has(E.LEFT_QUARTER_TURN_1_TILE) ||
+    supported.has(E.LEFT_QUARTER_TURN_3_TILES) ||
+    supported.has(E.LEFT_QUARTER_TURN_5_TILES);
+  if (!hasQuarterTurn) return false;
+  if (!supported.has(E.UP_25) || !supported.has(E.DOWN_25)) return false;
+  return (
+    spec.flags.chainLift ||
+    spec.flags.boosters ||
+    Boolean(spec.flags.poweredTrains) ||
+    supportsStationLaunch(spec)
+  );
+}
+
 /** Returns the macro elements supported by `spec` and present in `segmentsByType`. */
 export function getSupportedMacroElements(
   spec: CoasterRideSpec,
   segmentsByType: Map<number, TrackSegmentInfo>,
 ): MacroElementDef[] {
   const supported = new Set(spec.supportedTrackTypes);
+  const hasHalfHelixDown =
+    supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL) || supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_LARGE);
+  const hasHalfHelixUp =
+    supported.has(E.LEFT_HALF_BANKED_HELIX_UP_SMALL) || supported.has(E.LEFT_HALF_BANKED_HELIX_UP_LARGE);
+
   return MACRO_ELEMENT_CATALOG.filter((macro) => {
     if (macro.category === "lift" && !spec.flags.chainLift) return false;
     if (macro.category === "helix" && (!spec.flags.helix || !spec.flags.bankedCurves)) return false;
+    if (macro.id.startsWith("helix_quarter_down_") && hasHalfHelixDown) return false;
+    if (macro.id.startsWith("helix_quarter_up_") && hasHalfHelixUp) return false;
     if (macro.id.startsWith("drop_steep") && !spec.flags.steepSlopes) return false;
     if (macro.id.startsWith("banked_") && !spec.flags.bankedCurves) return false;
     if (macro.id.startsWith("vertical_loop") && !spec.flags.verticalLoop) return false;
     if (macro.id.startsWith("corkscrew") && !spec.flags.corkscrew) return false;
     if (macro.id.startsWith("brake_run") && !spec.flags.brakes) return false;
     if (macro.id.startsWith("booster") && !spec.flags.boosters) return false;
+    if (spec.flags.upInclineRequiresLift && macro.pieces.some((pc) => UPWARD_SLOPE_TYPES.has(pc.type) && !pc.hasChain)) {
+      return false;
+    }
 
     return macro.pieces.every((piece) => supported.has(piece.type) && segmentsByType.has(piece.type));
   });

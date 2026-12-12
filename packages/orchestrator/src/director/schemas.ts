@@ -72,11 +72,12 @@ const COASTER_MODES = ["continuous_circuit", "powered_launch", "reverse_incline"
 
 export const ACTION_INSPECT_PARK: NeuroActionDef = {
   name: "inspect_park",
-  description: "Read detailed numbered information about a specific park area.",
+  description: "Read detailed numbered information about a specific park area (with optional page for long lists).",
   schema: {
     type: "object",
     properties: {
       topic: { type: "string", enum: INSPECT_TOPICS },
+      page: { type: "integer", minimum: 1 },
     },
     required: ["topic"],
     additionalProperties: false,
@@ -86,12 +87,13 @@ export const ACTION_INSPECT_PARK: NeuroActionDef = {
 export const ACTION_START_BUILD: NeuroActionDef = {
   name: "start_build",
   description:
-    "Browse unlocked attractions in a category (omit item_number) or scan verified sites for a numbered item (including transport_ride or custom_coaster with optional sync_with_ride_id) and enter placement mode.",
+    "Browse unlocked attractions in a category (omit item_number; optional page) or scan verified sites for a numbered item (including transport_ride or custom_coaster with optional sync_with_ride_id) and enter placement mode.",
   schema: {
     type: "object",
     properties: {
       category: { type: "string", enum: BUILD_CATEGORIES },
       item_number: { type: "integer", minimum: 1 },
+      page: { type: "integer", minimum: 1 },
       sync_with_ride_id: { type: "integer", minimum: 0 },
     },
     required: ["category"],

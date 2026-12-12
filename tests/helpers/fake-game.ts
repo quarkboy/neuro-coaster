@@ -1,5 +1,7 @@
 import {
   PROTOCOL_VERSION,
+  TrackElemType,
+  dirDelta,
   type EngineActionCall,
   type EngineActionResult,
   type ExecuteBatchResult,
@@ -14,6 +16,7 @@ import {
   type MotorListItem,
   type MotorLocateParams,
   type MotorPickResult,
+  type MotorSeeThrough,
   type MotorUiState,
   type MotorWidgetInfo,
   type MotorWindowInfo,
@@ -43,7 +46,7 @@ interface FakeWidget extends Rect {
   /** A full click (press and release on the widget). */
   click?: () => void;
   /** Entries shown while the button is held; letting go over one picks it. */
-  menu?: () => Array<{ text: string; value?: number; pick: () => void }>;
+  menu?: () => Array<{ text: string; value?: number; viewOption?: MotorSeeThrough; trackType?: number; pick: () => void }>;
 }
 
 interface FakeWindow {
@@ -123,6 +126,35 @@ export class FakeGame implements MotorLink, ManagementLink {
     { index: 1, name: "Sand" },
   ];
   blockWorldPickupPlace = false;
+  rotation = 0;
+  seeThrough: Partial<Record<MotorSeeThrough, boolean>> = {};
+  windowSpawnPos: Partial<Record<MotorWindowKind, ScreenXY>> = {};
+  occluders: Array<{
+    x: number;
+    y: number;
+    type: MotorPickResult["type"];
+    rotations?: number[];
+    clearedBy?: MotorSeeThrough;
+    pickX?: number;
+    pickY?: number;
+  }> = [];
+
+  /** Track placement state per ride id for `ride_construction` window simulation. */
+  hideBanking = false;
+  quarterHelixOnly = false;
+  rideTracks = new Map<number, Array<{ x: number; y: number; z: number; direction: number; trackType: number; nextX: number; nextY: number; nextZ: number; nextDir: number }>>();
+  construction: {
+    ride: number;
+    state: "place" | "front";
+    direction: number;
+    hut: "entrance" | "exit" | null;
+    dir: string;
+    slope: string;
+    bank: string;
+    chainLift: boolean;
+    specialTrack: number | null;
+    brakeSpeed: number;
+  } | null = null;
 
   readonly requests: Array<{ method: IpcMethod; params: unknown }> = [];
   /** Widget clicks that landed, as `kind.key`, in order. */
@@ -138,11 +170,12 @@ export class FakeGame implements MotorLink, ManagementLink {
   private readonly listeners = new Set<(evt: IpcEvent) => void>();
   /** Bottom to top. */
   private windows: FakeWindow[] = [];
-  private dropdown: { items: Array<MotorDropdownItem & Rect & { pick: () => void }> } | null = null;
+  private dropdown: { items: Array<MotorDropdownItem & Rect & { viewOption?: MotorSeeThrough; trackType?: number; pick: () => void }> } | null = null;
   private prompt: { text: string; maxLength: number; done: (text: string) => void } | null = null;
   private tool: { window: MotorWindowKind; key: string } | null = null;
   private pressedOn: { window: FakeWindow; key: string } | null = null;
   private dragTool: { window: MotorWindowKind; startY: number } | null = null;
+  private dragWindow: { window: FakeWindow; lastX: number; lastY: number } | null = null;
   private pickedGuestId: number | null = null;
   private selectedScenery: { sceneryType: number; sceneryObject: number } | null = null;
   private sceneryTab = 0;
@@ -194,7 +227,7 @@ export class FakeGame implements MotorLink, ManagementLink {
         setImmediate(() => {
           if (last) {
             this.cursor = { x: last.x, y: last.y };
-            this.handleDrag(last.y);
+            this.handleDrag(last.x, last.y);
           }
           this.idle.enabled = false;
           if (p.then === "click") {
@@ -478,6 +511,7 @@ export class FakeGame implements MotorLink, ManagementLink {
     this.windows = this.windows.filter((x) => x !== w);
     if (this.tool?.window === w.kind) this.tool = null;
     if (w.kind === "text_input") this.prompt = null;
+    if (w.kind === "ride_construction") this.construction = null;
   }
 
   private open(kind: MotorWindowKind, id?: number): FakeWindow | null {
@@ -499,7 +533,7 @@ export class FakeGame implements MotorLink, ManagementLink {
     return { left, top, right: left + columns * (WIDGET.width + 4) + 8, bottom: top + rows * (WIDGET.height + 4) + 8 };
   }
 
-  /** Lays widgets out in a grid inside a new window, in the order given. */
+  /** Lays widgets out in a grid inside a new window, leaving a 14px title bar at the top. */
   private build(
     kind: MotorWindowKind,
     number: number,
@@ -507,12 +541,18 @@ export class FakeGame implements MotorLink, ManagementLink {
     extra: Partial<Pick<FakeWindow, "rows">> = {},
   ): FakeWindow {
     const columns = 8;
-    const rect = this.place(columns, Math.ceil((specs.length + 1) / columns) + (extra.rows ? 6 : 0));
+    const baseRect = this.place(columns, Math.ceil((specs.length + 1) / columns) + (extra.rows ? 6 : 0));
+    const spawn = this.windowSpawnPos[kind];
+    const width = baseRect.right - baseRect.left;
+    const height = baseRect.bottom - baseRect.top + 14;
+    const left0 = spawn?.x ?? baseRect.left;
+    const top0 = spawn?.y ?? baseRect.top;
+    const rect: Rect = { left: left0, top: top0, right: left0 + width, bottom: top0 + height };
     const window: FakeWindow = { kind, number, page: 0, rect, widgets: {}, ...extra };
     const all: Array<[string, Omit<FakeWidget, keyof Rect>]> = [["close", { click: () => this.close(window) }], ...specs];
     all.forEach(([key, widget], i) => {
       const left = rect.left + 4 + (i % columns) * (WIDGET.width + 4);
-      const top = rect.top + 4 + Math.floor(i / columns) * (WIDGET.height + 4);
+      const top = rect.top + 16 + Math.floor(i / columns) * (WIDGET.height + 4);
       window.widgets[key] = { ...widget, left, top, right: left + WIDGET.width - 1, bottom: top + WIDGET.height - 1 };
     });
     return window;
@@ -535,6 +575,30 @@ export class FakeGame implements MotorLink, ManagementLink {
       ["scenery", "scenery"],
     ];
     const window: FakeWindow = { kind: "top_toolbar", number: 0, page: 0, rect: { left: 0, top: 0, right: this.screen.width, bottom: 27 }, widgets: {} };
+    window.widgets["rotate_clockwise"] = {
+      left: 240,
+      top: 0,
+      right: 267,
+      bottom: 27,
+      click: () => {
+        this.rotation = (this.rotation + 1) & 3;
+      },
+    };
+    const viewOpts: MotorSeeThrough[] = ["rides", "vehicles", "vegetation", "scenery", "paths", "supports"];
+    window.widgets["view_menu"] = {
+      left: 270,
+      top: 0,
+      right: 297,
+      bottom: 27,
+      menu: () =>
+        viewOpts.map((opt) => ({
+          text: opt,
+          viewOption: opt,
+          pick: () => {
+            this.seeThrough[opt] = !this.seeThrough[opt];
+          },
+        })),
+    };
     keys.forEach(([key, kind], i) => {
       window.widgets[key] = {
         left: 300 + i * 30,
@@ -900,6 +964,295 @@ export class FakeGame implements MotorLink, ManagementLink {
         );
         return window;
       }
+      case "ride_construction": {
+        const ride = this.rides.find((r) => r.id === id);
+        if (!ride) return null;
+        const placed = this.rideTracks.get(ride.id) ?? [];
+        const hasTracks = placed.length > 0;
+        const head = placed.at(-1);
+        this.construction = {
+          ride: ride.id,
+          state: hasTracks ? "front" : "place",
+          direction: head ? head.nextDir : 0,
+          hut: null,
+          dir: "straight",
+          slope: "level",
+          bank: "bank_straight",
+          chainLift: false,
+          specialTrack: null,
+          brakeSpeed: 8,
+        };
+        if (!hasTracks) {
+          this.tool = { window: "ride_construction", key: "construct" };
+        }
+        const setDir = (dir: string): Omit<FakeWidget, keyof Rect> => ({
+          click: () => {
+            if (!this.construction) return;
+            this.construction.state = this.rideTracks.get(ride.id)?.length ? "front" : "place";
+            this.construction.hut = null;
+            if (dir === "straight" && this.construction.dir !== "straight") {
+              this.construction.bank = "bank_straight";
+            }
+            this.construction.dir = dir;
+            this.construction.specialTrack = null;
+          },
+        });
+        const setSlope = (slope: string): Omit<FakeWidget, keyof Rect> => ({
+          click: () => {
+            if (!this.construction) return;
+            this.construction.state = "front";
+            this.construction.hut = null;
+            this.construction.slope = slope;
+            this.construction.specialTrack = null;
+            if (slope === "slope_up_steep" || slope === "slope_down_steep") {
+              const up = slope === "slope_up_steep";
+              if (this.construction.dir === "left_curve_small" && this.construction.bank === "bank_left") {
+                this.construction.specialTrack = up
+                  ? TrackElemType.LEFT_HALF_BANKED_HELIX_UP_SMALL
+                  : TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_SMALL;
+              } else if (this.construction.dir === "right_curve_small" && this.construction.bank === "bank_right") {
+                this.construction.specialTrack = up
+                  ? TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_SMALL
+                  : TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL;
+              } else if (this.construction.dir === "left_curve" && this.construction.bank === "bank_left") {
+                this.construction.specialTrack = this.quarterHelixOnly
+                  ? up
+                    ? TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_UP
+                    : TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN
+                  : up
+                    ? TrackElemType.LEFT_HALF_BANKED_HELIX_UP_LARGE
+                    : TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_LARGE;
+              } else if (this.construction.dir === "right_curve" && this.construction.bank === "bank_right") {
+                this.construction.specialTrack = this.quarterHelixOnly
+                  ? up
+                    ? TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP
+                    : TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN
+                  : up
+                    ? TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_LARGE
+                    : TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_LARGE;
+              }
+            }
+          },
+        });
+        const setBank = (bank: string): Omit<FakeWidget, keyof Rect> => ({
+          click: () => {
+            if (!this.construction) return;
+            this.construction.state = "front";
+            this.construction.hut = null;
+            this.construction.bank = bank;
+            this.construction.specialTrack = null;
+          },
+        });
+        const specialChoices: Array<{ text: string; trackType: number }> = [
+          { text: "Station Platform", trackType: TrackElemType.END_STATION },
+          { text: "Vertical Loop (Left)", trackType: TrackElemType.LEFT_VERTICAL_LOOP },
+          { text: "Vertical Loop (Right)", trackType: TrackElemType.RIGHT_VERTICAL_LOOP },
+          { text: "Brakes", trackType: TrackElemType.BRAKES },
+          { text: "Booster", trackType: TrackElemType.BOOSTER },
+          { text: "Block Brakes", trackType: TrackElemType.BLOCK_BRAKES },
+        ];
+        const setHut = (hut: "entrance" | "exit"): Omit<FakeWidget, keyof Rect> => ({
+          click: () => {
+            if (!this.construction) return;
+            this.construction.hut = hut;
+            this.tool = { window: "ride_construction", key: hut };
+          },
+        });
+        return this.build("ride_construction", ride.id, [
+          ["left_curve_very_small", setDir("left_curve_very_small")],
+          ["left_curve_small", setDir("left_curve_small")],
+          ["left_curve", setDir("left_curve")],
+          ["left_curve_large", setDir("left_curve_large")],
+          ["straight", setDir("straight")],
+          ["right_curve_large", setDir("right_curve_large")],
+          ["right_curve", setDir("right_curve")],
+          ["right_curve_small", setDir("right_curve_small")],
+          ["right_curve_very_small", setDir("right_curve_very_small")],
+          [
+            "special_track_dropdown",
+            {
+              menu: () =>
+                specialChoices.map((s) => ({
+                  text: s.text,
+                  trackType: s.trackType,
+                  pick: () => {
+                    if (!this.construction) return;
+                    this.construction.state = "front";
+                    this.construction.hut = null;
+                    this.construction.specialTrack = s.trackType;
+                    if (s.trackType === TrackElemType.LEFT_VERTICAL_LOOP || s.trackType === TrackElemType.RIGHT_VERTICAL_LOOP) {
+                      this.construction.chainLift = false;
+                    }
+                  },
+                })),
+            },
+          ],
+          ["slope_down_vertical", setSlope("slope_down_vertical")],
+          ["slope_down_steep", setSlope("slope_down_steep")],
+          ["slope_down", setSlope("slope_down")],
+          ["level", setSlope("level")],
+          ["slope_up", setSlope("slope_up")],
+          ["slope_up_steep", setSlope("slope_up_steep")],
+          ["slope_up_vertical", setSlope("slope_up_vertical")],
+          [
+            "chain_lift",
+            {
+              click: () => {
+                if (this.construction) this.construction.chainLift = !this.construction.chainLift;
+              },
+            },
+          ],
+          ["bank_left", { ...setBank("bank_left"), ...(this.hideBanking ? { hidden: true, disabled: true } : {}) }],
+          ["bank_straight", { ...setBank("bank_straight"), ...(this.hideBanking ? { hidden: true, disabled: true } : {}) }],
+          ["bank_right", { ...setBank("bank_right"), ...(this.hideBanking ? { hidden: true, disabled: true } : {}) }],
+          [
+            "construct",
+            {
+              click: () => {
+                const pv = this.constructionPreview();
+                if (!this.construction || !pv || !pv.valid) return;
+                const delta = dirDelta(pv.direction);
+                const list = this.rideTracks.get(ride.id) ?? [];
+                let nx = pv.x + delta.dx * 32;
+                let ny = pv.y + delta.dy * 32;
+                let nz = pv.z;
+                let ndir = pv.direction;
+                if (pv.trackType === TrackElemType.UP_25) nz += 16;
+                else if (pv.trackType === TrackElemType.DOWN_25) nz -= 16;
+                else if (
+                  pv.trackType === TrackElemType.LEFT_QUARTER_TURN_1_TILE ||
+                  pv.trackType === TrackElemType.LEFT_QUARTER_TURN_3_TILES ||
+                  pv.trackType === TrackElemType.LEFT_BANKED_QUARTER_TURN_3_TILES ||
+                  pv.trackType === TrackElemType.LEFT_QUARTER_TURN_5_TILES ||
+                  pv.trackType === TrackElemType.BANKED_LEFT_QUARTER_TURN_5_TILES
+                ) {
+                  ndir = (ndir + 3) & 3;
+                } else if (
+                  pv.trackType === TrackElemType.RIGHT_QUARTER_TURN_1_TILE ||
+                  pv.trackType === TrackElemType.RIGHT_QUARTER_TURN_3_TILES ||
+                  pv.trackType === TrackElemType.RIGHT_BANKED_QUARTER_TURN_3_TILES ||
+                  pv.trackType === TrackElemType.RIGHT_QUARTER_TURN_5_TILES ||
+                  pv.trackType === TrackElemType.BANKED_RIGHT_QUARTER_TURN_5_TILES
+                ) {
+                  ndir = (ndir + 1) & 3;
+                } else if (
+                  pv.trackType === TrackElemType.LEFT_HALF_BANKED_HELIX_UP_SMALL ||
+                  pv.trackType === TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_SMALL ||
+                  pv.trackType === TrackElemType.LEFT_HALF_BANKED_HELIX_UP_LARGE ||
+                  pv.trackType === TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_LARGE
+                ) {
+                  ndir = (ndir + 2) & 3;
+                  nz += 32;
+                } else if (
+                  pv.trackType === TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_SMALL ||
+                  pv.trackType === TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL ||
+                  pv.trackType === TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_LARGE ||
+                  pv.trackType === TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_LARGE
+                ) {
+                  ndir = (ndir + 2) & 3;
+                  nz -= 32;
+                } else if (pv.trackType === TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_UP) {
+                  ndir = (ndir + 3) & 3;
+                  nz += 16;
+                } else if (pv.trackType === TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP) {
+                  ndir = (ndir + 1) & 3;
+                  nz += 16;
+                } else if (pv.trackType === TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN) {
+                  ndir = (ndir + 3) & 3;
+                  nz -= 16;
+                } else if (pv.trackType === TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN) {
+                  ndir = (ndir + 1) & 3;
+                  nz -= 16;
+                }
+                list.push({
+                  x: pv.x,
+                  y: pv.y,
+                  z: pv.z,
+                  direction: pv.direction,
+                  trackType: pv.trackType,
+                  nextX: nx,
+                  nextY: ny,
+                  nextZ: nz,
+                  nextDir: ndir,
+                });
+                this.rideTracks.set(ride.id, list);
+                this.construction.direction = ndir;
+                this.run(
+                  "trackplace",
+                  {
+                    ride: ride.id,
+                    x: pv.x,
+                    y: pv.y,
+                    z: pv.z,
+                    direction: pv.direction,
+                    trackType: pv.trackType,
+                    brakeSpeed: pv.brakeSpeed,
+                    trackPlaceFlags: pv.chainLift ? 1 : 0,
+                  },
+                  true,
+                );
+              },
+            },
+          ],
+          [
+            "demolish",
+            {
+              click: () => {
+                if (!this.construction) return;
+                const list = this.rideTracks.get(ride.id) ?? [];
+                const last = list.pop();
+                if (!last) return;
+                this.rideTracks.set(ride.id, list);
+                const prevHead = list.at(-1);
+                this.construction.direction = last.direction;
+                if (!prevHead) {
+                  this.construction.state = "place";
+                }
+                this.run(
+                  "trackremove",
+                  {
+                    x: last.x,
+                    y: last.y,
+                    z: last.z,
+                    direction: last.direction,
+                    trackType: last.trackType,
+                    sequence: 0,
+                  },
+                  true,
+                );
+              },
+            },
+          ],
+          ["previous_section", {}],
+          ["next_section", {}],
+          ["entrance", setHut("entrance")],
+          ["exit", setHut("exit")],
+          [
+            "rotate",
+            {
+              click: () => {
+                if (this.construction) this.construction.direction = (this.construction.direction + 1) & 3;
+              },
+            },
+          ],
+          [
+            "speed_up",
+            {
+              click: () => {
+                if (this.construction) this.construction.brakeSpeed = Math.min(30, this.construction.brakeSpeed + 2);
+              },
+            },
+          ],
+          [
+            "speed_down",
+            {
+              click: () => {
+                if (this.construction) this.construction.brakeSpeed = Math.max(2, this.construction.brakeSpeed - 2);
+              },
+            },
+          ],
+        ]);
+      }
       default:
         return null;
     }
@@ -920,6 +1273,12 @@ export class FakeGame implements MotorLink, ManagementLink {
     if (window.kind === "clear_scenery") {
       const bitMap: Record<string, number> = { small_scenery: 1, large_scenery: 2, footpath: 4, walls: 8, footpath_additions: 16 };
       if (key in bitMap) return (this.clearFlags & bitMap[key]!) !== 0;
+    }
+    if (window.kind === "ride_construction" && this.construction) {
+      if (key === "chain_lift") return this.construction.chainLift;
+      if (key === this.construction.dir || key === this.construction.slope || key === this.construction.bank) return true;
+      if (key === "entrance") return this.construction.hut === "entrance";
+      if (key === "exit") return this.construction.hut === "exit";
     }
     return window.widgets[key]?.pressed === true;
   }
@@ -967,7 +1326,9 @@ export class FakeGame implements MotorLink, ManagementLink {
       const index =
         params.index ??
         this.dropdown.items.findIndex((item) => {
+          if (params.viewOption !== undefined) return item.viewOption === params.viewOption;
           if (params.terrainSurface !== undefined) return item.value === params.terrainSurface;
+          if (params.trackType !== undefined) return item.trackType === params.trackType;
           return params.text !== undefined ? item.text.toLowerCase() === params.text.toLowerCase() : item.value === params.value;
         });
       const item = this.dropdown.items[index];
@@ -1020,22 +1381,104 @@ export class FakeGame implements MotorLink, ManagementLink {
     if (ride) return { type: "ride", overWorld: true, x: point.x, y: point.y, z: 0, ride: ride.id, ghost: false };
     const tx = Math.floor(point.x / 32) * 32;
     const ty = Math.floor(point.y / 32) * 32;
+    const occ = this.occluders.find(
+      (o) =>
+        o.x === tx &&
+        o.y === ty &&
+        (!o.rotations || o.rotations.includes(this.rotation)) &&
+        !(o.clearedBy && this.seeThrough[o.clearedBy]),
+    );
+    if (occ) {
+      return { type: occ.type, overWorld: true, x: occ.pickX ?? tx + 32, y: occ.pickY ?? ty + 32, z: 0 };
+    }
     const onPath = this.footpaths.some((p) => p.x === tx && p.y === ty);
     return { type: onPath ? "footpath" : "terrain", overWorld: true, x: tx, y: ty, z: 0 };
   }
 
+  private constructionPreview(): {
+    valid: boolean;
+    trackType: number;
+    direction: number;
+    x: number;
+    y: number;
+    z: number;
+    chainLift: boolean;
+    brakeSpeed: number;
+  } | null {
+    const c = this.construction;
+    if (!c || c.state !== "front") return null;
+    const head = (this.rideTracks.get(c.ride) ?? []).at(-1);
+    if (!head) return null;
+
+    let trackType: number = TrackElemType.FLAT;
+    if (c.specialTrack !== null) {
+      trackType = c.specialTrack;
+    } else if (c.dir === "left_curve_very_small") {
+      trackType = TrackElemType.LEFT_QUARTER_TURN_1_TILE;
+    } else if (c.dir === "right_curve_very_small") {
+      trackType = TrackElemType.RIGHT_QUARTER_TURN_1_TILE;
+    } else if (c.dir === "left_curve_small") {
+      trackType = c.bank === "bank_left" ? TrackElemType.LEFT_BANKED_QUARTER_TURN_3_TILES : TrackElemType.LEFT_QUARTER_TURN_3_TILES;
+    } else if (c.dir === "right_curve_small") {
+      trackType = c.bank === "bank_right" ? TrackElemType.RIGHT_BANKED_QUARTER_TURN_3_TILES : TrackElemType.RIGHT_QUARTER_TURN_3_TILES;
+    } else if (c.dir === "left_curve") {
+      trackType = c.bank === "bank_left" ? TrackElemType.BANKED_LEFT_QUARTER_TURN_5_TILES : TrackElemType.LEFT_QUARTER_TURN_5_TILES;
+    } else if (c.dir === "right_curve") {
+      trackType = c.bank === "bank_right" ? TrackElemType.BANKED_RIGHT_QUARTER_TURN_5_TILES : TrackElemType.RIGHT_QUARTER_TURN_5_TILES;
+    } else if (c.dir === "left_curve_large") {
+      trackType = 201;
+    } else if (c.dir === "right_curve_large") {
+      trackType = 202;
+    } else if (c.slope === "slope_up") {
+      trackType = TrackElemType.UP_25;
+    } else if (c.slope === "slope_up_steep") {
+      trackType = TrackElemType.UP_60;
+    } else if (c.slope === "slope_down") {
+      trackType = TrackElemType.DOWN_25;
+    } else if (c.slope === "slope_down_steep") {
+      trackType = TrackElemType.DOWN_60;
+    } else if (c.bank === "bank_left") {
+      trackType = TrackElemType.LEFT_BANK;
+    } else if (c.bank === "bank_right") {
+      trackType = TrackElemType.RIGHT_BANK;
+    }
+
+    return {
+      valid: true,
+      trackType,
+      direction: head.nextDir,
+      x: head.nextX,
+      y: head.nextY,
+      z: head.nextZ,
+      chainLift: c.chainLift,
+      brakeSpeed: c.brakeSpeed,
+    };
+  }
+
   private uiState(): MotorUiState {
+    const preview = this.constructionPreview();
     return {
       captured: this.captured,
-      rotation: 0,
+      rotation: this.rotation,
       paused: false,
       tool: this.tool ? { window: this.tool.window, widget: 0, key: this.tool.key } : null,
-      construction: null,
+      construction: this.construction
+        ? {
+            ride: this.construction.ride,
+            direction: this.construction.direction,
+            state: this.construction.state,
+            placing: this.construction.state === "place",
+            hut: this.construction.hut,
+            chainLift: this.construction.chainLift,
+            brakeSpeed: this.construction.brakeSpeed,
+            preview,
+          }
+        : null,
       trackPlace: null,
       designScenery: true,
       currentRide: -1,
       path: { queue: false, legacy: false, surface: 0, queueSurface: 0, railings: 0, mode: null, ghost: null },
-      seeThrough: {},
+      seeThrough: { ...this.seeThrough },
       dropdown: this.dropdown
         ? {
             count: this.dropdown.items.length,
@@ -1081,6 +1524,11 @@ export class FakeGame implements MotorLink, ManagementLink {
     }
     const key = this.widgetAt(window, this.cursor);
     if (!key) {
+      if (window.kind !== "top_toolbar" && this.cursor.y <= window.rect.top + 14) {
+        this.dragWindow = { window, lastX: this.cursor.x, lastY: this.cursor.y };
+        this.pressedOn = null;
+        return;
+      }
       const row = window.rows?.().filter((r) => r.page === window.page).find((_, i) => inside(this.rowRect(window, i), this.cursor));
       if (row) {
         this.clicks.push(`${window.kind}.row`);
@@ -1098,6 +1546,8 @@ export class FakeGame implements MotorLink, ManagementLink {
         items: widget.menu().map((item, i) => ({
           text: item.text,
           value: item.value ?? 0,
+          viewOption: item.viewOption,
+          trackType: item.trackType,
           checked: false,
           disabled: false,
           separator: false,
@@ -1111,7 +1561,25 @@ export class FakeGame implements MotorLink, ManagementLink {
     }
   }
 
-  private handleDrag(nextY: number): void {
+  private handleDrag(nextX: number, nextY: number): void {
+    if (this.dragWindow && this.captured) {
+      const dx = nextX - this.dragWindow.lastX;
+      const dy = nextY - this.dragWindow.lastY;
+      this.dragWindow.lastX = nextX;
+      this.dragWindow.lastY = nextY;
+      const w = this.dragWindow.window;
+      w.rect.left += dx;
+      w.rect.right += dx;
+      w.rect.top += dy;
+      w.rect.bottom += dy;
+      for (const widget of Object.values(w.widgets)) {
+        widget.left += dx;
+        widget.right += dx;
+        widget.top += dy;
+        widget.bottom += dy;
+      }
+      return;
+    }
     if (!this.dragTool || !this.captured) return;
     const delta = nextY - this.dragTool.startY;
     if (Math.abs(delta) < 12) return;
@@ -1126,6 +1594,11 @@ export class FakeGame implements MotorLink, ManagementLink {
   }
 
   private release(): void {
+    if (this.dragWindow) {
+      this.dragWindow = null;
+      this.pressedOn = null;
+      return;
+    }
     const drag = this.dragTool;
     this.dragTool = null;
     const pressed = this.pressedOn;
@@ -1175,6 +1648,53 @@ export class FakeGame implements MotorLink, ManagementLink {
         if (this.selectedScenery) {
           const action = this.selectedScenery.sceneryType === 0 ? "smallsceneryplace" : "footpathadditionplace";
           this.run(action, { x: wx, y: wy, z: 0, object: this.selectedScenery.sceneryObject }, true);
+        }
+        return;
+      case "ride_construction":
+        if (this.construction?.hut) {
+          this.run(
+            "rideentranceexitplace",
+            {
+              ride: this.construction.ride,
+              x: wx,
+              y: wy,
+              direction: this.construction.direction,
+              station: 0,
+              isExit: this.construction.hut === "exit",
+            },
+            true,
+          );
+        } else if (this.construction?.state === "place") {
+          const delta = dirDelta(this.construction.direction);
+          const list = this.rideTracks.get(this.construction.ride) ?? [];
+          list.push({
+            x: wx,
+            y: wy,
+            z: 0,
+            direction: this.construction.direction,
+            trackType: TrackElemType.END_STATION,
+            nextX: wx + delta.dx * 32,
+            nextY: wy + delta.dy * 32,
+            nextZ: 0,
+            nextDir: this.construction.direction,
+          });
+          this.rideTracks.set(this.construction.ride, list);
+          this.construction.state = "front";
+          this.tool = null;
+          this.run(
+            "trackplace",
+            {
+              ride: this.construction.ride,
+              x: wx,
+              y: wy,
+              z: 0,
+              direction: this.construction.direction,
+              trackType: TrackElemType.END_STATION,
+              brakeSpeed: 0,
+              trackPlaceFlags: 0,
+            },
+            true,
+          );
         }
         return;
     }

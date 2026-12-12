@@ -25,7 +25,7 @@ import type {
   SiteProposal,
   StaffAction,
 } from "./engine.ts";
-import { formatBuildCatalog, formatInspectReport } from "./presenter.ts";
+import { BUILD_CATALOG_PAGE_SIZE, formatBuildCatalog, formatInspectReport } from "./presenter.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import {
   ACTION_ADD_ELEMENT,
@@ -154,13 +154,14 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     modes: MANAGE,
     prepare(ops, args) {
       const topic = args.topic as InspectTopic;
+      const page = args.page as number | undefined;
       return {
         ok: true,
-        message: `Inspecting ${topic}.`,
+        message: page && page > 1 ? `Inspecting ${topic} (page ${page}).` : `Inspecting ${topic}.`,
         run: async () => {
           const world = await ops.refreshWorld();
           ops.note(`Sent ${topic} report`);
-          ops.tell(formatInspectReport(topic, world));
+          ops.tell(formatInspectReport(topic, world, page));
         },
       };
     },
@@ -172,6 +173,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     async prepare(ops, args) {
       const category = args.category as BuildCategory;
       const itemNumber = args.item_number as number | undefined;
+      const page = args.page as number | undefined;
       const syncWithRideId = args.sync_with_ride_id as number | undefined;
       const needsItem = category !== "path_expansion";
       const world = await ops.world();
@@ -194,12 +196,21 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       const catalog = await ops.engine.listBuildCatalog(category, world);
 
       if (needsItem && itemNumber === undefined) {
+        if (page !== undefined && catalog.length > 0) {
+          const totalPages = Math.ceil(catalog.length / BUILD_CATALOG_PAGE_SIZE);
+          if (page > totalPages) {
+            return {
+              ok: false,
+              message: `Only ${totalPages} page(s) available in ${category} (${catalog.length} items).`,
+            };
+          }
+        }
         return {
           ok: true,
-          message: `Listing ${category} options.`,
+          message: page && page > 1 ? `Listing ${category} options (page ${page}).` : `Listing ${category} options.`,
           run: async () => {
             ops.note(`Listed ${catalog.length} options in ${category}`);
-            ops.tell(formatBuildCatalog(category, catalog));
+            ops.tell(formatBuildCatalog(category, catalog, page));
             await ops.toast(`Browsing ${category.replace("_", " ")} options...`);
           },
         };
@@ -210,7 +221,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         return {
           ok: false,
           message: `Unknown item_number ${String(itemNumber)} in ${category}.`,
-          context: formatBuildCatalog(category, catalog),
+          context: formatBuildCatalog(category, catalog, page ?? 1),
         };
       }
 

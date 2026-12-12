@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
+  RideMode,
   TrackElemType,
   tileToWorld,
   type CoasterRideSpec,
@@ -21,7 +22,9 @@ import {
   canCloseCircuit,
   findReturnToStationPath,
   getSupportedMacroElements,
+  isCustomCoasterEligible,
   mphToBrakeSpeed,
+  rankMacroCandidates,
   walkMacroElement,
   walkMacroSpecs,
   type CoasterDraftSnapshot,
@@ -552,4 +555,135 @@ test("Live headless integration: A* closes drafted coaster for authentic ratings
     await launcher.stop();
     fs.rmSync(testUserDir, { recursive: true, force: true });
   }
+});
+
+test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift, and launched ranking", () => {
+  const baseSegments = makeOfflineSegments();
+  const quarterSegs = new Map(baseSegments);
+  const qDef = (endZ: number, endDirection: number): TrackSegmentInfo => ({
+    type: 0,
+    beginZ: 0,
+    endZ,
+    endX: -32,
+    endY: endDirection === 3 ? -32 : 32,
+    beginDirection: 0,
+    endDirection,
+    elements: [{ x: 0, y: 0, z: 0 }, { x: -32, y: 0, z: 0 }],
+  });
+  quarterSegs.set(E.LEFT_QUARTER_BANKED_HELIX_LARGE_UP, { ...qDef(16, 3), type: E.LEFT_QUARTER_BANKED_HELIX_LARGE_UP });
+  quarterSegs.set(E.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP, { ...qDef(16, 1), type: E.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP });
+  quarterSegs.set(E.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN, { ...qDef(-16, 3), type: E.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN });
+  quarterSegs.set(E.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN, { ...qDef(-16, 1), type: E.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN });
+
+  const baseSpec: CoasterRideSpec = {
+    rideType: 52,
+    rideObject: 0,
+    hasTrack: true,
+    isCoaster: true,
+    supportedTrackTypes: [...baseSegments.keys()],
+    modes: [RideMode.CONTINUOUS_CIRCUIT],
+    defaultMode: RideMode.CONTINUOUS_CIRCUIT,
+    liftSpeedMin: 4,
+    liftSpeedMax: 8,
+    liftSpeedDefault: 5,
+    minCarsPerTrain: 2,
+    maxCarsPerTrain: 6,
+    maxHeight: 30,
+    clearanceHeight: 4,
+    flags: {
+      chainLift: true,
+      steepLift: false,
+      bankedCurves: true,
+      brakes: true,
+      blockBrakes: false,
+      boosters: false,
+      verticalLoop: false,
+      corkscrew: false,
+      steepSlopes: false,
+      helix: true,
+    },
+  };
+
+  // Heartline Twister: no quarter turns -> ineligible
+  assert.equal(
+    isCustomCoasterEligible({
+      ...baseSpec,
+      supportedTrackTypes: [E.BEGIN_STATION, E.FLAT, E.UP_25, E.DOWN_25],
+    }),
+    false,
+  );
+  // Air Powered Vertical: no 25° slopes -> ineligible
+  assert.equal(
+    isCustomCoasterEligible({
+      ...baseSpec,
+      supportedTrackTypes: [E.BEGIN_STATION, E.FLAT, E.LEFT_QUARTER_TURN_5_TILES],
+      modes: [RideMode.POWERED_LAUNCH_PASSTHROUGH],
+      flags: { ...baseSpec.flags, chainLift: false, boosters: true },
+    }),
+    false,
+  );
+  // Mine Ride: powered trains with no lift or boosters -> eligible
+  assert.equal(
+    isCustomCoasterEligible({
+      ...baseSpec,
+      flags: { ...baseSpec.flags, chainLift: false, boosters: false, poweredTrains: true },
+    }),
+    true,
+  );
+  // LIM Launched: station launch mode with no lift or boosters -> eligible
+  assert.equal(
+    isCustomCoasterEligible({
+      ...baseSpec,
+      modes: [RideMode.POWERED_LAUNCH, RideMode.POWERED_LAUNCH_PASSTHROUGH],
+      defaultMode: RideMode.POWERED_LAUNCH,
+      flags: { ...baseSpec.flags, chainLift: false, boosters: false },
+    }),
+    true,
+  );
+
+  // Alpine Coaster (upInclineRequiresLift): excludes unpowered upward climbs/hills
+  const alpineMacros = getSupportedMacroElements(
+    { ...baseSpec, flags: { ...baseSpec.flags, upInclineRequiresLift: true } },
+    baseSegments,
+  );
+  assert.equal(alpineMacros.some((m) => m.id === "camelback_small"), false);
+  assert.equal(alpineMacros.some((m) => m.id === "climb_unpowered"), false);
+  assert.equal(alpineMacros.some((m) => m.id === "lift_medium"), true);
+
+  // Inverted Coaster (quarter helix only, no half helix): exposes helix_quarter_* macros
+  const invertedTypes = [
+    ...baseSegments.keys(),
+    E.LEFT_QUARTER_BANKED_HELIX_LARGE_UP,
+    E.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP,
+    E.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN,
+    E.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN,
+  ];
+  const invMacros = getSupportedMacroElements({ ...baseSpec, supportedTrackTypes: invertedTypes }, quarterSegs);
+  assert.equal(invMacros.some((m) => m.id === "helix_quarter_down_left"), true);
+  assert.equal(invMacros.some((m) => m.id === "helix_quarter_up_right"), true);
+
+  // When half-helices ARE supported, quarter helix duplicates stay omitted
+  const halfHelixTypes = [
+    ...invertedTypes,
+    E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL,
+    E.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL,
+    E.LEFT_HALF_BANKED_HELIX_UP_SMALL,
+    E.RIGHT_HALF_BANKED_HELIX_UP_SMALL,
+  ];
+  const halfSegs = new Map(quarterSegs);
+  halfSegs.set(E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL, { ...qDef(-32, 2), type: E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL });
+  halfSegs.set(E.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL, { ...qDef(-32, 2), type: E.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL });
+  halfSegs.set(E.LEFT_HALF_BANKED_HELIX_UP_SMALL, { ...qDef(32, 2), type: E.LEFT_HALF_BANKED_HELIX_UP_SMALL });
+  halfSegs.set(E.RIGHT_HALF_BANKED_HELIX_UP_SMALL, { ...qDef(32, 2), type: E.RIGHT_HALF_BANKED_HELIX_UP_SMALL });
+  const bothMacros = getSupportedMacroElements({ ...baseSpec, supportedTrackTypes: halfHelixTypes }, halfSegs);
+  assert.equal(bothMacros.some((m) => m.id === "helix_quarter_down_left"), false);
+  assert.equal(bothMacros.some((m) => m.id === "helix_down_left"), true);
+
+  // Launched coaster leaving station at high speed ranks hills/turns ahead of slow climb options
+  const rankedLaunch = rankMacroCandidates(alpineMacros.length > 0 ? invMacros : alpineMacros, {
+    userSections: 0,
+    headSpeedMph: 45,
+    headHeightRelZ: 0,
+  });
+  assert.equal(rankedLaunch[0]?.category, "hill");
 });

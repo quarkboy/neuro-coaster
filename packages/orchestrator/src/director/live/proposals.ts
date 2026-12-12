@@ -12,6 +12,7 @@ import {
 import {
   computePieceTimeline,
   describeStationSite,
+  isCustomCoasterEligible,
   orderRideTrackPieces,
   planCustomCoasterStationSites,
   planSyncedParallelStationSites,
@@ -37,8 +38,6 @@ import { siteMessages } from "../messages.ts";
 
 /** Sites offered per placement menu. */
 const MAX_PROPOSALS = 5;
-/** Track designs listed per catalog page, smallest first. */
-const MAX_COASTER_OPTIONS = 12;
 /** Coaster proposals with the same rotation must be at least this far apart (tiles). */
 const MIN_COASTER_PROPOSAL_SPACING = 4;
 /** Proposals within this distance of the first are framed together by the camera (tiles). */
@@ -173,13 +172,31 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
   prebuilt_coaster: {
     async list(ctx, world) {
       const { td6Designs } = await ctx.catalog.load();
-      const matches: Array<{ td6: ParsedTd6; ride: InventedRideInfo }> = [];
+      const byType = new Map<number, Array<{ td6: ParsedTd6; ride: InventedRideInfo }>>();
       for (const td6 of td6Designs) {
         const ride = matchTd6ToInventedRide(td6, world.research.inventedRides);
-        if (ride) matches.push({ td6, ride });
+        if (!ride) continue;
+        const group = byType.get(ride.rideType) ?? [];
+        group.push({ td6, ride });
+        byType.set(ride.rideType, group);
       }
-      matches.sort((a, b) => a.td6.trackElements.length - b.td6.trackElements.length);
-      return matches.slice(0, MAX_COASTER_OPTIONS).map(({ td6, ride }, i) => ({
+      const queues = [...byType.values()].map((group) =>
+        group.sort((a, b) => a.td6.trackElements.length - b.td6.trackElements.length),
+      );
+      const ordered: Array<{ td6: ParsedTd6; ride: InventedRideInfo }> = [];
+      let idx = 0;
+      while (true) {
+        let added = false;
+        for (const group of queues) {
+          if (idx < group.length) {
+            ordered.push(group[idx]!);
+            added = true;
+          }
+        }
+        if (!added) break;
+        idx++;
+      }
+      return ordered.map(({ td6, ride }, i) => ({
         number: i + 1,
         label: siteMessages.designOption({
           name: td6.name,
@@ -209,8 +226,7 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
       for (const ride of world.research.inventedRides) {
         if (ride.category !== "rollercoaster") continue;
         const spec = await ctx.catalog.coasterSpec(ride.rideType, ride.objectIndex);
-        if (!spec || !spec.hasTrack || !spec.isCoaster) continue;
-        if (!spec.flags.chainLift && !spec.flags.boosters) continue;
+        if (!spec || !isCustomCoasterEligible(spec)) continue;
         options.push({
           number: options.length + 1,
           label: siteMessages.coasterOption({

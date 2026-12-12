@@ -61,6 +61,9 @@ export interface CoasterRideSpecFlags {
   corkscrew: boolean;
   steepSlopes: boolean;
   helix: boolean;
+  poweredTrains?: boolean;
+  upInclineRequiresLift?: boolean;
+  noTestMode?: boolean;
 }
 
 export interface CoasterRideSpec {

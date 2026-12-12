@@ -4,6 +4,7 @@ import type { ActionExecutionFeedback, PlacementMenu } from "../director/engine.
 import type { ActivityEntry, ParkDirector } from "../director/park-director.ts";
 import { formatDate, formatDollars } from "../director/presenter.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
+import type { MockPlaybook } from "../director/mock.ts";
 import type { NeuroClient } from "../neuro/client.ts";
 import { parseMotorSpeed, type SessionSettings, type SettingsStore } from "../settings.ts";
 
@@ -85,6 +86,7 @@ export interface StreamLaunchConfig {
   headless: boolean;
   versus: boolean;
   mock: boolean;
+  mockPlaybook: MockPlaybook;
   mockEvil: boolean;
   neuroWsUrl: string;
   evilWsUrl: string;

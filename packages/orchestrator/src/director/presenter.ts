@@ -12,6 +12,37 @@ import type { BuildCategory, InspectTopic } from "./schemas.ts";
 
 const MONTHS = ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct"];
 
+export const BUILD_CATALOG_PAGE_SIZE = 12;
+export const INSPECT_LIST_PAGE_SIZE = 15;
+export const INSPECT_ZONES_PAGE_SIZE = 8;
+
+interface PageSlice<T> {
+  slice: readonly T[];
+  page: number;
+  totalPages: number;
+  start: number;
+  end: number;
+}
+
+function paginate<T>(items: readonly T[], requestedPage: number, pageSize: number): PageSlice<T> {
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const page = Math.max(1, Math.min(totalPages, Math.trunc(requestedPage) || 1));
+  const offset = (page - 1) * pageSize;
+  const slice = items.slice(offset, offset + pageSize);
+  return {
+    slice,
+    page,
+    totalPages,
+    start: items.length === 0 ? 0 : offset + 1,
+    end: offset + slice.length,
+  };
+}
+
+function pageFooter(command: string, page: number, totalPages: number, start: number, end: number, total: number): string {
+  const next = page < totalPages ? ` Call ${command} for more.` : "";
+  return `Page ${page}/${totalPages} (showing ${start}-${end} of ${total}).${next}`;
+}
+
 export function formatDollars(tenths: number): string {
   const neg = tenths < 0;
   const abs = Math.abs(tenths);
@@ -59,7 +90,7 @@ export function formatParkBrief(world: DirectorWorldView): string {
   return lines.join("\n");
 }
 
-export function formatInspectReport(topic: InspectTopic, world: DirectorWorldView): string {
+export function formatInspectReport(topic: InspectTopic, world: DirectorWorldView, requestedPage = 1): string {
   const { snapshot, rides, guests, staff, research, analysis } = world;
 
   switch (topic) {
@@ -104,9 +135,10 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
 
     case "rides": {
       if (rides.length === 0) return "No rides or stalls built yet.";
-      return [
+      const p = paginate(rides, requestedPage, INSPECT_LIST_PAGE_SIZE);
+      const lines = [
         `Rides & Stalls (${rides.length}):`,
-        ...rides.map((r) => {
+        ...p.slice.map((r) => {
           const price =
             r.type === RideType.INFORMATION_KIOSK && r.price[0] !== undefined && r.price[1] !== undefined
               ? `${formatDollars(r.price[0])}/${formatDollars(r.price[1])}`
@@ -125,25 +157,52 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
               : "";
           return `#${r.id} "${r.name}" [${r.classification}, ${r.status}] price=${price} profit=${formatDollars(r.totalProfit)} ${customerLabel}=${r.totalCustomers}${ein}`;
         }),
-      ].join("\n");
+      ];
+      if (p.totalPages > 1) {
+        lines.push(
+          pageFooter(`inspect_park(topic="rides", page=${p.page + 1})`, p.page, p.totalPages, p.start, p.end, rides.length),
+        );
+      }
+      return lines.join("\n");
     }
 
     case "staff": {
       if (staff.length === 0) return "No staff hired yet.";
-      return [
+      const p = paginate(staff, requestedPage, INSPECT_LIST_PAGE_SIZE);
+      const lines = [
         `Staff (${staff.length}):`,
-        ...staff.map((s) => `#${s.id} "${s.name}" (${s.staffType}) at tile (${worldToTile(s.x)},${worldToTile(s.y)})`),
-      ].join("\n");
+        ...p.slice.map((s) => `#${s.id} "${s.name}" (${s.staffType}) at tile (${worldToTile(s.x)},${worldToTile(s.y)})`),
+      ];
+      if (p.totalPages > 1) {
+        lines.push(
+          pageFooter(`inspect_park(topic="staff", page=${p.page + 1})`, p.page, p.totalPages, p.start, p.end, staff.length),
+        );
+      }
+      return lines.join("\n");
     }
 
-    case "research":
-      return [
+    case "research": {
+      const p = paginate(research.inventedRides, requestedPage, INSPECT_LIST_PAGE_SIZE);
+      const lines = [
         `Research funding level: ${research.funding}/3 | Priorities: ${research.priorities.join(", ") || "none"}`,
-        `Invented rides (${research.inventedRides.length}): ${research.inventedRides
-          .slice(0, 15)
+        `Invented rides (${research.inventedRides.length}): ${p.slice
           .map((r) => `${r.name} [${r.category}]`)
           .join(", ")}`,
-      ].join("\n");
+      ];
+      if (p.totalPages > 1) {
+        lines.push(
+          pageFooter(
+            `inspect_park(topic="research", page=${p.page + 1})`,
+            p.page,
+            p.totalPages,
+            p.start,
+            p.end,
+            research.inventedRides.length,
+          ),
+        );
+      }
+      return lines.join("\n");
+    }
 
     case "scenario":
       return [
@@ -153,23 +212,33 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
       ].join("\n");
 
     case "zones":
-      return formatZonesReport(analysis.zones, world.availableSceneryStyles);
+      return formatZonesReport(analysis.zones, world.availableSceneryStyles, requestedPage);
   }
 }
 
-function formatZonesReport(zones: ZoneSummary[], availableSceneryStyles?: readonly string[]): string {
+function formatZonesReport(
+  zones: ZoneSummary[],
+  availableSceneryStyles?: readonly string[],
+  requestedPage = 1,
+): string {
+  const p = paginate(zones, requestedPage, INSPECT_ZONES_PAGE_SIZE);
   const lines =
     zones.length === 0
       ? ["No owned zones available."]
       : [
           `Zones (${zones.length}):`,
-          ...zones.slice(0, 8).map(
+          ...p.slice.map(
             (z) =>
               `#${z.id} ${z.name} at (${z.centerX},${z.centerY}) — buildable=${z.buildableTiles} tiles, traffic=${z.trafficScore}, rides=[${z.rideIds.join(",")}]`,
           ),
         ];
   if (availableSceneryStyles && availableSceneryStyles.length > 0) {
     lines.push(`Available scenery styles: ${availableSceneryStyles.join(", ")}`);
+  }
+  if (p.totalPages > 1) {
+    lines.push(
+      pageFooter(`inspect_park(topic="zones", page=${p.page + 1})`, p.page, p.totalPages, p.start, p.end, zones.length),
+    );
   }
   return lines.join("\n");
 }
@@ -181,14 +250,28 @@ export interface BuildMenuOption {
   td6Name?: string;
 }
 
-export function formatBuildCatalog(category: BuildCategory, options: BuildMenuOption[]): string {
+export function formatBuildCatalog(category: BuildCategory, options: BuildMenuOption[], requestedPage = 1): string {
   if (options.length === 0) {
     return `No unlocked or placeable options currently available in ${category}.`;
   }
-  return [
+  const p = paginate(options, requestedPage, BUILD_CATALOG_PAGE_SIZE);
+  const lines = [
     `Available ${category} options (call start_build with category="${category}" and item_number):`,
-    ...options.map((o) => `${o.number}. ${o.label}`),
-  ].join("\n");
+    ...p.slice.map((o) => `${o.number}. ${o.label}`),
+  ];
+  if (p.totalPages > 1) {
+    lines.push(
+      pageFooter(
+        `start_build(category="${category}", page=${p.page + 1})`,
+        p.page,
+        p.totalPages,
+        p.start,
+        p.end,
+        options.length,
+      ),
+    );
+  }
+  return lines.join("\n");
 }
 
 export interface SiteProposalView {

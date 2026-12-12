@@ -167,7 +167,9 @@ export class CoasterDrafts {
     const draft = this.draft;
     this.close();
     if (!draft) return NO_DRAFT;
-    return draft.scrap();
+    const res = await draft.scrap();
+    await this.ctx.stage.settle?.().catch(() => {});
+    return res;
   }
 
   private close(): void {

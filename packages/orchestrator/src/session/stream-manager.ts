@@ -92,6 +92,7 @@ function defaultLaunchConfig(config: AppConfig, overrides: Partial<StreamLaunchC
     headless: overrides.headless ?? false,
     versus: overrides.versus ?? false,
     mock: overrides.mock ?? true,
+    mockPlaybook: overrides.mockPlaybook ?? "balanced",
     mockEvil: overrides.mockEvil ?? overrides.mock ?? true,
     neuroWsUrl: overrides.neuroWsUrl ?? config.neuroSdkWsUrl,
     evilWsUrl: overrides.evilWsUrl ?? "ws://127.0.0.1:8001",
@@ -270,6 +271,9 @@ export class StreamManager implements ConsoleBackend {
     }
     if (isGameSpeed(patch.gameSpeed)) {
       next.gameSpeed = patch.gameSpeed;
+    }
+    if (patch.mockPlaybook === "balanced" || patch.mockPlaybook === "coaster_demo") {
+      next.mockPlaybook = patch.mockPlaybook;
     }
 
     return next;
@@ -461,6 +465,8 @@ export class StreamManager implements ConsoleBackend {
           thinkMs: launchCfg.thinkMs,
           stepIntervalMs: launchCfg.headless ? 400 : 2400,
           loop: true,
+          playbook: launchCfg.mockPlaybook,
+          customCoaster: launchCfg.mockPlaybook === "coaster_demo",
         });
         await neuroMock.start();
         mocks.push(neuroMock);
@@ -472,6 +478,8 @@ export class StreamManager implements ConsoleBackend {
           thinkMs: launchCfg.thinkMs,
           stepIntervalMs: launchCfg.headless ? 500 : 2700,
           loop: true,
+          playbook: launchCfg.mockPlaybook,
+          customCoaster: launchCfg.mockPlaybook === "coaster_demo",
         });
         await evilMock.start();
         mocks.push(evilMock);

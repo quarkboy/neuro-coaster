@@ -24,7 +24,7 @@ import { SceneRunner, type LiveContext } from "../packages/orchestrator/src/dire
 import * as liveManagement from "../packages/orchestrator/src/director/live/management.ts";
 import { listBuildCatalog } from "../packages/orchestrator/src/director/live/proposals.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
-import { formatInspectReport, formatParkBrief } from "../packages/orchestrator/src/director/presenter.ts";
+import { formatBuildCatalog, formatInspectReport, formatParkBrief } from "../packages/orchestrator/src/director/presenter.ts";
 import { ACTION_CANCEL_BUILD, getStableActions } from "../packages/orchestrator/src/director/schemas.ts";
 import { validateArgs } from "../packages/orchestrator/src/director/validate.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
@@ -1025,4 +1025,135 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
   const facs = await listBuildCatalog(ctx, "facilities", world);
   assert.deepEqual(shops.map((s) => s.label), ["Burger Stall"]);
   assert.deepEqual(facs.map((f) => f.label), ["Restroom"]);
+});
+
+test("start_build and inspect_park support optional page pagination without breaking single-page output", async () => {
+  // 1. formatBuildCatalog: single page omits footer; multi-page keeps global item_number and prompts next page only before the end.
+  const shortCatalog = Array.from({ length: 5 }, (_, i) => ({ number: i + 1, label: `Ride ${i + 1}` }));
+  const shortOut = formatBuildCatalog("gentle_ride", shortCatalog);
+  assert.equal(shortOut.includes("Page "), false);
+
+  const longCatalog = Array.from({ length: 16 }, (_, i) => ({ number: i + 1, label: `Coaster ${i + 1}` }));
+  const page1 = formatBuildCatalog("prebuilt_coaster", longCatalog, 1);
+  assert.equal(page1.includes("1. Coaster 1"), true);
+  assert.equal(page1.includes("12. Coaster 12"), true);
+  assert.equal(page1.includes("13. Coaster 13"), false);
+  assert.equal(page1.includes('Page 1/2 (showing 1-12 of 16). Call start_build(category="prebuilt_coaster", page=2) for more.'), true);
+
+  const page2 = formatBuildCatalog("prebuilt_coaster", longCatalog, 2);
+  assert.equal(page2.includes("13. Coaster 13"), true);
+  assert.equal(page2.includes("16. Coaster 16"), true);
+  assert.equal(page2.includes("Page 2/2 (showing 13-16 of 16)."), true);
+  assert.equal(page2.includes("for more"), false);
+
+  // 2. formatInspectReport: rides, staff, research (>15), and zones (>8) paginate on page 2 while short lists stay footer-free.
+  const world = makeStubWorld();
+  const singleRides = formatInspectReport("rides", world);
+  assert.equal(singleRides.includes("Page "), false);
+
+  world.rides = Array.from({ length: 18 }, (_, i) => ({
+    ...world.rides[0]!,
+    id: i + 1,
+    name: `Attr ${i + 1}`,
+  }));
+  assert.equal(formatInspectReport("rides", world, 1).includes('inspect_park(topic="rides", page=2)'), true);
+  const ridesP2 = formatInspectReport("rides", world, 2);
+  assert.equal(ridesP2.includes("#16 \"Attr 16\""), true);
+  assert.equal(ridesP2.includes("#1 \"Attr 1\""), false);
+  assert.equal(ridesP2.includes("Page 2/2 (showing 16-18 of 18)."), true);
+
+  world.staff = Array.from({ length: 17 }, (_, i) => ({
+    id: i + 1,
+    name: `Staff ${i + 1}`,
+    staffType: "handyman",
+    x: 320,
+    y: 320,
+    z: 0,
+    orders: 0,
+    isPatrolling: false,
+  }));
+  assert.equal(formatInspectReport("staff", world, 2).includes('#17 "Staff 17"'), true);
+
+  world.research.inventedRides = Array.from({ length: 18 }, (_, i) => ({
+    category: "rollercoaster",
+    rideType: 52,
+    objectIndex: i,
+    identifier: `RC${i}`,
+    name: `Invented Coaster ${i + 1}`,
+  }));
+  const researchP2 = formatInspectReport("research", world, 2);
+  assert.equal(researchP2.includes("Invented Coaster 18"), true);
+  assert.equal(researchP2.includes("Invented Coaster 1 "), false);
+  assert.equal(researchP2.includes("Page 2/2 (showing 16-18 of 18)."), true);
+
+  world.analysis.zones = Array.from({ length: 10 }, (_, i) => ({
+    id: i + 1,
+    name: `Zone ${i + 1}`,
+    centerX: 10 + i,
+    centerY: 10,
+    buildableTiles: 20,
+    trafficScore: 5,
+    rideIds: [],
+  }));
+  const zonesP2 = formatInspectReport("zones", world, 2);
+  assert.equal(zonesP2.includes("#10 Zone 10"), true);
+  assert.equal(zonesP2.includes("#1 Zone 1"), false);
+  assert.equal(zonesP2.includes("Page 2/2 (showing 9-10 of 10)."), true);
+
+  // 3. ParkDirector end-to-end: browse page=2, reject out-of-range page, and select global item_number=15 directly.
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+  const engine = new StubDirectorEngine();
+  engine.world = world;
+  engine.listBuildCatalog = async () =>
+    Array.from({ length: 16 }, (_, i) => ({ number: i + 1, label: `Custom Coaster ${i + 1}` }));
+  const director = new ParkDirector(neuro, engine, { settings: new SettingsStore({ chaosEnabled: false }) });
+
+  try {
+    await director.start();
+    await srv.waitForFrame((f) => f.command === "actions/register");
+
+    let idx = srv.frames.length;
+    srv.sendAction("pg-2", "start_build", { category: "prebuilt_coaster", page: 2 });
+    const res2 = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "pg-2", idx);
+    assert.equal(res2.data?.success, true);
+    const ctx2 = await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message).includes("16. Custom Coaster 16"),
+      idx,
+    );
+    assert.equal(String(ctx2.data?.message).includes("12. Custom Coaster 12"), false);
+
+    idx = srv.frames.length;
+    srv.sendAction("pg-bad", "start_build", { category: "prebuilt_coaster", page: 99 });
+    const resBad = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "pg-bad", idx);
+    assert.equal(resBad.data?.success, false);
+    assert.equal(String(resBad.data?.message).includes("Only 2 page(s) available"), true);
+
+    idx = srv.frames.length;
+    srv.sendAction("pg-pick", "start_build", { category: "prebuilt_coaster", item_number: 15 });
+    const resPick = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "pg-pick", idx);
+    assert.equal(resPick.data?.success, true);
+    assert.equal(String(resPick.data?.message).includes("Custom Coaster 15"), true);
+    await srv.waitForFrame((f) => f.command === "actions/force", idx);
+    await director.idle();
+
+    // Cancel menu and verify inspect_park(topic="rides", page=2)
+    idx = srv.frames.length;
+    srv.sendAction("pg-cancel", "cancel_build", {});
+    await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "pg-cancel", idx);
+    await director.idle();
+
+    idx = srv.frames.length;
+    srv.sendAction("pg-insp", "inspect_park", { topic: "rides", page: 2 });
+    const resInsp = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "pg-insp", idx);
+    assert.equal(resInsp.data?.success, true);
+    await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message).includes('Attr 18') && String(f.data?.message).includes("Page 2/2"),
+      idx,
+    );
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
 });
