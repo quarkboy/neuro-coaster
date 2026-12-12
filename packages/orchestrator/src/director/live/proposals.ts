@@ -22,8 +22,11 @@ import {
 import { bindStep, type BuildPlan } from "../../solver/build-plan.ts";
 import { FLAT_RIDE_SPECS, isFacilityRideType, planFlatRideAt, planFlatRideSites } from "../../solver/flat-rides.ts";
 import { planPathExpansions } from "../../solver/path-expansion.ts";
-import { pathTileToActionCall } from "../../solver/pathfinder.ts";
+import { pathSteps } from "../../solver/track-steps.ts";
 import { matchTd6ToInventedRide, planTd6At, planTd6Sites } from "../../solver/td6-placement.ts";
+import { designHelp, designRide } from "../../solver/ride-design.ts";
+import { customRideLayouts } from "../../solver/custom-rides.ts";
+import type { TrackDesign } from "../../solver/td6-placement.ts";
 import type { ParsedTd6 } from "../../solver/td6.ts";
 import { isPointToPointTransport, planTransportRideRoutes, planTransportRouteAt } from "../../coaster/transport.ts";
 import type { TrackHead } from "../../solver/track-walker.ts";
@@ -51,6 +54,7 @@ export type ProposalPayload = BuildPlanPayload | CoasterStationPayload;
 
 export interface BuildPlanPayload {
   kind: "build_plan";
+  interactive?: InventedRideInfo;
   plan: BuildPlan;
   /** World-model revision the plan was made against. */
   revision: number;
@@ -97,6 +101,7 @@ interface ProposeRequest {
 }
 
 interface ProposeResult {
+  feedback?: string;
   itemName: string;
   proposals: SiteProposal[];
 }
@@ -143,6 +148,7 @@ function flatRideProposer(
             x: site.x,
             y: site.y,
             pathDist: site.nearestPathDist,
+            pathTiles: plan.exitTiles + plan.queueTiles,
             elevatedZ: elevated ? plan.baseZ : undefined,
             score: site.score,
           }),
@@ -168,6 +174,45 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
   thrill_ride: flatRideProposer("thrill"),
   shop_stall: flatRideProposer("shop", (item) => !isFacilityRideType(item.rideType)),
   facilities: flatRideProposer("shop", (item) => isFacilityRideType(item.rideType)),
+
+  custom_ride: {
+    list(_ctx, world) {
+      return world.research.inventedRides.flatMap((rideItem) =>
+        customRideLayouts(rideItem.rideType).map((layout) => ({
+          label: `${layout.name} (${rideItem.name})`, rideItem, layoutName: layout.name,
+        })),
+      ).map((item, i) => ({ ...item, number: i + 1 }));
+    },
+    async propose(ctx, req) {
+      const ride = req.option?.rideItem;
+      if (!ride) return NO_ITEM;
+      let layout = customRideLayouts(ride.rideType).find((l) => l.name === req.option?.layoutName);
+      const design = req.option?.design;
+      if (design?.trim().toLowerCase() === "draft" && layout) {
+        const proposals = await proposeTd6Sites(ctx, layout, ride, req);
+        for (const proposal of proposals) {
+          const payload = payloadOf(proposal);
+          if (payload.kind === "build_plan") payload.interactive = ride;
+          proposal.summary = "Draft start (example footprint) " + proposal.summary;
+        }
+        return { itemName: ride.name + " draft", proposals };
+      }
+      if (design !== undefined) {
+        const spec = await ctx.catalog.coasterSpec(ride.rideType, ride.objectIndex);
+        if (!spec) return NO_ITEM;
+        if (design.trim() === "?") return { itemName: ride.name, proposals: [],
+          feedback: designHelp(ride.rideType, spec.supportedTrackTypes) };
+        try {
+          layout = designRide(ride.rideType, design, spec.supportedTrackTypes, req.catalog.segmentsByType);
+        } catch (error) {
+          return { itemName: ride.name, proposals: [], feedback: String(error) };
+        }
+      }
+      if (!layout) return NO_ITEM;
+      const itemName = design ? `${ride.name} (${layout.trackElements.length} pieces)` : req.option!.label;
+      return { itemName, proposals: await proposeTd6Sites(ctx, layout, ride, req) };
+    },
+  },
 
   prebuilt_coaster: {
     async list(ctx, world) {
@@ -446,21 +491,19 @@ async function proposeCoasterStationSites(
   for (const stationSite of candidates) {
     const tiles: TileXY[] = [
       ...stationSite.stationTiles,
+      ...stationSite.queue,
+      ...stationSite.exitPath,
       { x: stationSite.entrance.x, y: stationSite.entrance.y },
       { x: stationSite.exit.x, y: stationSite.exit.y },
     ];
     const reserved = overlapsReservedTiles(tiles, reservedKeys);
     if (reserved && contested.length >= MAX_PROPOSALS) continue;
 
-    const pathCalls = [...stationSite.exitPath].reverse().concat([...stationSite.queue].reverse());
-    if (
-      !(await pathsAccepted(
-        ctx,
-        pathCalls.map((p) => pathTileToActionCall(p, catalog.pathStyle)),
-      ))
-    ) {
-      continue;
-    }
+    const pathCalls = [
+      ...pathSteps(stationSite.exitPath, catalog.pathStyle),
+      ...pathSteps(stationSite.queue, catalog.pathStyle),
+    ].map(step => step.call);
+    if (!(await pathsAccepted(ctx, pathCalls))) continue;
 
     const payload: CoasterStationPayload = {
       kind: "custom_coaster_station",
@@ -490,7 +533,7 @@ async function proposeCoasterStationSites(
 
 async function proposeTd6Sites(
   ctx: LiveContext,
-  td6: ParsedTd6,
+  td6: TrackDesign,
   rideItem: InventedRideInfo,
   { grid, revision, catalog, world, reservedKeys }: ProposeRequest,
 ): Promise<SiteProposal[]> {
@@ -507,7 +550,9 @@ async function proposeTd6Sites(
       (a) => a.rotation === rotation && manhattan(a.site, site) < MIN_COASTER_PROPOSAL_SPACING,
     );
     if (tooClose) continue;
-    if (!(await pathsAccepted(ctx, footpathCalls(plan)))) continue;
+    const calls = footpathCalls(plan);
+    const dry = await ctx.client.queryBatch(calls);
+    if (dry.results.length !== calls.length || !dry.results.every((r) => r.ok)) continue;
 
     accepted.push({ site, rotation });
     const anchor = { x: site.x, y: site.y };
@@ -516,7 +561,8 @@ async function proposeTd6Sites(
         x: site.x,
         y: site.y,
         rotation,
-        pathDist: site.nearestPathDist,
+        pathTiles: plan.exitTiles + plan.queueTiles,
+        pathCost: dry.results.reduce((sum, r) => sum + r.cost, 0),
         baseZ: plan.baseZ,
         elevated,
       }),
@@ -606,7 +652,9 @@ function makeProposal(
   const payload: BuildPlanPayload = { kind: "build_plan", plan: p.plan, revision: p.revision, replan: p.replan };
   return {
     choice,
-    summary: p.summary,
+    summary: p.plan.queueTiles && p.plan.kind !== "transport_ride"
+      ? `${p.summary}, queue ${p.plan.queueTiles} tiles`
+      : p.summary,
     cost: p.cost,
     focus: { x: tileToWorld(p.plan.site.x), y: tileToWorld(p.plan.site.y), z: p.plan.baseZ },
     tiles: p.plan.footprint,

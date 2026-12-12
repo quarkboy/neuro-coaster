@@ -9,8 +9,6 @@ export interface StaticCatalog {
   td6Designs: ParsedTd6[];
   segmentsByType: Map<number, TrackSegmentInfo>;
   pathStyle: FootpathStyleConfig;
-  footpathAdditions: LoadedObjectSummary[];
-  smallScenery: LoadedObjectSummary[];
   sceneryGroups: LoadedObjectSummary[];
   terrainSurfaces: LoadedObjectSummary[];
 }
@@ -27,15 +25,22 @@ export class EngineCatalog {
     this.tracksDir = tracksDir;
   }
 
+  /** The game can unlock or restrict individual objects during play. */
+  async loadScenery() {
+    const [catalog, scenery, walls, large, banners] = await Promise.all([
+      this.load(), this.client.getObjects("small_scenery"), this.client.getObjects("wall"),
+      this.client.getObjects("large_scenery"), this.client.getObjects("banner"),
+    ]);
+    return { ...catalog, smallScenery: scenery.objects, walls: walls.objects, features: [...large.objects, ...banners.objects] };
+  }
+
   /** The static catalog, loaded once. A failed load is retried on the next call. */
   load(): Promise<StaticCatalog> {
     if (!this.loading) {
       const loading = (async (): Promise<StaticCatalog> => {
-        const [segments, pathStyle, additions, smallScenery, groups, surfaces] = await Promise.all([
+        const [segments, pathStyle, groups, surfaces] = await Promise.all([
           this.client.getTrackSegments(),
           resolveFootpathStyle(this.client),
-          this.client.getObjects("footpath_addition"),
-          this.client.getObjects("small_scenery"),
           this.client.getObjects("scenery_group"),
           this.client.getObjects("terrain_surface"),
         ]);
@@ -43,8 +48,6 @@ export class EngineCatalog {
           td6Designs: scanTd6Directory(this.tracksDir),
           segmentsByType: new Map(segments.map((s) => [s.type, s])),
           pathStyle,
-          footpathAdditions: additions.objects,
-          smallScenery: smallScenery.objects,
           sceneryGroups: groups.objects,
           terrainSurfaces: surfaces.objects,
         };

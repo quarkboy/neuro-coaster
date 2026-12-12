@@ -154,7 +154,7 @@ export class CoasterDrafts {
       const res = await this.draft.finish({ ...opts, savedTracksDir: this.savedTracksDir });
       if (!res.ok) return res;
       this.close();
-      await ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(ctx));
+      res.message += await ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(ctx));
       await ctx.stage.settle?.().catch(() => {});
       return res;
     } finally {

@@ -156,7 +156,8 @@ export class MockDirector {
             { type: "browse", category: "transport_ride" },
             { type: "build", category: "transport_ride", itemNumber: 1 },
             { type: "furnish", item: "benches_and_bins" },
-            { type: "decorate", density: "light" },
+            // Leave room for scenery cleared by construction in the park-wide net count.
+            { type: "decorate", density: "medium" },
             { type: "ad", campaign: "park_ads" },
           ];
   }
@@ -254,8 +255,12 @@ export class MockDirector {
 
     if (frame.command === "context") {
       this.stats.contextsReceived++;
-      this.awaitingOutcome = false;
       const msg = String(frame.data?.message ?? "");
+      // Maintenance progress and periodic briefs can arrive during another
+      // action. A brief mentioning "prebuilt" is not a completed build.
+      if (msg.includes("Use stop_work to interrupt.") || msg.startsWith("Park: ") ||
+          msg.endsWith("Inspect rides when free.")) return;
+      this.awaitingOutcome = false;
       this.parseCatalogContext(msg);
       if (msg.startsWith("Furnished")) this.stats.furnishJobsDone++;
       if (msg.startsWith("Decorated")) this.stats.decorateJobsDone++;
@@ -266,7 +271,7 @@ export class MockDirector {
       ) {
         this.awaitingPlacementPrompt = false;
       }
-      if (/Built|Extended|Failed|Could not|Missing TD6|Cancelled|Finished|Scrapped/i.test(msg)) {
+      if (/\b(Built|Extended|Failed|Could not|Missing TD6|Cancelled|Finished|Scrapped)\b/i.test(msg)) {
         this.awaitingBuildComplete = false;
       }
       if (

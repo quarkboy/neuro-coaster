@@ -53,6 +53,9 @@ export interface CoasterRideSpecParams {
 export interface CoasterRideSpecFlags {
   chainLift: boolean;
   steepLift: boolean;
+  curvedLift?: boolean;
+  startsInverted?: boolean;
+  pairedFlyerTwists?: boolean;
   bankedCurves: boolean;
   brakes: boolean;
   blockBrakes: boolean;
@@ -97,6 +100,7 @@ export interface CoasterSimPieceInput {
   /** Cardinal placement direction (0..3). */
   direction: number;
   hasChain?: boolean;
+  inverted?: boolean;
   brakeSpeed?: number;
   seatRotation?: number;
 }

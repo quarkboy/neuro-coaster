@@ -151,9 +151,9 @@ export class ScopedStage implements Stage {
     return this.sharedStage.beginBuild(plan, signal);
   }
 
-  performActions(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal): Promise<ExecuteBatchResult> {
+  performActions(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal, progress?: (detail: string) => void): Promise<ExecuteBatchResult> {
     if (this.hasSpotlight() && this.sharedStage.performActions) {
-      return this.sharedStage.performActions(calls, stopOnError, signal);
+      return this.sharedStage.performActions(calls, stopOnError, signal, progress);
     }
     return this.ipc.executeBatch(calls, stopOnError);
   }
@@ -162,9 +162,10 @@ export class ScopedStage implements Stage {
     steps: readonly BuildStep[],
     stopOnError: boolean,
     signal?: AbortSignal,
+    checkpoint?: (index: number) => void,
   ): Promise<ExecuteBatchResult> {
     if (this.hasSpotlight() && this.sharedStage.performAreaSteps) {
-      return this.sharedStage.performAreaSteps(steps, stopOnError, signal);
+      return this.sharedStage.performAreaSteps(steps, stopOnError, signal, checkpoint);
     }
     return this.ipc.executeBatch(
       steps.map((s) => s.call),

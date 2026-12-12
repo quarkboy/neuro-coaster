@@ -18,6 +18,11 @@ export interface FootprintSearchOptions {
   height?: number;
   /** Exact relative tiles (e.g. a flat ride mask or a TD6 footprint); overrides width/height. */
   tileMask?: RelativeTileOffset[];
+  allowScenery?: boolean;
+  /** Estimated walking distance from a proposed exit, allowing for detours. */
+  accessDistance?: (origin: TileXY) => number;
+  /** Specialized sites (e.g. docks) validate the entire mask at this origin. */
+  acceptsFootprint?: (origin: TileXY) => boolean;
   /** Existing rides for duplicate-spacing penalties. */
   existingRides?: RideSummary[];
   /** Ride type ID to penalize nearby duplicates. */
@@ -93,6 +98,7 @@ export function findCandidateSites(
 
   for (let ty = 1; ty < grid.height - 1; ty++) {
     for (let tx = 1; tx < grid.width - 1; tx++) {
+      if (options.acceptsFootprint && !options.acceptsFootprint({ x: tx, y: ty })) continue;
       let valid = true;
       let maxGroundZ = -Infinity;
       let maxEffGroundZ = -Infinity;
@@ -104,7 +110,7 @@ export function findCandidateSites(
         const cx = tx + off.dx;
         const cy = ty + off.dy;
         const t = grid.get(cx, cy);
-        if (!t || !grid.isClearForBuilding(cx, cy, true)) {
+        if (!t || (!options.acceptsFootprint && !grid.isClearForBuilding(cx, cy, options.allowScenery ?? true))) {
           valid = false;
           break;
         }
@@ -152,10 +158,12 @@ export function findCandidateSites(
 
       const heightDiffPenalty = Math.abs(baseZ - nearestPathZ) / 8;
       const reliefPenalty = ((maxEffGroundZ - minGroundZ) / 8) * 3;
+      const access = options.accessDistance?.({ x: tx, y: ty }) ?? nearestPathDist;
+      if (access < 0) continue;
       const score =
         100 +
         localHeat * 3 -
-        nearestPathDist * 4 -
+        access * 4 -
         heightDiffPenalty * 3 -
         reliefPenalty -
         sceneryCount * 2 -

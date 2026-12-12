@@ -1,4 +1,5 @@
 import {
+  DIR_DELTAS,
   TrackPlaceFlag,
   dirDelta,
   reverseDir,
@@ -46,7 +47,8 @@ export function trackPlaceCall(piece: CoasterSimPieceInput, rideType: number, ri
       brakeSpeed: piece.brakeSpeed ?? 0,
       colour: 0,
       seatRotation: piece.seatRotation ?? 0,
-      trackPlaceFlags: piece.hasChain ? TrackPlaceFlag.CHAIN_LIFT : 0,
+      trackPlaceFlags:
+        (piece.hasChain ? TrackPlaceFlag.CHAIN_LIFT : 0) | (piece.inverted ? TrackPlaceFlag.INVERTED : 0),
       isFromTrackDesign: false,
     },
   };
@@ -121,11 +123,21 @@ export function hutStep(hut: HutPlacement, station: number, isExit: boolean, rid
  * off the ground.
  */
 export function pathSteps(path: readonly PlannedPathTile[], style: FootpathStyleConfig): BuildStep[] {
-  return [...path].reverse().map((p) => ({
-    kind: p.isQueue ? "queue" : "path",
-    tile: { x: p.x, y: p.y },
-    z: p.baseZ,
-    call: pathTileToActionCall(p, style),
-    usesRide: false,
-  }));
+  return [...path].reverse().map((p, i, ordered) => {
+    const previous = ordered[i - 1];
+    const call = pathTileToActionCall(p, style);
+    // Continue from the last piece even beside another path. The first
+    // piece starts on the existing network and keeps automatic direction.
+    if (p.isQueue && previous) {
+      const delta = DIR_DELTAS.find(d => previous.x + d.dx === p.x && previous.y + d.dy === p.y);
+      if (delta) call.args.direction = delta.dir;
+    }
+    return {
+      kind: p.isQueue ? "queue" : "path",
+      tile: { x: p.x, y: p.y },
+      z: p.baseZ,
+      call,
+      usesRide: false,
+    };
+  });
 }

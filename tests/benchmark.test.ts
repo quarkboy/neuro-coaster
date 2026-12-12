@@ -37,7 +37,7 @@ function makeBenchWorld(): DirectorWorldView {
         objectiveParkValue: 0,
         objectiveYear: 3,
       },
-      weather: { climate: "warm", current: "sunny", temperature: 22, future: "sunny" },
+      weather: { climate: "warm", current: "sunny", temperature: 22 },
       rideCount: 0,
       pluginTicks: 10,
     },

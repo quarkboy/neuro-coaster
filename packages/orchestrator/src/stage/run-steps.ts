@@ -17,21 +17,24 @@ export async function executeStagedSteps(
   steps: readonly BuildStep[],
   stopOnError: boolean,
   signal?: AbortSignal,
+  checkpoint?: (index: number) => void,
 ): Promise<ExecuteBatchResult> {
   if (steps.length === 0) return { results: [], completedCount: 0 };
   if (stage.instant) {
+    checkpoint?.(0);
     return client.executeBatch(
       steps.map((s) => s.call),
       stopOnError,
     );
   }
   if (stage.performAreaSteps) {
-    return stage.performAreaSteps(steps, stopOnError, signal);
+    return stage.performAreaSteps(steps, stopOnError, signal, checkpoint);
   }
   const results: EngineActionResult[] = [];
   let completedCount = 0;
   try {
     for (let i = 0; i < steps.length; i++) {
+      checkpoint?.(i);
       const step = steps[i]!;
       await stage.presentBuildStep(step, { index: i, total: steps.length, signal });
       const res = (await client.executeBatch([step.call], true)).results[0] ?? { ok: false, error: 1, cost: 0 };

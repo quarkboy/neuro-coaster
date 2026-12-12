@@ -33,7 +33,7 @@ export function describeStationSite(site: CustomCoasterStationSite): string {
   const ty = worldToTile(site.origin.y);
   const d = dirDelta(site.origin.direction);
   const compass = d.dx > 0 ? "East" : d.dx < 0 ? "West" : d.dy > 0 ? "South" : "North";
-  return `Station at (${tx},${ty}) facing ${compass}, ${site.nearestPathDist} tiles from path, ${site.openBuildTiles} clear build tiles, Z=${site.origin.z}`;
+  return `Station at (${tx},${ty}) facing ${compass}, ${site.nearestPathDist} tiles from path, ${site.openBuildTiles} clear build tiles, queue ${site.queue.length} tiles, Z=${site.origin.z}`;
 }
 
 /** Labels and previews on the options a draft offers. */

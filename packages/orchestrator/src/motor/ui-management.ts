@@ -1,3 +1,4 @@
+import { dragPatrol, patrolBrushes, patrolTarget } from "./patrol-strokes.ts";
 import {
   PeepPickupType,
   RideModifyType,
@@ -140,7 +141,7 @@ export class UiManagement {
   }
 
   /** Runs the calls in order, by clicking where there is a flow. Same contract as `execute_batch`. */
-  async perform(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal): Promise<ExecuteBatchResult> {
+  async perform(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal, progress?: (detail: string) => void): Promise<ExecuteBatchResult> {
     const results: EngineActionResult[] = [];
     let direct: EngineActionCall[] = [];
     let patrolChanged = false;
@@ -150,9 +151,12 @@ export class UiManagement {
       if (direct.length === 0) return true;
       const batch = direct;
       direct = [];
-      const res = await this.link.executeBatch(batch, stopOnError);
+      const painted = this.operator.usable && batch[0].action === "staffsetpatrolarea"
+        ? await this.paintPatrol(batch, signal, progress)
+        : null;
+      const res = painted ?? await this.link.executeBatch(batch, stopOnError);
       results.push(...res.results);
-      if (batch.some((call, i) => call.action === "staffsetpatrolarea" && res.results[i]?.ok)) patrolChanged = true;
+      if (!painted && batch.some((call, i) => call.action === "staffsetpatrolarea" && res.results[i]?.ok)) patrolChanged = true;
       return !(stopOnError && (res.results.length < batch.length || res.results.some((r) => !r.ok)));
     };
 
@@ -161,6 +165,13 @@ export class UiManagement {
         signal?.throwIfAborted();
         const call = calls[i]!;
         const next = calls[i + 1];
+        // A patrol gesture must stay on one staff member, separate from other actions.
+        const prev = direct.at(-1);
+        if (prev && this.operator.usable &&
+            (call.action === "staffsetpatrolarea" || prev.action === "staffsetpatrolarea") &&
+            (call.action !== prev.action || call.args.id !== prev.args.id)) {
+          if (!(await flush())) return finish(results);
+        }
         if (
           this.operator.usable &&
           next &&
@@ -346,6 +357,14 @@ export class UiManagement {
     return entry && (!entry.ok || entry.args.name === name) ? resultOf(entry) : null;
   }
 
+  /** The caller already owns the mouse and the current motor operation. */
+  async buildSetting(call: EngineActionCall, signal: AbortSignal): Promise<FlowOutcome> {
+    if (call.action === "ridesetprice") return this.setRidePrice(call, signal);
+    if (call.action === "ridesetname") return this.renameRide(call, signal);
+    if (call.action === "ridesetstatus") return this.setRideStatus(call, signal);
+    return null;
+  }
+
   private async setRidePrice(call: EngineActionCall, signal: AbortSignal): Promise<FlowOutcome> {
     const op = this.operator;
     const ride = num(call.args.ride);
@@ -385,7 +404,15 @@ export class UiManagement {
     if (ride === undefined || !light) return null;
     await this.openRide(ride, signal);
     await op.selectTab("ride", ride, RIDE_PAGE_MAIN, signal);
-    if (!(await op.clickable("ride", ride, light))) return null;
+    if (!(await op.clickable("ride", ride, light))) {
+      // The default theme has one status dropdown. Open is always last,
+      // regardless of whether the ride can be simulated or tested.
+      if (status !== RideStatus.OPEN || !(await op.clickable("ride", ride, "open"))) return null;
+      const mark = await op.engine.actionMark();
+      if (!(await op.chooseFromDropdown("ride", ride, "open", "last", signal))) return null;
+      const entry = await op.awaitAction(mark, "ridesetstatus", signal, e => argEquals(e, "ride", ride));
+      return entry && argEquals(entry, "status", status) ? resultOf(entry) : null;
+    }
     const entry = await op.clickForAction("ride", ride, light, "ridesetstatus", signal, (e) => argEquals(e, "ride", ride));
     return entry && (!entry.ok || argEquals(entry, "status", status)) ? resultOf(entry) : null;
   }
@@ -414,23 +441,40 @@ export class UiManagement {
     if (staffType === undefined || staffType < 0 || staffType > 3) return null;
     await op.openFromToolbar("staff", "staff_list", signal);
     await op.selectTab("staff_list", undefined, staffType, signal);
-    const entry = await op.clickForAction("staff_list", undefined, "hire", "staffhire", signal, (e) => argEquals(e, "staffType", staffType));
-    if (!entry) return null;
-    if (!entry.ok) return resultOf(entry);
+    const before = new Set((await this.link.getStaff()).map(s => s.id));
+    let entry: MotorActionEntry | null = null;
+    try {
+      entry = await op.clickForAction("staff_list", undefined, "hire", "staffhire", signal,
+        e => argEquals(e, "staffType", staffType));
+    } catch (err) {
+      if (!(err instanceof UiFlowError)) throw err;
+    }
+    if (entry && !entry.ok) return resultOf(entry);
 
-    const id = entry.peep;
-    if (id !== undefined) {
-      // The game opens the new member's window; it is closed with the rest.
-      op.adopt("staff", id);
-      await op.engine.waitFor(() => op.inspect("staff", id), 1200, signal);
-      const wanted = num(call.args.staffOrders);
-      const got = num(entry.args.staffOrders);
-      if (wanted !== undefined && got !== undefined && wanted !== got) {
-        // The game hires with its own default orders; set the planned ones on the Orders page.
-        await this.tickOrders(id, got, wanted, signal);
+    // A lost action notification is not proof that the click failed. Replaying a
+    // successful hire would leave a second employee on the payroll.
+    const added = (await this.link.getStaff()).filter(s => STAFF_TAB[s.staffType] === staffType && !before.has(s.id));
+    if (!entry && !added.length) return null;
+    const member = entry?.peep !== undefined ? added.find(s => s.id === entry.peep) : added.length === 1 ? added[0] : undefined;
+    if (!member) {
+      this.note("Unable to identify the new employee. Skipping order changes.");
+      return entry ? resultOf(entry) : { ok: false, error: 1, cost: 0, errorMessage: "Ambiguous staff hire." };
+    }
+    const { id, orders } = member;
+    op.adopt("staff", id);
+    const wanted = num(call.args.staffOrders);
+    if (wanted !== undefined && orders !== wanted) {
+      try {
+        await op.need("new staff window", () => op.inspect("staff", id), signal);
+        await this.tickOrders(id, orders, wanted, signal);
+      } catch (err) {
+        if (!(err instanceof UiFlowError)) throw err;
+        signal.throwIfAborted();
+        const res = await this.link.executeBatch([{action:"staffsetorders",args:{id,staffOrders:wanted}}],true);
+        this.note(res.results[0]?.ok ? `Set orders for #${id} directly.` : `Hired #${id}, but could not set orders.`);
       }
     }
-    return resultOf(entry);
+    return { ok: true, error: 0, cost: entry?.cost ?? 0, data: { peep: id } };
   }
 
   /** Gets a member of staff's window open: from the staff list, as a player finds them. */
@@ -495,6 +539,67 @@ export class UiManagement {
     }
     if (orders !== wanted) throw new UiFlowError(`staff #${id} ended up with orders ${orders}, not ${wanted}`);
     return last;
+  }
+
+  /** The first tile pressed determines set/unset. Re-read before any corrective strokes. */
+  private async paintPatrol(batch: EngineActionCall[], signal?: AbortSignal, progress?: (detail: string) => void) {
+    const op = this.operator;
+    const id = num(batch[0]?.args.id);
+    if (id === undefined) return null;
+    const member = (await this.link.getStaff()).find(s => s.id === id);
+    if (!member?.patrol) return null;
+    const initial = member.patrol;
+    const target = patrolTarget(initial, batch);
+    let started = false;
+    try {
+      return await op.engine.run(async s => {
+        await op.prepare(s);
+        await this.openStaff(id, s);
+        await op.selectTab("staff", id, STAFF_PAGE_OVERVIEW, s);
+        if (!(await op.clickable("staff", id, "patrol"))) return null;
+        if (!(await op.chooseFromDropdown("staff", id, "patrol", { index: 0 }, s))) return null;
+        try {
+          await op.need("patrol tool", async () => (await op.engine.uiState())?.patrolStaffId === id, s);
+          started = true;
+          // An older plugin can reject the new window kind before the
+          // game even inspects it. It still supports single-tile drags.
+          const canResize = await op.clickable("patrol_area", undefined, "size_increase").catch(error => {
+            if (String(error).includes("Unknown window kind 'patrol_area'")) return false;
+            throw error;
+          });
+          const maxSize = canResize ? 16 : 1;
+          let strokes = patrolBrushes(initial, target, maxSize);
+          let activeSize = (await op.engine.uiState())?.land?.size ?? 1;
+          for (let pass = 0; strokes.length && pass < 3; pass++) {
+            for (const [index, { size, stroke }] of strokes.entries()) {
+              const checkpoint = () => progress?.(`Painting #${id}, stroke ${index+1}/${strokes.length}, pass ${pass+1}.`);
+              checkpoint();
+              if (activeSize !== size) {
+                await op.engine.setPlacement(null);
+                if (!(await op.setToolSize("patrol_area", size, s))) throw new UiFlowError("Cannot resize patrol brush");
+                activeSize = size;
+              }
+              await dragPatrol(op.engine, id, stroke, s, size, checkpoint);
+            }
+            const actual = (await this.link.getStaff()).find(worker => worker.id === id)?.patrol;
+            if (!actual) throw new UiFlowError("Staff disappeared during painting");
+            strokes = patrolBrushes(actual, target, 1);
+          }
+          if (strokes.length) throw new UiFlowError("Patrol tiles did not match after painting");
+          return finish(batch.map(() => ({ok:true,error:0,cost:0})));
+        } finally {
+          await op.engine.setPlacement(null);
+          if ((await op.engine.uiState())?.tool) {
+            await op.chooseFromDropdown("staff", id, "patrol", { index: 0 }, s).catch(() => false);
+          }
+        }
+      }, signal);
+    } catch (err) {
+      if (!(err instanceof UiFlowError)) throw err;
+      if (started) throw err;
+      this.note("Patrol tool unavailable. " + err.message);
+      return null;
+    }
   }
 
   /** Lights up the patrol areas for a moment, so a reassignment can be seen. Never fails the batch. */
@@ -734,7 +839,7 @@ export class UiManagement {
     try {
       return await this.operator.engine.run(async (s) => {
         await this.operator.prepare(s);
-        return this.moveGuestPair(pickupCall, placeCall, s);
+        return this.movePeepPair(pickupCall, placeCall, s);
       }, signal);
     } catch (err) {
       if (!(err instanceof UiFlowError)) throw err;
@@ -743,7 +848,7 @@ export class UiManagement {
     }
   }
 
-  private async moveGuestPair(
+  private async movePeepPair(
     pickupCall: EngineActionCall,
     placeCall: EngineActionCall,
     signal: AbortSignal,
@@ -755,12 +860,15 @@ export class UiManagement {
     const destZ = num(placeCall.args.z);
     if (id === undefined || destX === undefined || destY === undefined || destZ === undefined) return null;
 
-    await this.openGuest(id, signal);
-    await op.selectTab("guest", id, GUEST_PAGE_OVERVIEW, signal);
-    if (!(await op.clickable("guest", id, "pickup"))) return null;
+    const staff = (await this.link.getStaff()).some(s=>s.id===id);
+    const kind = staff ? "staff" : "guest";
+    if (staff) await this.openStaff(id, signal);
+    else await this.openGuest(id, signal);
+    await op.selectTab(kind, id, staff ? STAFF_PAGE_OVERVIEW : GUEST_PAGE_OVERVIEW, signal);
+    if (!(await op.clickable(kind, id, "pickup"))) return null;
 
     const pickupEntry = await op.clickForAction(
-      "guest",
+      kind,
       id,
       "pickup",
       "peeppickup",
@@ -770,7 +878,7 @@ export class UiManagement {
     if (!pickupEntry) return null;
     const pickupResult = resultOf(pickupEntry);
     if (!pickupEntry.ok) {
-      return [pickupResult, { ok: false, error: 1, cost: 0, errorMessage: "Guest could not be picked up." }];
+      return [pickupResult, { ok: false, error: 1, cost: 0, errorMessage: "Person could not be picked up." }];
     }
 
     // Never leave a guest dangling in the hand if the window drop misses.
@@ -782,10 +890,10 @@ export class UiManagement {
 
     try {
       await op.need(
-        "guest pickup tool arming",
+        "pickup tool arming",
         async () => {
           const tool = (await op.engine.uiState())?.tool;
-          return tool?.window === "guest" && tool?.key === "pickup" ? tool : null;
+          return tool?.window === kind && tool?.key === "pickup" ? tool : null;
         },
         signal,
       );

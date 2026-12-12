@@ -29,7 +29,7 @@ The virtual cursor needs a patch to OpenRCT2's UI, so the game is built from sou
 ./scripts/motor-selftest.sh     # opens the patched game and runs the neuroMotor self-test on screen
 ```
 
-Once `vendor/openrct2-build/openrct2` exists, `watch` runs it by itself; nothing needs configuring. Set `OPENRCT2_BIN` only to run some other binary (it wins over the patched build). `headless` and `bench` keep using the stock `openrct2-cli`, which the patch does not touch. `npm run doctor` says which binary `watch` will run and whether the patched build is older than the patch. Game data still comes from the AppImage fetched by `setup-openrct2.sh`. To change the patch, edit `vendor/openrct2-src`, rebuild, and re-export it with `git -C vendor/openrct2-src add -N src && git -C vendor/openrct2-src diff > openrct2/patches/0001-neuro-motor.patch`.
+Once `vendor/openrct2-build/openrct2` exists, `watch` runs it by itself; nothing needs configuring. Set `OPENRCT2_BIN` only to run some other binary (it wins over the patched build). `headless` and `bench` prefer the patched `openrct2-cli` when available. Set `OPENRCT2_CLI_BIN` to override it. `npm run doctor` says which binary `watch` will run and whether the patched build is older than the patch. Game data still comes from the AppImage fetched by `setup-openrct2.sh`. To change the patch, edit `vendor/openrct2-src`, rebuild, and re-export it with `git -C vendor/openrct2-src add -N src && git -C vendor/openrct2-src diff > openrct2/patches/0001-neuro-motor.patch`.
 
 ## Setup & Verification
 
@@ -129,6 +129,6 @@ When running `console`, `watch`, or `headless`:
   - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine (`live-engine.ts` facade over `live/`), build executor, auto-camera, `MockDirector`
   - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
 - `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
-- `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator), and the `neuroMotor` self-test plugin
+- `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator, scenery availability and ratings), and the `neuroMotor` self-test plugin
 - `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests; shared fixtures in `tests/helpers/`
 - `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the custom coaster compatibility guide, the IPC protocol, per-phase plans, and the generated window audit

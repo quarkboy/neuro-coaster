@@ -1,3 +1,4 @@
+import { CUSTOM_COASTER_QUEUE, queuePenalty } from "../solver/queue-length.ts";
 import {
   CLEARANCE_Z,
   TrackElemType,
@@ -193,6 +194,15 @@ const MIRROR_TRACK_PAIR: ReadonlyArray<readonly [number, number]> = [
   [TrackElemType.LEFT_BANKED_QUARTER_TURN_3_TILES, TrackElemType.RIGHT_BANKED_QUARTER_TURN_3_TILES],
   [TrackElemType.BANKED_LEFT_QUARTER_TURN_5_TILES, TrackElemType.BANKED_RIGHT_QUARTER_TURN_5_TILES],
   [TrackElemType.S_BEND_LEFT, TrackElemType.S_BEND_RIGHT],
+  [TrackElemType.LEFT_TWIST_DOWN_TO_UP, TrackElemType.RIGHT_TWIST_DOWN_TO_UP],
+  [TrackElemType.LEFT_TWIST_UP_TO_DOWN, TrackElemType.RIGHT_TWIST_UP_TO_DOWN],
+  [TrackElemType.LEFT_BARREL_ROLL_UP_TO_DOWN, TrackElemType.RIGHT_BARREL_ROLL_UP_TO_DOWN],
+  [TrackElemType.LEFT_BARREL_ROLL_DOWN_TO_UP, TrackElemType.RIGHT_BARREL_ROLL_DOWN_TO_UP],
+  [TrackElemType.LEFT_FLYER_TWIST_UP, TrackElemType.RIGHT_FLYER_TWIST_UP],
+  [TrackElemType.LEFT_FLYER_TWIST_DOWN, TrackElemType.RIGHT_FLYER_TWIST_DOWN],
+  [TrackElemType.LEFT_ZERO_G_ROLL_UP, TrackElemType.RIGHT_ZERO_G_ROLL_UP],
+  [TrackElemType.LEFT_ZERO_G_ROLL_DOWN, TrackElemType.RIGHT_ZERO_G_ROLL_DOWN],
+  [TrackElemType.LEFT_CURVED_LIFT_HILL, TrackElemType.RIGHT_CURVED_LIFT_HILL],
   [TrackElemType.LEFT_VERTICAL_LOOP, TrackElemType.RIGHT_VERTICAL_LOOP],
   [TrackElemType.LEFT_CORKSCREW_UP, TrackElemType.RIGHT_CORKSCREW_UP],
   [TrackElemType.LEFT_CORKSCREW_DOWN, TrackElemType.RIGHT_CORKSCREW_DOWN],
@@ -265,16 +275,22 @@ export function planTwinCoasterTrack(
   for (let i = 0; i < walked.pieces.length; i++) {
     const wp = walked.pieces[i]!;
     const src = circuit[i]!;
+    const type = mappedTypes[i]!;
+    if (src.hasChain) {
+      const curved = type === TrackElemType.LEFT_CURVED_LIFT_HILL || type === TrackElemType.RIGHT_CURVED_LIFT_HILL;
+      if (curved ? !spec.flags.curvedLift : !spec.flags.chainLift) return null;
+      if (type === TrackElemType.UP_60 && !spec.flags.steepLift) return null;
+    }
     if (!isTrackFootprintClear(grid, wp.tiles, spans, clearanceOpts)) return null;
     addOccupiedSpans(spans, wp.tiles);
     tiles.push(...wp.tiles);
     pieces.push({
-      type: mappedTypes[i]!,
+      type,
       x: wp.x,
       y: wp.y,
       z: wp.z,
       direction: wp.direction,
-      ...(src.hasChain && spec.flags.chainLift ? { hasChain: true } : {}),
+      ...(src.hasChain ? { hasChain: true } : {}),
       ...(src.brakeSpeed && src.brakeSpeed > 0 ? { brakeSpeed: src.brakeSpeed } : {}),
     });
   }
@@ -381,8 +397,8 @@ export function planSyncedParallelStationSites(
 
     // Place entrance and exit huts strictly on the outer side (`sideDir`, away from partner)
     for (const [entIdx, exitIdx] of [
-      [1, 2],
       [0, 3],
+      [1, 2],
     ] as const) {
       const ground = findHutGround(grid, stationTiles, dir, {
         entrance: { stationIdx: entIdx, sideOffset },
@@ -449,8 +465,9 @@ export function planSyncedParallelStationSites(
         queue: paths.queue,
         exitPath: paths.exitPath,
         openBuildTiles: aheadClear * 20,
-        nearestPathDist: paths.queue.length,
-        score: 100 - (paths.queue.length + paths.exitPath.length) * 3,
+        nearestPathDist: grid.getReachablePathTiles().reduce((distance, p) =>
+          Math.min(distance, Math.abs(p.x - ox) + Math.abs(p.y - oy)), Infinity),
+        score: 100 - queuePenalty(paths.queue.length, CUSTOM_COASTER_QUEUE) - paths.exitPath.length * 3,
       });
       break;
     }

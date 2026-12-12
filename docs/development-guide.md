@@ -22,10 +22,10 @@ Phase 3 is in progress. Milestone numbers refer to [phase-3-plan.md](phase-3-pla
 
 | Milestone | Status | Summary |
 |---|---|---|
-| 3.1 Upkeep, scenery, terraforming | Done | All three actions are registered, planned by pure functions and tested offline and live. Supported square/single-tile edits run through the native `clear_scenery`, `land`, `water`, and `scenery` windows (`UiLandscaping`), falling back cleanly on non-square shapes or unsupported removals. The Excitement delta rarely appears. |
+| 3.1 Upkeep, scenery, terraforming | Done | All three actions are registered, planned by pure functions and tested offline and live. Supported square/single-tile edits run through the native `clear_scenery`, `land`, `water`, and `scenery` windows (`UiLandscaping`), falling back cleanly on non-square shapes or unsupported removals. Scenery planning uses visible surroundings and reports changes to the published ride rating. |
 | 3.2 Transport, attractors, dueling | Partly done | Two-station transport loops work (Monorail verified live). Attractors and dueling are heuristic labels, not the verified, simulated features PLAN.md describes. |
 | 3.3 Colour themes, motor-driven coaster building | Done | Themes work on `choose_site` and `finish_coaster`. Draft pieces, fixes and tuning all go through the stage. |
-| 3.4 Multiplayer and twin-Neuro | Done | IPC v13 edit attribution, ride ownership, TTL/disconnect-safe soft site reservations, `createMultiAgentSession` (`ScopedStage`), CLI `--versus`/`--attach`, and multi-agent Versus console + `/overlay` (verified offline & live headless). |
+| 3.4 Multiplayer and twin-Neuro | Done | IPC v17 edit attribution, ride ownership, TTL/disconnect-safe soft site reservations, `createMultiAgentSession` (`ScopedStage`), CLI `--versus`/`--attach`, and multi-agent Versus console + `/overlay` (verified offline & live headless). |
 
 Milestone 3.4 is wholly outstanding and 3.2 is partly delivered. PLAN.md marks what is unbuilt as *(planned)*. When a feature lands, remove its marker and update the milestone's open list in phase-3-plan.md in the same change.
 
@@ -43,10 +43,10 @@ Milestone 3.4 is wholly outstanding and 3.2 is partly delivered. PLAN.md marks w
 
 ### Smaller gaps in 3.1 and 3.3
 
-- `decorate_area` anchors on a ride's station tiles within a fixed 8-tile box. It does not follow the track, so it does not "hug coaster track" as PLAN.md §3.3 describes.
-- `decorate_area` reads the ride's Excitement immediately before and after placing scenery. The game recalculates ratings over time, so the "Excitement a -> b" note will usually be absent. Treat this as likely, not measured.
+- `inspect_park` with topic `scenery` reads the live object catalogue. The planner rechecks each requested identifier at build time. Small scenery roles in `solver/scenery-roles.ts` use object IDs, flags and English names. Test custom sets for misclassified parts. Keep variation deterministic across budget queries and count only executed steps in the result. Run `node --test tests/creative-scenery.test.ts` for the catalogue and planner checks.
+- `decorate_area` shows a change in published excitement only if the game recalculates in time. The patched graphical client selects objects, rotates them, sets colors, and uses the scenery tool or sign window for placement, repainting, replacement, lettering and removal. The native tool receives an exact target so overlapping scenery can be selected by height, quadrant or edge. Headless runs and clients without the necessary motor controls retain direct execution.
+- Run `node scripts/test-scenery-motor.ts` with the patched graphical client, built plugin and Crazy Castle installed. This runs offscreen, disables direct execution, checks the native action sequence and verifies a raised stack on the map. Pass `--visible` to watch on a desktop.
 - `terraform_zone` does not report newly buildable sites. `dig_lake` and `raise_hill` are fixed 3x3 patches. `flatten_for_building` moves each tile at most two steps per call and stops at 36 operations.
-- Neuro is never told which scenery styles are loaded unless `decorate_area` fails. The schema takes a free string, where PLAN.md calls for an enum of unlocked themes.
 - The streamer console has no controls for the landscaping, transport or colour-theme actions. `MockDirector` and the benchmark cover a transport build, `furnish_area` and `decorate_area`, but not `terraform_zone` or the custom coaster.
 
 ---
@@ -75,13 +75,13 @@ orchestrator (Node 22, runs TypeScript directly)
      ├─ world/world-model        map cache kept fresh by plugin dirty events (with actor attribution)
      ├─ bridge/ipc-client        typed NDJSON client; bridge/launcher starts the game
      └─ console/*                streamer web console and overlay (single & Versus multi-agent)
-        │ TCP 127.0.0.1:11753, NDJSON, protocol v13
+        │ TCP 127.0.0.1:11753, NDJSON, protocol v17
         ▼
 plugin (packages/plugin, bundled to dist/plugin/neuro-coaster.js, ES2020)
   main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ multiplayer.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts
         │
         ▼
-OpenRCT2 v0.5.7 + openrct2/patches (0001 neuroMotor cursor, 0002 scratch coaster simulator)
+OpenRCT2 v0.5.7 + openrct2/patches (0001 neuroMotor cursor, 0002 scratch coaster simulator, 0003 scenery availability, 0004 scenery rating, 0005 wall metadata, 0006 large scenery and banner metadata)
 ```
 
 Three packages share types through `@neuro-coaster/protocol`:
@@ -106,6 +106,32 @@ Using `furnish_area` as the example:
 6. `ops.report(feedback)` refreshes the world, then pushes the message to Neuro as context, to the activity log, to the HUD and to the feed.
 
 Build actions add a menu step. `start_build` calls `engine.proposeSites`, which returns `SiteProposal`s; the director opens a `PlacementMenu` and enters `PLACEMENT_MODE`. `choose_site` calls `engine.commitSite`, which either executes the stored `BuildPlan` or, for `custom_coaster`, starts a `CoasterDraftSession` and enters `COASTER_BUILDER`.
+
+### Building non-coaster rides
+
+Call `start_build(category="custom_ride")` to browse unlocked vehicles. Pick an `item_number` and repeat the call with `design="?"` to see that vehicle's piece names. Supply a space-separated `design` to author a layout, or omit it for the preset. Use `choose_site` to build the selected layout with queues and exits. No saved track file is required.
+
+For live construction, pass `design="draft"` on the numbered item. After `choose_site`, the director enters `RIDE_BUILDER`. `RideDraft` holds the construction window and filters the next pieces using geometry and live game queries. Each `edit_ride` places one choice through the motor. Use `undo`, `finish`, `auto` or `scrap` when offered. The operator console shows progress and can scrap the draft. See the [action sequence](neuro-integration.md#45-non-coaster-builder-ride_builder).
+
+In a full design string, each track begins with a westbound station. Optionally start with `station2` through `station12` to choose its length. Finish level facing west at the origin, or append `auto` for a bounded search using level track. Balance the elevation yourself. For example, `up climb crest down drop valley` makes a hill. If a design fails, revise the sequence and resubmit it.
+
+| Rides | Design options |
+|---|---|
+| Mini Golf | All five holes. Try `holeA holeD holeB auto`. D and E turn. |
+| Go Karts | Tight, medium and wide bends, sloped curves and diagonals. Try `up crest down valley right auto`. |
+| Car Ride, Ghost Train, Monster Trucks, Mini Helicopters, Monorail Cycles | Use the vehicle palette for tunnels, brakes, rapids, bends and slopes. |
+| Boat Hire, Submarine Ride | Guided water circuits. Boat Hire also accepts just a dock length like `station3`. |
+| Dinghy Slide | Prefix individual pieces with `tube-` for enclosed track. Try `up crest tube-down tube-valley right auto`. |
+| River Rapids, Log Flume, Splash Boats, River Rafts | Check the menu for ride-specific waterfalls, whirlpools, rapids, reversers and photos. |
+| Miniature Railway, Monorail, Suspended Monorail | Optionally include a second station, e.g. `right flat flat right stop right flat flat right`. |
+| Chairlift | Supply a one-way route ending level. The far station is automatic. |
+| Observation Tower, Launched Freefall, Roto Drop, Lift | Supply 1–30 sections as a string. The lift receives a second landing. Tall landings need room for paths down to the park. |
+| Maze | Use half-tile steps like `EEESSWWWSSEEE` from a west entrance to an east exit. Prefix a move with `@` to reposition or `-` to fill the previous cell. The starting quadrant fixes the orientation. |
+
+The graphical motor selects the custom design row when present, operates the construction window and checks clicks against the action log. A step the UI cannot complete falls back to the planned game action. Headless sessions execute the same plan directly.
+
+Free-roaming Boat Hire needs level water, open water at each end, a route around the station and space for guest access. A dock ramp can start at water level. A park can unlock boats before any suitable dock sites are reachable. The planner leaves terrain and scenery intact. On maps such as Crazy Castle a path beside the lake can be disconnected or behind a wall. The shared pathfinder estimates walking distance from the entrance-connected network, then checks the route in 3D. Footpath ramps can follow matching terrain slopes. Look at the new path tile count when choosing a site. The cost shown for generated and saved layouts covers paths alone. Guided courses require level water across the full track footprint.
+
 
 ---
 
@@ -143,7 +169,7 @@ The plugin is bundled as one ES2020 file by [scripts/build-plugin.ts](../scripts
 
 - `world-model.ts`: `WorldModel` loads the map in row bands, re-reads only dirty rectangles, and keeps a revision counter. `changedSince(revision, rect)` is what makes same-site replanning possible.
 - `tile-grid.ts`: `TileGrid` is the immutable view planners read. Useful queries: `isClearForBuilding`, `isZRangeFree`, `hasWallBetween`, `getReachablePathTiles`, `getOwnedBounds`, `withSimulatedPaths`.
-- `zones.ts`: zones are 16x16 sectors, labelled by compass position. Also computes staff patrol assignments.
+- `zones.ts`: zones are 16x16 sectors, labelled by compass position. Mechanics use station-based areas. `handyman.ts` partitions connected paths by estimated cleaning workload.
 - `analyzer.ts`: bottleneck alerts for the park brief.
 
 ### 4.4 Planners (`solver/`)
@@ -155,16 +181,20 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `build-plan.ts` | `BuildPlan`, `BuildStep`, `bindStep`, `withRideOptions`, `planBounds` | The plan data model. |
 | `track-steps.ts` | `trackPlaceStep`, `trackRemoveStep`, `hutStep`, `hutDoorstep`, `pathSteps` | The one place a track piece, hut or path becomes a `BuildStep`. |
 | `area-plan.ts` | `AreaPlan`, `areaStep`, `emptyAreaPlan` | The shape every landscaping planner returns. |
-| `pathfinder.ts` | `findPath`, `pathTileToActionCall` | Terrain-aware A\* for queues and exit paths, with 3D clearance under and over track. |
+| `pathfinder.ts` | `findPath`, `findQueue`, `pathTileToActionCall` | Terrain-aware A\* and a bounded search for queue switchbacks and bridges. |
+| `queue-length.ts` | `queueTarget`, `queuePenalty`, `rankQueueSites` | Ride-specific queue lengths and site ranking with a short lookahead. |
 | `footprints.ts` | `findCandidateSites` | Scored footprints for flat rides and stalls. |
 | `flat-rides.ts` | `planFlatRideSites`, `planFlatRideAt`, `FLAT_RIDE_SPECS` | Plans for flat rides and stalls. |
-| `td6.ts`, `td6-placement.ts` | `scanTd6Directory`, `planTd6Sites`, `planTd6At` | Parsing and placing saved track designs. |
+| `custom-rides.ts` | `customRideLayouts`, `dockHeight`, `boatCanReturn` | Generates non-coaster presets, stations, towers, maze cells and docks. |
+| `ride-design.ts` | `designHelp`, `designRide` | Validates authored piece sequences and searches for a level return. |
+| `td6.ts`, `td6-placement.ts` | `scanTd6Directory`, `planTd6Sites`, `planTd6At` | Parses saved designs and fits both saved and generated layouts to the park. |
 | `track-walker.ts` | `walkTrack`, `advanceHead` | The one implementation of walking track pieces from a head. |
 | `path-expansion.ts` | `planPathExpansions` | Path network extensions. |
-| `upkeep.ts` (3.1) | `planFurnishArea`, `resolveAreaScope`, `classifyPathAdditions` | An `AreaPlan` (`FurnishPlan`). Vandalism repair is two steps per item (`groupSize` 2). |
+| `upkeep.ts` (3.1) | `planFurnishArea`, `resolveAreaScope`, `classifyPathAdditions` | An `AreaPlan` (`FurnishPlan`). Repairs place the original item in one step. |
+| `furnishing-demand.ts` | `furnishingDemand`, `walkPaths` | Ranks sites by guest needs and queue waits. Demand and spacing use the same path connections. |
 | `scenery.ts` (3.1) | `planDecorateArea`, `listAvailableSceneryStyles` | An `AreaPlan` (`DecoratePlan`). |
 | `terraform.ts` (3.1) | `planTerraformZone` | An `AreaPlan` (`TerraformPlan`); `dig_lake` adds water as `followUpSteps`. |
-| `object-kinds.ts` | `classifyObject`, `isStockObject`, `identifierStem` | How loaded objects are told apart: stock ones by identifier, custom ones by whole words in the name. |
+| `object-kinds.ts` (shared in `packages/protocol/src`) | `classifyObject`, `isStockObject`, `identifierStem` | How loaded objects are told apart: stock ones by identifier, custom ones by whole words in the name. |
 | `color-themes.ts` (3.3) | `COLOR_THEMES`, `buildRideAppearanceCalls`, `buildRideAppearanceSteps` | Palettes as `ridesetappearance` calls or steps. |
 
 ### 4.5 Coaster builder (`coaster/`)
@@ -198,7 +228,8 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `live/proposals.ts` | `PROPOSERS`, one entry per `BuildCategory` (`list`, `propose`); `makeProposal`; the tagged `ProposalPayload`. |
 | `live/commit.ts` | `commitBuildPlan`, plus `currentStationSite` and `stationPlacementFailure` for coaster stations. All replanning lives here. |
 | `live/coaster-drafts.ts` | `CoasterDrafts`: the one open `CoasterDraftSession`, its stage hold, and its results as engine feedback. |
-| `live/management.ts` | Rides, staff and patrol zones, finances, guests, crises, game clock. |
+| `live/management.ts` | Rides, staff, finances, guests, crises, game clock. |
+| `live/patrols.ts` | Applies patrol tile differences, verifies the result and places handymen inside their assignments. The motor opens the staff patrol tool and sizes the brush to solid blocks of changed tiles up to 16×16. Narrow edges and gaps use one-tile strokes. The first tile determines whether a stroke adds or erases. It rechecks the game mask before retrying missed tiles. Headless, instant and older builds without the brush support use direct actions. |
 | `live/landscaping.ts` | `furnishArea`, `decorateArea`, `terraformZone`, all through `runAreaPlan`. |
 | `live/camera-target.ts` | `focusCamera` and what each target resolves to. |
 | `build-executor.ts` | `executeBuildPlan`: create ride, dry-run, execute step by step through the stage, roll back on failure. |
@@ -327,7 +358,7 @@ Unbuilt features are listed in §1. This section is what remains in the code tha
 
 ### Behaviour to know about
 
-- **Landscaping drives native windows with clean fallbacks.** `UiLandscaping` (`performAreaSteps` on `MotorStage`) drives `clear_scenery`, `land` (`mountain_mode`, `paint_mode`, `size`, `floor`), `water` (`size`), and `scenery` (tab + grid selection) windows for supported single-tile and square patches (`FakeGame`-verified), falling back cleanly to direct execution for non-square `surfacesetstyle` zones or `footpathadditionremove`. Live visual watching under Xvfb has not been run yet.
+- **Landscaping drives native windows.** `UiLandscaping` uses the scenery grid for placement, repairs and restyling. It checks the selected object before the world click. For removal the motor opens Clear Scenery, finds a visible furniture pixel and checks the native right-click target against the requested tile and height. Unsupported motors and unreachable targets retain the direct action fallback. The live furniture catalog is read per job so research and scenario restrictions affect both headless and graphical play.
 - **Two meanings of "water".** `hasWater` in `world/tile-grid.ts` (water level above the land) is what terraforming, attractors and the drowning-crisis lookup use. `isClearForBuilding` and `effectiveGroundZ` treat any water level as water, deliberately: they err towards not building.
 - **The first `get_ride_tracks` call scans the map.** The plugin keeps placed track in a per-tile cache (`refreshTrackCache` in `reader.ts`) and re-reads only dirtied tiles, but a load or an unbounded action such as `ridedemolish` forces one full scan.
 - **The draft re-reads its surroundings every step.** Other rides' track and guest heat come through `CoasterDraftDeps.readSurroundings`, about 25 ms per step on a 100x100 map.

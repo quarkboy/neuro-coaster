@@ -36,10 +36,11 @@ test("build results say what was built, for how much, and name the theme only wh
 
 test("site and catalog lines mention elevation, loops and a dueling partner only when they apply", () => {
   const flat = { x: 10, y: 12, pathDist: 2, score: 41.6 };
-  assert.equal(siteMessages.flatRide(flat), "Tile (10,12), 2 tiles from path (score=42)");
+  assert.equal(siteMessages.flatRide({ ...flat, pathTiles: 76 }), "Tile (10,12), 76 new path tiles (site fit points=42)");
+  assert.equal(siteMessages.flatRide(flat), "Tile (10,12), 2 tiles from path (site fit points=42)");
   assert.equal(
     siteMessages.flatRide({ ...flat, elevatedZ: 144 }),
-    "Tile (10,12), 2 tiles from path (elevated Z=144) (score=42)",
+    "Tile (10,12), 2 tiles from path (elevated Z=144) (site fit points=42)",
   );
   assert.equal(siteMessages.coasterOption({ rideName: "Looping", maxHeightFt: 120, loops: true }), "Looping (max 120ft, loops)");
   assert.equal(siteMessages.coasterOption({ rideName: "Junior", maxHeightFt: 40, loops: false }), "Junior (max 40ft)");

@@ -1,3 +1,4 @@
+import { TRANSPORT_QUEUE, queuePenalty } from "../solver/queue-length.ts";
 import {
   RideMode,
   RideStatus,
@@ -50,6 +51,7 @@ export interface TransportStationCandidate {
   exit: StationHutSpec;
   nearestPathDist: number;
   trafficScore: number;
+  queuePenalty?: number;
 }
 
 export interface TransportRouteProposal {
@@ -64,10 +66,10 @@ export interface TransportRouteProposal {
 }
 
 const HUT_LAYOUTS: readonly HutLayout[] = [
-  { entrance: { stationIdx: 1, sideOffset: 3 }, exit: { stationIdx: 2, sideOffset: 3 } },
-  { entrance: { stationIdx: 1, sideOffset: 1 }, exit: { stationIdx: 2, sideOffset: 1 } },
   { entrance: { stationIdx: 0, sideOffset: 3 }, exit: { stationIdx: 3, sideOffset: 3 } },
   { entrance: { stationIdx: 0, sideOffset: 1 }, exit: { stationIdx: 3, sideOffset: 1 } },
+  { entrance: { stationIdx: 1, sideOffset: 3 }, exit: { stationIdx: 2, sideOffset: 3 } },
+  { entrance: { stationIdx: 1, sideOffset: 1 }, exit: { stationIdx: 2, sideOffset: 1 } },
   { entrance: { stationIdx: 1, sideOffset: 3 }, exit: { stationIdx: 2, sideOffset: 1 } },
 ];
 
@@ -204,7 +206,8 @@ function findStationCandidates(
 
   for (const c of thinnedGeom) {
     const hut = c.hutOptions[0]!;
-    const paths = routeStationPaths(grid, c.origin, c.stationPieces, segmentsByType, hut.entrance, hut.exit);
+    const paths = routeStationPaths(grid, c.origin, c.stationPieces, segmentsByType,
+      hut.entrance, hut.exit, undefined, { queueTarget: TRANSPORT_QUEUE });
     if (!paths) continue;
     candidates.push({
       origin: c.origin,
@@ -216,6 +219,7 @@ function findStationCandidates(
       exit: hut.exit,
       nearestPathDist: c.nearestPathDist,
       trafficScore: c.trafficScore,
+      queuePenalty: queuePenalty(paths.queue.length, TRANSPORT_QUEUE),
     });
     if (candidates.length >= 10) break;
   }
@@ -282,12 +286,17 @@ function routeTransportLoop(
   );
   if (!fullWalk) return null;
 
-  const p1 = routeStationPaths(grid, s1.origin, fullPieces, segmentsByType, s1.entrance, s1.exit);
+  // Both stations exist before the paths are built. Keep each approach
+  // clear of the other station's huts, even when a queue doubles back.
+  const huts = [s1.entrance, s1.exit, s2.entrance, s2.exit].map(h => tileKey(h.x, h.y));
+  const p1 = routeStationPaths(grid, s1.origin, fullPieces, segmentsByType,
+    s1.entrance, s1.exit, huts, { queueTarget: TRANSPORT_QUEUE });
   if (!p1) return null;
   const gridAfter1 = grid
     .withSimulatedPaths(pathToSimulatedSteps(p1.exitPath))
     .withSimulatedPaths(pathToSimulatedSteps(p1.queue));
-  const p2 = routeStationPaths(gridAfter1, s1.origin, fullPieces, segmentsByType, s2.entrance, s2.exit);
+  const p2 = routeStationPaths(gridAfter1, s1.origin, fullPieces, segmentsByType,
+    s2.entrance, s2.exit, huts, { queueTarget: TRANSPORT_QUEUE });
   if (!p2) return null;
 
   const steps: BuildStep[] = [
@@ -346,7 +355,7 @@ function routeTransportLoop(
 
   return {
     plan,
-    summary: `${pointToPoint ? "2-station point-to-point route" : "2-station route"} (${s1Tile.x},${s1Tile.y}) <-> (${s2Tile.x},${s2Tile.y}) (${dist} tiles apart, ${fullPieces.length} track pcs, Z=${s1.origin.z})`,
+    summary: `${pointToPoint ? "2-station point-to-point route" : "2-station route"} (${s1Tile.x},${s1Tile.y}) <-> (${s2Tile.x},${s2Tile.y}) (${dist} tiles apart, ${fullPieces.length} track pcs, Z=${s1.origin.z}), queues ${p1.queue.length} and ${p2.queue.length} tiles`,
     station1: s1Tile,
     station2: s2Tile,
     totalPieces: fullPieces.length,
@@ -417,7 +426,8 @@ export function planTransportRideRoutes(
       if (overlaps) continue;
 
       const dzPenalty = Math.abs(s1.origin.z - s2.origin.z) * 1.5;
-      const pairScore = Math.min(dist, 28) * 2 + Math.min(10, s1.trafficScore) + Math.min(10, s2.trafficScore) - dzPenalty;
+      const pairScore = Math.min(dist, 28) * 2 + Math.min(10, s1.trafficScore) + Math.min(10, s2.trafficScore) - dzPenalty
+        - (s1.queuePenalty ?? 0) - (s2.queuePenalty ?? 0);
       pairs.push({ s1, s2, dist, pairScore });
     }
   }

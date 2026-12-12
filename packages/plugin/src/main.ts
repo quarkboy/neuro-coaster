@@ -1,3 +1,4 @@
+import { sampleAttendance, resetAttendance } from "./attendance.ts";
 import {
   PROTOCOL_VERSION,
   type IpcMethod,
@@ -5,6 +6,9 @@ import {
   type IpcResponse,
   type IpcResult,
 } from "@neuro-coaster/protocol";
+import { noteFeature } from "./feature.ts";
+import { noteWall } from "./wall.ts";
+import { noteDecoration } from "./decoration.ts";
 import { focusCamera, setHighlight } from "./camera.ts";
 import {
   coasterCapabilities,
@@ -13,7 +17,7 @@ import {
   coasterSimulate,
 } from "./coaster.ts";
 import { markAllDirty, noteActionExecuted, takeDirty } from "./dirty.ts";
-import { runExecuteBatch, runQueryBatch } from "./executor.ts";
+import { runExecuteBatch, runQueryBatch, sceneryChanged } from "./executor.ts";
 import { BadParamsError } from "./errors.ts";
 import { ensureHudWindow, tickHud, updateHud } from "./hud.ts";
 import {
@@ -32,6 +36,7 @@ import {
 import {
   initMotor,
   motorActions,
+  sceneryClick,
   motorCancel,
   motorCapabilities,
   motorCapture,
@@ -53,7 +58,7 @@ import {
 } from "./motor.ts";
 import {
   PLUGIN_VERSION,
-  readGuestsSummary,
+  readGuestsSummary, resetGuestObservations,
   readLoadedObjects,
   readMapTiles,
   readParkSnapshot,
@@ -62,6 +67,7 @@ import {
   readRideSummaries,
   readRideTracks,
   readStaffSummaries,
+  savePatrolMode,
   readTrackSegments,
 } from "./reader.ts";
 import { PluginTransport } from "./transport.ts";
@@ -92,14 +98,18 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
     }
     respond({ objects: readLoadedObjects(p.objectType) });
   },
-  get_map_tiles: (p, respond) => respond(readMapTiles(p)),
+  get_map_tiles: (p, respond, clientId) => respond(readMapTiles(p, getClientActor(clientId).id)),
   get_guests_summary: (_p, respond) => respond(readGuestsSummary()),
+  set_staff_patrol_mode: (p, respond) => {
+    if (typeof p.id !== "number" || (p.mode !== "auto" && p.mode !== "manual" && p.mode !== "roam")) throw new BadParamsError("Invalid patrol mode");
+    respond({ ok: savePatrolMode(p.id, p.mode) });
+  },
   get_staff: (_p, respond) => respond({ staff: readStaffSummaries() }),
   get_research: (_p, respond) => respond(readResearchSummary()),
   get_track_segments: (p, respond) => respond({ segments: readTrackSegments(p.types) }),
   get_ride_tracks: (p, respond) => respond(readRideTracks(p)),
-  query_batch: (p, respond) => {
-    runQueryBatch(Array.isArray(p.calls) ? p.calls : [], (results) => respond({ results }));
+  query_batch: (p, respond, clientId) => {
+    runQueryBatch(Array.isArray(p.calls) ? p.calls : [], (results) => respond({ results }), getClientActor(clientId));
   },
   execute_batch: (p, respond, clientId) => {
     runExecuteBatch(
@@ -163,7 +173,16 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
   motor_world_to_screen: (p, respond) => respond(motorWorldToScreen(p)),
   motor_idle: (p, respond) => respond(motorIdle(p)),
   motor_cancel: (_p, respond) => respond(motorCancel()),
-  motor_capture: (p, respond) => respond(motorCapture(p)),
+  motor_capture: (p, respond, clientId) => respond(motorCapture(p, getClientActor(clientId).id)),
+  motor_scenery: (p, respond, clientId) => {
+    const agent = getClientActor(clientId).id;
+    if (!p.call?.args || typeof p.call.action !== "string" || typeof p.viewZ !== "number" ||
+        !/^(?:(?:smallscenery|largescenery|wall|banner)(?:place|remove|setcolour)|(?:sign|banner)setname|bannersetstyle)$/.test(p.call.action)) {
+      throw new BadParamsError("Invalid scenery target");
+    }
+    if (sceneryChanged(p.call, agent)) return respond({ status: "changed" });
+    respond({ status: p.checkOnly || sceneryClick(p.call, p.viewZ, agent) ? "sent" : "unavailable" });
+  },
   motor_placement: (p, respond) => respond(motorPlacement(p)),
   motor_ui_state: (_p, respond) => respond(motorUiState()),
   motor_locate: (p, respond) => respond(motorLocate(p)),
@@ -216,35 +235,19 @@ function main(): void {
     }
   };
 
-  transport.start(
-    port,
-    (req, reply, clientId) => {
-      const handler = (handlers as Record<string, AnyHandler | undefined>)[req.method];
-      if (!handler) {
-        reply(errorResponse(req.id, "UNKNOWN_METHOD", `Unknown IPC method: ${String(req.method)}`));
-        return;
-      }
-      noteMotorRequest();
-      try {
-        handler(
-          (req.params ?? {}) as Record<string, unknown>,
-          (result) => {
-            flushDirty();
-            reply({ v: PROTOCOL_VERSION, type: "res", id: req.id, ok: true, result });
-          },
-          clientId,
-        );
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        reply(errorResponse(req.id, err instanceof BadParamsError ? "BAD_PARAMS" : "INTERNAL_ERROR", message));
-      }
-    },
-    (clientId) => unregisterClient(clientId),
-  );
+  // Remote plugins restart for each map. Only intransient plugins may
+  // subscribe to map.changed on OpenRCT2 0.5.7.
+  pluginTicks = 0;
+  resetGuestObservations();
+  resetAttendance();
+  markAllDirty();
+  clearRideOwners();
+  clearAllReservations();
 
   initMotor((payload) => transport.broadcastEvent("motor_done", payload));
 
   context.subscribe("interval.tick", () => {
+    if (pluginTicks % 128 === 0 && context.mode === "normal") sampleAttendance();
     pluginTicks++;
     if (pluginTicks % 40 === 0) {
       pruneExpiredReservations();
@@ -257,16 +260,23 @@ function main(): void {
 
   context.subscribe("action.execute", (e) => {
     const ok = (e.result.error ?? 0) === 0;
+    // Entity IDs are reused. Also clear saved modes on hires and firings
+    // performed through the game's UI or by another player.
+    if (ok && (e.action === "stafffire" || e.action === "staffhire")) {
+      const id = e.action === "stafffire" ? (e.args as {id?:number}).id : (e.result as {peep?:number}).peep;
+      if (typeof id === "number") savePatrolMode(id, "auto");
+    }
     const actor = resolveActionActor(e);
+    if (ok && (e.action.startsWith("largescenery") || e.action.startsWith("banner"))) {
+      noteFeature(e.action, e.args as Record<string, unknown>, actor);
+      if (e.action.startsWith("largescenery")) markAllDirty();
+    }
+    if (ok && (e.action === "signsetname" || e.action === "bannersetname")) markAllDirty();
+    if (ok && e.action.startsWith("wall")) noteWall(e.action, e.args as Record<string, unknown>, actor);
+    if (ok && e.action.startsWith("smallscenery")) noteDecoration(e.action, e.args as Record<string, unknown>, actor);
     noteActionExecuted(e.action, e.args as Record<string, unknown>, ok, actor);
     noteRideAction(e.action, e.args as Record<string, unknown>, e.result as Record<string, unknown>, ok, actor);
     noteMotorAction(e.action, e.args as Record<string, unknown>, e.result as Parameters<typeof noteMotorAction>[2]);
-  });
-
-  context.subscribe("map.changed", () => {
-    markAllDirty();
-    clearRideOwners();
-    clearAllReservations();
   });
 
   context.subscribe("interval.day", () => {
@@ -300,6 +310,33 @@ function main(): void {
       ...(rideId !== undefined ? { rideId } : {}),
     });
   });
+
+  // A successful IPC handshake must imply all essential hooks are installed.
+  transport.start(
+    port,
+    (req, reply, clientId) => {
+      const handler = (handlers as Record<string, AnyHandler | undefined>)[req.method];
+      if (!handler) {
+        reply(errorResponse(req.id, "UNKNOWN_METHOD", `Unknown IPC method: ${String(req.method)}`));
+        return;
+      }
+      noteMotorRequest();
+      try {
+        handler(
+          (req.params ?? {}) as Record<string, unknown>,
+          (result) => {
+            flushDirty();
+            reply({ v: PROTOCOL_VERSION, type: "res", id: req.id, ok: true, result });
+          },
+          clientId,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        reply(errorResponse(req.id, err instanceof BadParamsError ? "BAD_PARAMS" : "INTERNAL_ERROR", message));
+      }
+    },
+    (clientId) => unregisterClient(clientId),
+  );
 }
 
 registerPlugin({

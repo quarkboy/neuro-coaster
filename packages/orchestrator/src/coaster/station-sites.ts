@@ -17,12 +17,17 @@ import {
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import {
+  addOccupiedSpans,
   buildOccupiedSpans,
+  isImpulseShuttle,
+  IMPULSE_SPIKES,
+  getSupportedMacroElements,
   isTrackFootprintClear,
   maxTrackHeightZ,
 } from "./catalog.ts";
 import { canCloseCircuit } from "./router.ts";
-import { findPath, pathToSimulatedSteps, type PlannedPathTile, type ZInterval } from "../solver/pathfinder.ts";
+import { CUSTOM_COASTER_QUEUE, queuePenalty } from "../solver/queue-length.ts";
+import { findQueue, findPath, pathToSimulatedSteps, type PlannedPathTile, type ZInterval } from "../solver/pathfinder.ts";
 import { hutDoorstep } from "../solver/track-steps.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
@@ -78,12 +83,12 @@ export interface HutLayout {
 }
 
 const HUT_LAYOUT_CANDIDATES: readonly HutLayout[] = [
-  // Both on left side of station (facing exit): exit near front, entrance further back
-  { entrance: { stationIdx: 1, sideOffset: 3 }, exit: { stationIdx: 2, sideOffset: 3 } },
+  // Keep the two doorsteps apart so the queue cannot join the exit immediately.
   { entrance: { stationIdx: 0, sideOffset: 3 }, exit: { stationIdx: 3, sideOffset: 3 } },
+  { entrance: { stationIdx: 1, sideOffset: 3 }, exit: { stationIdx: 2, sideOffset: 3 } },
   // Both on right side of station
-  { entrance: { stationIdx: 1, sideOffset: 1 }, exit: { stationIdx: 2, sideOffset: 1 } },
   { entrance: { stationIdx: 0, sideOffset: 1 }, exit: { stationIdx: 3, sideOffset: 1 } },
+  { entrance: { stationIdx: 1, sideOffset: 1 }, exit: { stationIdx: 2, sideOffset: 1 } },
   // Split sides
   { entrance: { stationIdx: 1, sideOffset: 3 }, exit: { stationIdx: 2, sideOffset: 1 } },
   { entrance: { stationIdx: 1, sideOffset: 1 }, exit: { stationIdx: 2, sideOffset: 3 } },
@@ -260,7 +265,7 @@ export function routeStationPaths(
   entrance: StationHutSpec,
   exit: StationHutSpec,
   extraBlockedTiles?: Iterable<string>,
-  opts?: { allowDirectQueueConnection?: boolean },
+  opts?: { allowDirectQueueConnection?: boolean; queueTarget?: number },
 ): { exitPath: PlannedPathTile[]; queue: PlannedPathTile[] } | null {
   const hutKeys = [tileKey(entrance.x, entrance.y), tileKey(exit.x, exit.y)];
   const extra = extraBlockedTiles ? [...extraBlockedTiles] : [];
@@ -277,9 +282,7 @@ export function routeStationPaths(
   });
   if (!exitPath) return null;
 
-  const queue = findPath(grid.withSimulatedPaths(pathToSimulatedSteps(exitPath)), qStart, [], {
-    isQueue: true,
-    connectToAnyExistingPath: true,
+  const queue = findQueue(grid.withSimulatedPaths(pathToSimulatedSteps(exitPath)), qStart, opts?.queueTarget ?? CUSTOM_COASTER_QUEUE, {
     blockedTiles: new Set([...hutKeys, ...extra]),
     blockedZIntervals: trackZ,
     allowDirectQueueConnection: opts?.allowDirectQueueConnection,
@@ -327,6 +330,37 @@ export function stationPiecesAt(
   }));
 }
 
+/** Reserve a viable first climb and return route, or the entire open-ended spike. */
+function starterFits(
+  grid: TileGrid,
+  origin: TrackHead,
+  spec: CoasterRideSpec,
+  segments: Map<number, TrackSegmentInfo>,
+  reserved: PieceTile[],
+  maxNodes: number,
+): boolean {
+  const shuttle = isImpulseShuttle(spec);
+  const starters = shuttle
+    ? IMPULSE_SPIKES.map((m) => m.pieces.map((piece) => piece.type))
+    : spec.flags.curvedLift && !spec.flags.chainLift
+      ? getSupportedMacroElements(spec, segments).filter((m) => m.category === "lift").map((m) => m.pieces.map((p) => p.type))
+      : [[E.FLAT_TO_UP_25, E.UP_25, E.UP_25_TO_FLAT]];
+  const maxHeightAboveGroundZ = maxTrackHeightZ(spec);
+  return starters.some((starter) => {
+    const walk = walkTrack([...CUSTOM_STATION_TYPES, ...starter], segments, origin);
+    if (!walk) return false;
+    const station = walk.pieces.slice(0, CUSTOM_STATION_TYPES.length).flatMap((p) => p.tiles);
+    const climb = walk.pieces.slice(CUSTOM_STATION_TYPES.length).flatMap((p) => p.tiles);
+    const spans = buildOccupiedSpans([...station, ...reserved]);
+    if (!isTrackFootprintClear(grid, climb, spans, { maxHeightAboveGroundZ })) return false;
+    if (shuttle) return true;
+    addOccupiedSpans(spans, climb);
+    return canCloseCircuit(grid, walk.end, origin, spec, segments, spans, {
+      maxNodes, allowChainClimb: true, maxHeightAboveGroundZ,
+    });
+  });
+}
+
 /**
  * Plans the same station at the same place on a newer grid: the station and
  * huts stay exactly where they were proposed, and the queue and exit path are
@@ -354,27 +388,8 @@ export function replanCustomCoasterStationSite(
       : null);
   if (!paths) return null;
 
-  const starterWalk = walkTrack(
-    [...CUSTOM_STATION_TYPES, E.FLAT_TO_UP_25, E.UP_25, E.UP_25_TO_FLAT],
-    segmentsByType,
-    origin,
-  );
-  if (!starterWalk) return null;
-  const maxHeightAboveGroundZ = maxTrackHeightZ(site.spec);
-  const hutSpans: PieceTile[] = [...hutClearanceSpans(entrance, exit), ...plannedPathTilesToSpans(paths)];
-  const stationSpans = buildOccupiedSpans([...starterWalk.pieces.slice(0, 4).flatMap((wp) => wp.tiles), ...hutSpans]);
-  const starterLiftTiles = starterWalk.pieces.slice(4).flatMap((wp) => wp.tiles);
-  if (!isTrackFootprintClear(grid, starterLiftTiles, stationSpans, { maxHeightAboveGroundZ })) return null;
-  const allSpans = buildOccupiedSpans([...starterWalk.pieces.flatMap((wp) => wp.tiles), ...hutSpans]);
-  if (
-    !canCloseCircuit(grid, starterWalk.end, origin, site.spec, segmentsByType, allSpans, {
-      maxNodes: 4000,
-      allowChainClimb: true,
-      maxHeightAboveGroundZ,
-    })
-  ) {
-    return null;
-  }
+  const reserved = [...hutClearanceSpans(entrance, exit), ...plannedPathTilesToSpans(paths)];
+  if (!starterFits(grid, origin, site.spec, segmentsByType, reserved, 4000)) return null;
 
   return { ...site, queue: paths.queue, exitPath: paths.exitPath };
 }
@@ -627,29 +642,10 @@ export function planCustomCoasterStationSites(
       const paths = routeStationPaths(grid, origin, stationPieces, segmentsByType, hut.entrance, hut.exit, runwayKeys);
       if (!paths) continue;
 
-      // Confirm a starter lift out of this station still has a collision-free return path back to it.
-      const starterWalk = walkTrack(
-        [...CUSTOM_STATION_TYPES, E.FLAT_TO_UP_25, E.UP_25, E.UP_25_TO_FLAT],
-        segmentsByType,
-        origin,
-      );
-      if (!starterWalk) continue;
-      const occTiles: PieceTile[] = [
-        ...starterWalk.pieces.flatMap((wp) => wp.tiles),
-        ...hutClearanceSpans(hut.entrance, hut.exit),
-        ...plannedPathTilesToSpans(paths),
-      ];
-      if (
-        !canCloseCircuit(grid, starterWalk.end, origin, spec, segmentsByType, buildOccupiedSpans(occTiles), {
-          maxNodes: 2500,
-          allowChainClimb: true,
-          maxHeightAboveGroundZ: maxTrackHeightZ(spec),
-        })
-      ) {
-        continue;
-      }
+      const reserved = [...hutClearanceSpans(hut.entrance, hut.exit), ...plannedPathTilesToSpans(paths)];
+      if (!starterFits(grid, origin, spec, segmentsByType, reserved, 2500)) continue;
 
-      const score = cand.preScore - (paths.queue.length + paths.exitPath.length) * 4;
+      const score = cand.preScore - queuePenalty(paths.queue.length, CUSTOM_COASTER_QUEUE) - paths.exitPath.length;
       selected.push({
         origin,
         rideItem,
@@ -667,5 +663,5 @@ export function planCustomCoasterStationSites(
     }
   }
 
-  return selected;
+  return selected.sort((a, b) => b.score - a.score);
 }

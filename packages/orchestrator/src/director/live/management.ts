@@ -1,8 +1,11 @@
+import { cleanLitter } from "./cleanup.ts";
+import { paint, rectangle, rebalanceStaffPatrolZones } from "./patrols.ts";
+export { rebalanceStaffPatrolZones };
+import { planHandymen, cleaningCoverage, cleaningGraph, zonePaths, connect, key } from "../../world/handyman.ts";
 import {
   AdCampaignType,
   ENTERTAINER_COSTUMES,
   ParkParameter,
-  PatrolAreaMode,
   PeepPickupType,
   RESEARCH_FUNDING_NORMAL,
   ResearchCategoryBit,
@@ -17,10 +20,11 @@ import {
   tileToWorld,
   type EngineActionCall,
   type GameSpeed,
+  type StaffSummary,
   type ZoneSummary,
 } from "@neuro-coaster/protocol";
 import { hasWater, type TileGrid } from "../../world/tile-grid.ts";
-import { computeStaffPatrolAssignments, computeZonePatrolBox } from "../../world/zones.ts";
+import { computeZonePatrolBox } from "../../world/zones.ts";
 import type {
   ActionExecutionFeedback,
   CrisisEvent,
@@ -36,6 +40,7 @@ import {
   rideMessages,
   staffMessages,
 } from "../messages.ts";
+import { kioskKey, RAIN_UMBRELLA_PRICE } from "../umbrella-prices.ts";
 import { formatInspectReport } from "../presenter.ts";
 import type { DirectorWorldView } from "../../world/world-view.ts";
 import { focusCamera } from "./camera-target.ts";
@@ -47,8 +52,6 @@ import type { LiveContext } from "./context.ts";
  * audience sees of it goes through `ctx.scenes`.
  */
 
-/** Umbrella price set by the "rain" crisis response (tenths of a dollar). */
-const RAIN_UMBRELLA_PRICE = 200;
 /** Loan taken by the "low cash" crisis response (tenths of a dollar). */
 const LOW_CASH_LOAN = 20_000;
 /** `parkmarketing.duration` in weeks. */
@@ -109,45 +112,8 @@ export async function demolishRide(ctx: LiveContext, rideId: number): Promise<Ac
     ctx.scenes.act([{ action: "ridedemolish", args: { ride: rideId, modifyType: RideModifyType.DEMOLISH } }]),
   );
   return res.results[0]?.ok
-    ? { ok: true, message: rideMessages.demolished(rideId) }
+    ? { ok: true, message: rideMessages.demolished(rideId) + (await rebalanceStaffPatrolZones(ctx)) }
     : { ok: false, message: rideMessages.demolishFailed(rideId, describeEngineError(res.results)) };
-}
-
-/** Re-divides the path network between unpinned handymen and mechanics. Best-effort. */
-export async function rebalanceStaffPatrolZones(ctx: LiveContext): Promise<void> {
-  try {
-    const [grid, rides, staff] = await Promise.all([
-      ctx.world.getGrid(),
-      ctx.client.getRides(),
-      ctx.client.getStaff(),
-    ]);
-    const unpinned = staff.filter((s) => !ctx.pinnedStaffIds.has(s.id));
-    const assignments = computeStaffPatrolAssignments(grid, rides, unpinned);
-    if (assignments.length === 0) return;
-
-    const calls: EngineActionCall[] = [];
-    for (const a of assignments) {
-      if (a.staffType === "handyman") {
-        calls.push({
-          action: "staffsetorders",
-          args: { id: a.staffId, staffOrders: StaffOrders.HANDYMAN_NO_MOWING },
-        });
-      }
-      calls.push({
-        action: "staffsetpatrolarea",
-        args: { id: a.staffId, x1: TILE_SIZE, y1: TILE_SIZE, x2: TILE_SIZE, y2: TILE_SIZE, mode: PatrolAreaMode.CLEAR_ALL },
-      });
-      for (const box of a.boxes) {
-        calls.push({
-          action: "staffsetpatrolarea",
-          args: { id: a.staffId, x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, mode: PatrolAreaMode.SET },
-        });
-      }
-    }
-    await ctx.scenes.act(calls, false);
-  } catch {
-    // Patrol zones are a nicety; a failure here must not fail the action that triggered it.
-  }
 }
 
 export function manageStaff(
@@ -161,15 +127,16 @@ async function changeStaff(
   ctx: LiveContext,
   opts: { action: StaffAction; staffId?: number; zoneId?: number; world?: DirectorWorldView },
 ): Promise<ActionExecutionFeedback> {
+  const before = opts.action === "hire_cleanup" || opts.zoneId !== undefined || !opts.action.startsWith("hire_") ? await ctx.client.getStaff() : [];
+  const member = before.find((s) => s.id === opts.staffId);
   if (opts.action === "fire") {
     if (opts.staffId === undefined) {
       return { ok: false, message: staffMessages.fireNeedsId() };
     }
     const res = await ctx.scenes.act([{ action: "stafffire", args: { id: opts.staffId } }]);
     if (res.results[0]?.ok) {
-      ctx.pinnedStaffIds.delete(opts.staffId);
-      await rebalanceStaffPatrolZones(ctx);
-      return { ok: true, message: staffMessages.fired(opts.staffId) };
+      const warning = member ? await rebalanceStaffPatrolZones(ctx, member.staffType) : "";
+      return { ok: true, message: staffMessages.fired(opts.staffId) + warning };
     }
     return {
       ok: false,
@@ -178,16 +145,84 @@ async function changeStaff(
   }
 
   let targetZone: ZoneSummary | undefined;
-  let staffBeforeIds: Set<number> | undefined;
+
   if (opts.zoneId !== undefined) {
     const zones = opts.world?.analysis.zones ?? [];
     targetZone = zones.find((z) => z.id === opts.zoneId);
     if (!targetZone) {
       return { ok: false, message: staffMessages.unknownZone(opts.zoneId) };
     }
-    staffBeforeIds = new Set((await ctx.client.getStaff()).map((s) => s.id));
   }
 
+  if (opts.action === "clean_litter" || opts.action === "hire_cleanup") {
+    return cleanLitter(ctx, before, opts.action === "hire_cleanup", opts.staffId, targetZone);
+  }
+  if (opts.action === "rebalance_cleaners") {
+    if (opts.staffId !== undefined || opts.zoneId !== undefined)
+      return { ok: false, message: "Rebalance takes no staff_id or zone_id." };
+    if (!before.some(s => s.staffType === "handyman" && (!s.patrolMode || s.patrolMode === "auto")))
+      return { ok: false, message: "No automatic handymen. Use auto_patrol with staff_id first." };
+    const warning = await rebalanceStaffPatrolZones(ctx, "handyman");
+    return { ok: !warning, message: warning || "Automatic cleaning patrols balanced. Manual and roaming assignments preserved." };
+  }
+  const graph =
+    targetZone && (opts.action === "hire_handyman" || opts.action.endsWith("_patrol"))
+      ? cleaningGraph(await ctx.world.getGrid(), opts.world?.rides ?? [], opts.world?.guests)
+      : undefined;
+  let paths = targetZone && graph ? zonePaths(graph, targetZone) : [];
+  if (graph && !paths.length) return { ok: false, message: "Zone has no reachable park paths." };
+
+  if (opts.action === "preview_patrol") {
+    if (!graph || member?.staffType !== "handyman") return { ok: false, message: "Choose a handyman and zone." };
+    const proposed = before.map(s => s === member ? { ...s, patrolMode: "manual" as const, patrol: paths } : s);
+    const plans = planHandymen(graph, proposed);
+    const projected = proposed.map(s => ({ ...s, patrol: plans.get(s.id) ?? s.patrol }));
+    const coverage = cleaningCoverage(graph, projected, []);
+    const changes = [...plans].map(([id, route]) => {
+      const prev = before.find(s => s.id === id)?.patrol?.length ?? 0;
+      return `#${id} from ${prev} to ${route.length} tiles`;
+    });
+    return { ok: true, message: `Preview only. Pin #${member.id} to ${paths.length} tiles. ${coverage.total - coverage.covered} uncovered, ${coverage.overlap} shared. ` + changes.join(", ") };
+  }
+  if (
+    opts.action === "assign_patrol" ||
+    opts.action === "expand_patrol" ||
+    opts.action === "clear_patrol" ||
+    opts.action === "auto_patrol"
+  ) {
+    if (!member || member.staffType !== "handyman") return { ok: false, message: "Choose a handyman by staff_id." };
+    const mode = opts.action === "clear_patrol" ? "roam" : opts.action === "auto_patrol" ? "auto" : "manual";
+    if ((mode === "manual") !== !!targetZone)
+      return { ok: false, message: "Assign and expand require a zone. Clear and auto take no zone." };
+    if (opts.action === "expand_patrol" && graph) {
+      const prev = (member.patrol ?? []).flatMap((p) => graph.get(key(p)) ?? []);
+      const joined = prev.length ? connect(graph, prev, paths) : paths;
+      if (!joined) return { ok: false, message: "No walking route connects these patrols." };
+      paths = joined;
+    }
+    try {
+      if (mode === "auto") {
+        await ctx.client.setStaffPatrolMode(member.id, mode);
+      } else await paint(ctx, member, paths, mode);
+      const warning = await rebalanceStaffPatrolZones(ctx, "handyman");
+      return {
+        ok: !warning,
+        message:
+          "Handyman #" +
+          member.id +
+          " patrol " +
+          mode +
+          (paths.length ? " (" + paths.length + " tiles)" : "") +
+          "." +
+          warning,
+      };
+    } catch (err) {
+      return { ok: false, message: "Patrol change incomplete. " + String(err) };
+    }
+  }
+  if (opts.action === "hire_handyman" && !targetZone && !cleaningGraph(await ctx.world.getGrid(), []).size) {
+    return { ok: false, message: "Build an accessible path before hiring a handyman." };
+  }
   const spec = STAFF_HIRE[opts.action];
   let costumeIndex = 0;
   if (spec.type === StaffType.ENTERTAINER) {
@@ -214,40 +249,29 @@ async function changeStaff(
     return { ok: false, message: staffMessages.hireFailed(spec.label, describeEngineError(res.results)) };
   }
 
+  const role = opts.action.replace("hire_", "") as StaffSummary["staffType"];
   if (targetZone) {
-    const dataPeep = (res.results[0].data as { peep?: unknown } | undefined)?.peep;
-    let hiredId = typeof dataPeep === "number" ? dataPeep : undefined;
-    if (hiredId === undefined) {
-      const expectedType = opts.action.replace("hire_", "");
-      const after = await ctx.client.getStaff();
-      const added = after.filter((s) => s.staffType === expectedType && !staffBeforeIds?.has(s.id));
-      hiredId = added.sort((a, b) => b.id - a.id)[0]?.id;
-    }
-    if (hiredId !== undefined) {
-      const box = computeZonePatrolBox(await ctx.world.getGrid(), targetZone);
-      ctx.pinnedStaffIds.add(hiredId);
-      await ctx.scenes.act(
-        [
-          {
-            action: "staffsetpatrolarea",
-            args: { id: hiredId, x1: TILE_SIZE, y1: TILE_SIZE, x2: TILE_SIZE, y2: TILE_SIZE, mode: PatrolAreaMode.CLEAR_ALL },
-          },
-          {
-            action: "staffsetpatrolarea",
-            args: { id: hiredId, x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, mode: PatrolAreaMode.SET },
-          },
-        ],
-        false,
+    try {
+      const peep = res.results[0].data?.peep;
+      const added = (await ctx.client.getStaff()).filter(
+        (s) => s.staffType === role && !before.some((b) => b.id === s.id),
       );
-      return { ok: true, message: staffMessages.hiredInZone(spec.label, targetZone.name) };
+      const hired = added.find((s) => s.id === peep) ?? (added.length === 1 ? added[0] : undefined);
+      if (!hired) throw new Error("Could not identify new hire.");
+      const points =
+        role === "handyman" ? paths : rectangle(computeZonePatrolBox(await ctx.world.getGrid(), targetZone));
+      await paint(ctx, hired, points, "manual");
+      return {
+        ok: true,
+        message: staffMessages.hiredInZone(spec.label, targetZone.name) + (await rebalanceStaffPatrolZones(ctx, role)),
+      };
+    } catch (err) {
+      return { ok: true, message: staffMessages.hired(spec.label, false) + " Patrol incomplete. " + String(err) };
     }
   }
-
-  if (opts.action === "hire_handyman" || opts.action === "hire_mechanic") {
-    await rebalanceStaffPatrolZones(ctx);
-    return { ok: true, message: staffMessages.hired(spec.label, true) };
-  }
-  return { ok: true, message: staffMessages.hired(spec.label, false) };
+  const automatic = role === "handyman" || role === "mechanic";
+  const warning = automatic ? await rebalanceStaffPatrolZones(ctx, role) : "";
+  return { ok: true, message: staffMessages.hired(spec.label, automatic && !warning) + warning };
 }
 
 export async function manageFinances(
@@ -376,26 +400,40 @@ export async function resolveCrisis(
   choice: number,
   world: DirectorWorldView,
 ): Promise<ActionExecutionFeedback> {
-  if (crisis.kind === "rain" && choice === 1) {
-    const kiosks = world.rides.filter((r) => r.type === RideType.INFORMATION_KIOSK);
-    if (kiosks.length === 0) {
-      return { ok: true, message: crisisMessages.noKiosks() };
+  if (crisis.kind === "rain" || crisis.kind === "rain_ended") {
+    if (choice === 2) return { ok: true, message: "Kept current umbrella prices." };
+    const raising = crisis.kind === "rain";
+    const calls: EngineActionCall[] = [];
+    for (const ride of world.rides) {
+      if (ride.type !== RideType.INFORMATION_KIOSK) continue;
+      const current = ride.price[1];
+      if (current === undefined) continue;
+      let price = RAIN_UMBRELLA_PRICE;
+      if (raising) {
+        if (current >= price) continue;
+      } else {
+        const previous = crisis.previousUmbrellaPrices?.get(kioskKey(ride));
+        if (previous === undefined || current !== RAIN_UMBRELLA_PRICE) continue;
+        const target = choice === 1 ? previous : crisis.umbrellaPriceTenths;
+        if (target === undefined) return { ok: false, message: "Missing umbrella price." };
+        price = target;
+      }
+      calls.push({ action: "ridesetprice", args: { ride: ride.id, price, isPrimaryPrice: false } });
     }
-    const res = await ctx.scenes.scene("umbrella prices", () =>
-      ctx.scenes.act(
-        kiosks.map((k) => ({
-          action: "ridesetprice",
-          args: { ride: k.id, price: RAIN_UMBRELLA_PRICE, isPrimaryPrice: false },
-        })),
-        false,
-      ),
-    );
-    return res.completedCount > 0
-      ? {
-          ok: true,
-          message: crisisMessages.umbrellasRaised(RAIN_UMBRELLA_PRICE, res.completedCount),
-        }
-      : { ok: false, message: crisisMessages.umbrellasFailed() };
+    if (!calls.length) {
+      const hasKiosks = world.rides.some(ride => ride.type === RideType.INFORMATION_KIOSK);
+      return { ok: true, message: hasKiosks ? "No kiosk umbrella prices need changing." : crisisMessages.noKiosks() };
+    }
+    const res = await ctx.scenes.scene("umbrella prices", () => ctx.scenes.act(calls, false));
+    if (res.completedCount !== calls.length) {
+      return { ok: false, message: `Updated umbrella prices at ${res.completedCount} of ${calls.length} kiosks.` };
+    }
+    return {
+      ok: true,
+      message: raising
+        ? crisisMessages.umbrellasRaised(RAIN_UMBRELLA_PRICE, calls.length)
+        : crisisMessages.umbrellasAfterRain(crisis.umbrellaPriceTenths, calls.length),
+    };
   }
   if (crisis.kind === "ride_breakdown") {
     if (choice === 1) {
@@ -454,6 +492,9 @@ export async function resolveCrisis(
       await focusCamera(ctx, { targetType: "ride", targetId: crisis.rideId, world }).catch(() => {});
     }
     return { ok: true, message: crisisMessages.crashLeftAsIs(formatInspectReport("rides", world)) };
+  }
+  if (crisis.kind === "low_rating" && choice === 2) {
+    return { ok: true, message: formatInspectReport("guests", world) };
   }
   if (crisis.kind === "low_rating" && choice === 1) {
     return manageStaff(ctx, { action: "hire_handyman" });

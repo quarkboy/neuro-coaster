@@ -18,7 +18,8 @@ test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/
   const srv = await MockNeuroServer.start();
   const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
   const engine = new StubDirectorEngine();
-  const director = new ParkDirector(neuro, engine, { settings: new SettingsStore({ autoPauseOnModal: false }) });
+  const settings = new SettingsStore({ autoPauseOnModal: false });
+  const director = new ParkDirector(neuro, engine, { settings });
 
   try {
     await director.start();
@@ -54,9 +55,23 @@ test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/
     assert.equal(draft1.stepId, 1);
     assert.equal(String(force1.data?.state).includes("step_id=1"), true);
 
-    // 3. Out-of-mode park action rejected in COASTER_BUILDER
+    assert.match(String(force1.data?.state), /G-forces/);
     idx = srv.frames.length;
-    srv.sendAction("act-bad-inspect", "inspect_park", { topic: "rides" });
+    await settings.update({ coasterMode: "assisted" });
+    const assisted = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    assert.match(String(assisted.data?.state), /step_id=1[\s\S]*Assisted/);
+    assert.doesNotMatch(String(assisted.data?.state), /G-forces|Head:|exit .*mph|Simulated Ratings/);
+    assert.equal(director.getActiveCoasterDraft(), draft1);
+
+    // Reports cannot replace a forced draft choice. Park edits are still rejected.
+    idx = srv.frames.length;
+    srv.sendAction("read", "inspect_park", { topic: "rides" });
+    const read = await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === "read", idx);
+    assert.equal(read.data?.success, true);
+    await director.idle();
+    assert.equal(director.getActiveCoasterDraft()?.stepId, draft1.stepId);
+    idx = srv.frames.length;
+    srv.sendAction("act-bad-inspect", "manage_staff", { action: "hire_mechanic" });
     const badInspect = await srv.waitForFrame(
       (f) => f.command === "action/result" && f.data?.id === "act-bad-inspect",
       idx,
@@ -93,6 +108,11 @@ test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/
     assert.equal(((reForce.data?.action_names ?? []) as string[]).includes("add_element"), true);
     assert.equal(String(reForce.data?.state).includes("step_id=2"), true);
 
+    idx = srv.frames.length;
+    assert.match(String(reForce.data?.state), /Assisted/);
+    await settings.update({ coasterMode: "engineering" });
+    const restored = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    assert.match(String(restored.data?.state), /step_id=2[\s\S]*G-forces/);
     idx = srv.frames.length;
     srv.sendAction("act-fix", "apply_fix", { step_id: 2, fix_id: 1 });
     await srv.waitForFrame((f) => f.command === "actions/force" && String(f.data?.state).includes("step_id=3"), idx);
@@ -310,6 +330,23 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
 
     assert.equal(draft.isClosed, true, `Expected circuit to close cleanly:\n${currentState}`);
     assert.ok(draft.sim.ratings, "Closed circuit should include simulated E/I/N ratings");
+
+    // Change what is disclosed while the same completed circuit awaits a decision.
+    const originalPieces = await trackCount();
+    idx = srv.frames.length;
+    const limited = await session.controller.updateSettings({ coasterMode: "assisted" });
+    assert.equal(limited.activeCoasterDraft?.stepId, draft.stepId);
+    assert.equal(limited.activeCoasterDraft?.sim, undefined);
+    assert.equal(limited.activeCoasterDraft?.headSpeedMph, undefined);
+    const hidden = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    assert.match(String(hidden.data?.state), /Assisted/);
+    assert.doesNotMatch(String(hidden.data?.state), /Simulated Ratings|G-forces|Max speed|E=/);
+    idx = srv.frames.length;
+    const full = await session.controller.updateSettings({ coasterMode: "engineering" });
+    assert.deepEqual(full.activeCoasterDraft?.sim?.ratings, draft.sim.ratings);
+    const visible = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    assert.match(String(visible.data?.state), /Simulated Ratings/);
+    assert.equal(await trackCount(), originalPieces);
 
     // 8. Finish coaster (place entrance/exit huts + queue/exit paths, open ride, export .td6)
     idx = srv.frames.length;

@@ -76,20 +76,21 @@ export async function executeBuildPlan(
   }
 }
 
-async function runBuildPlan(
+export async function runBuildPlan(
   client: IpcClient,
   plan: BuildPlan,
   stage: Stage,
   options: ExecuteBuildOptions,
   staged: StagedBuild | null,
+  existingRideId?: number,
 ): Promise<BuildResult> {
-  let rideId: number | undefined;
+  let rideId = existingRideId;
   let cost = 0;
 
-  if (staged?.rideId !== undefined) {
+  if (existingRideId === undefined && staged?.rideId !== undefined) {
     rideId = staged.rideId;
     cost += staged.cost;
-  } else if (plan.ride) {
+  } else if (existingRideId === undefined && plan.ride) {
     const created = await client.executeBatch([
       {
         action: "ridecreate",
@@ -114,7 +115,7 @@ async function runBuildPlan(
 
   const calls = plan.steps.map((s) => bindStep(s, rideId));
   const discardRide = async (): Promise<void> => {
-    if (rideId !== undefined) {
+    if (rideId !== undefined && existingRideId === undefined) {
       await client.executeBatch(
         [{ action: "ridedemolish", args: { ride: rideId, modifyType: RideModifyType.DEMOLISH } }],
         false,
@@ -190,6 +191,22 @@ async function runBuildPlan(
   }
 
   await undoPlacedPaths(client, calls, results);
+  if (existingRideId !== undefined) {
+    // A failed finish must leave the live draft editable. Undo only the
+    // automatic return, landing and doors appended by this attempt.
+    const undo: EngineActionCall[] = [];
+    for (let i = results.length - 1; i >= 0; --i) {
+      if (!results[i]?.ok) continue;
+      const {action,args} = calls[i]!;
+      const {x,y,z,trackType,direction,ride,station,isExit} = args;
+      if (action === "rideentranceexitplace") {
+        undo.push({action:"rideentranceexitremove",args:{x,y,ride,station,isExit}});
+      } else if (action === "trackplace") {
+        undo.push({action:"trackremove",args:{x,y,z,trackType,direction,sequence:0}});
+      }
+    }
+    if (undo.length) await client.executeBatch(undo,false);
+  }
   await discardRide();
   return fail(plan, failure, failure === "cancelled" ? "Build cancelled." : describeEngineError(results));
 }

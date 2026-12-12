@@ -71,11 +71,9 @@ So `success: true` means "valid, and now queued". A later context can still repo
 
 ### One thing at a time
 
-Accepted work runs on a single queue, in the order it was accepted, so the game is only ever doing one thing. Three limits follow:
+Game edits, camera moves, operator overrides and event timeouts share a queue. By default four writes may be pending. A ride build keeps exclusive control of the motor until it finishes or fails.
 
-- **While a ride is being built, every action is refused** with "Ride construction is currently in progress; wait until building completes." This starts the moment `choose_site` is accepted and ends when the build has finished or failed.
-- **At most four accepted actions may be waiting or running.** A fifth is refused with "Earlier actions are still in progress; wait for their results before sending more."
-- Operator overrides from the console and event timeouts take their turn on the same queue.
+`inspect_park` can read the park during a build, a menu or a maintenance job. Up to four inspections can run concurrently. Reports show the current state, including partially painted patrols, and leave any pending choice intact. `stop_work` bypasses the queue to request a cooperative stop. The next edit still waits for the active tool to finish its current gesture or dependent group.
 
 ### Checks, in order
 
@@ -83,9 +81,9 @@ An incoming action is refused at the first of these that fails:
 
 1. The director is stopped.
 2. The action name is unknown.
-3. A build is in progress.
+3. A build is in progress and the action needs the motor.
 4. The action is not valid in the current mode (§3).
-5. Four actions are already pending.
+5. The applicable report or write limit has been reached.
 6. The arguments do not match the action's schema (§4.1).
 7. The action's own checks (stale `menu_id`, unknown ride, and so on).
 
@@ -109,15 +107,16 @@ Almost all context is sent with `silent: true`: it informs Neuro without prompti
 
 ## 3. Modes
 
-The director is always in one of three modes. **All actions stay registered in every mode**; the mode decides which are accepted. Re-registering per mode was tried and dropped, because it churned Neuro's action list.
+The director is always in one of four modes. **All actions stay registered in every mode**; the mode decides which are accepted. Re-registering per mode was tried and dropped, because it churned Neuro's action list.
 
 | Mode | Entered by | Accepted actions | Left by |
 |---|---|---|---|
-| `PARK_DIRECTOR` | Start, and the end of the other two. | `inspect_park`, `start_build`, `update_ride`, `demolish_ride`, `manage_staff`, `manage_finances`, `furnish_area`, `decorate_area`, `terraform_zone`, `focus_camera`, `guest_action` (if enabled) | `start_build` finding sites. |
+| `PARK_DIRECTOR` | Start, and the end of the other modes. | `inspect_park`, `manage_paths`, `stop_work`, `start_build`, `update_ride`, `demolish_ride`, `manage_staff`, `manage_finances`, `furnish_area`, `decorate_area`, `terraform_zone`, `focus_camera`, `guest_action` (if enabled) | `start_build` finding sites. |
 | `PLACEMENT_MODE` | `start_build` with an item, once sites are found. | `choose_site`, `preview_site`, `cancel_build` | `choose_site`, `cancel_build`, or an operator override. |
+| `RIDE_BUILDER` | `choose_site` after selecting `custom_ride` with `design="draft"`. | `edit_ride` | Successful finish, scrap or operator scrap. |
 | `COASTER_BUILDER` | `choose_site` on a `custom_coaster` menu, once the station is placed. | `add_element`, `undo_elements`, `tune_coaster`, `apply_fix`, `finish_coaster`, `scrap_coaster` | `finish_coaster` succeeding, `scrap_coaster`, or an operator override. |
 
-`resolve_event` is accepted in every mode.
+`inspect_park` is accepted in every mode. `stop_work` applies only during maintenance.
 
 An action sent in the wrong mode is refused with a message naming what is open:
 
@@ -126,7 +125,7 @@ An action sent in the wrong mode is refused with a message naming what is open:
 - A placement action with no menu: `No placement menu is currently open. Call start_build(category, item_number) first.`
 - A coaster action with no draft: `No custom coaster draft is active. Call start_build(category="custom_coaster", item_number) first.`
 
-`PLACEMENT_MODE` and `COASTER_BUILDER` are also steered with `actions/force` (§5), which is dropped when the mode is left.
+`PLACEMENT_MODE`, `RIDE_BUILDER` and `COASTER_BUILDER` are also steered with `actions/force` (§5), which is dropped when the mode is left.
 
 With the `--auto-pause` setting on, the simulation is paused while a menu or a draft is open and resumed when it closes.
 
@@ -154,14 +153,16 @@ Each row gives the arguments (required ones in bold), the immediate result, and 
 
 | Action | Arguments | Result on acceptance | Then |
 |---|---|---|---|
-| `inspect_park` | **`topic`**: `finances`, `guests`, `rides`, `staff`, `research`, `scenario`, `zones`; `page` ≥ 1 | "Inspecting rides." | The report (§5.2), paginated for long `rides`, `staff`, `research`, or `zones` lists. |
-| `start_build` | **`category`**: `gentle_ride`, `thrill_ride`, `shop_stall`, `facilities`, `prebuilt_coaster`, `custom_coaster`, `transport_ride`, `path_expansion`; `item_number` ≥ 1; `page` ≥ 1; `sync_with_ride_id` | Without `item_number`: "Listing thrill_ride options." With it: "Scanning candidate sites for Twist." | Without: the numbered catalog (§5.3), paginated when > 12 items. With: a placement menu (§5.4), or "No valid build sites found for Twist." |
+| `inspect_park` | **`topic`**: `finances`, `attendance`, `retention`, `guests`, `rides`, `staff`, `paths`, `research`, `scenario`, `zones`, `scenery`; `page` ≥ 1, optional `style` and `search` for scenery | "Inspecting rides." | The report (§5.2), paginated for long `rides`, `staff`, `research`, `scenery`, or `zones` lists. |
+| `start_build` | **`category`**: `gentle_ride`, `thrill_ride`, `shop_stall`, `facilities`, `custom_ride`, `prebuilt_coaster`, `custom_coaster`, `transport_ride`, `path_expansion`; `item_number` ≥ 1; `page` ≥ 1; `sync_with_ride_id`, `design` | Without `item_number`: "Listing thrill_ride options." With it: "Scanning candidate sites for Twist." | Without: the numbered catalog (§5.3), paginated when > 12 items. With: a placement menu (§5.4), or "No valid build sites found for Twist." |
 | `update_ride` | **`ride_id`**; `status`: `open`, `close`, `test`; `price_dollars` 0 to 50; `name` | "Updating ride #3." | "Updated ride #3." or "Ride #3 update failed: ..." |
 | `demolish_ride` | **`ride_id`** | "Demolishing ride #3." | "Demolished ride #3." or the failure. |
-| `manage_staff` | **`action`**: `hire_handyman`, `hire_mechanic`, `hire_security`, `hire_entertainer`, `fire`; `staff_id`; `zone_id` ≥ 1 | "Executing staff action hire_mechanic." | "Hired a new Mechanic and assigned park patrol zones." / "Hired a new Mechanic patrolling West Sector." / "Fired staff #12." or the failure. |
+| `manage_paths` | **`action`** (`close` or `reopen`) and **`id`** (string from the paths report) | Checking guest paths. | Reports changed access and sign IDs. |
+| `stop_work` | `{}` | Acknowledges a stop request or reports no active job. | Completed edits remain in the park. |
+| `manage_staff` | **`action`**: `hire_handyman`, `hire_mechanic`, `hire_security`, `hire_entertainer`, `fire`, `assign_patrol`, `expand_patrol`, `clear_patrol`, `auto_patrol`, `preview_patrol`, `rebalance_cleaners`, `clean_litter`, `hire_cleanup`; `staff_id`; `zone_id` ≥ 1 | "Executing staff action hire_mechanic." | "Hired a new Mechanic and assigned park patrol zones." / "Hired a new Mechanic patrolling West Sector." / "Fired staff #12." or the failure. |
 | `manage_finances` | `loan_delta_dollars`; `park_entry_fee_dollars` 0 to 100; `research_focus`: `transport`, `gentle`, `coasters`, `thrill`, `water`, `shops`, `scenery`; `ad_campaign`: `free_entry`, `ride_voucher`, `half_price`, `food_voucher`, `park_ads`; `ride_id` ≥ 0 | "Updating park finances." | "Updated park finances/campaigns." or "Finance update failed: ..." |
-| `furnish_area` | **`target_type`**: `ride`, `zone`, `whole_park`; `target_id`; **`item`**: `benches`, `bins`, `benches_and_bins`, `lamps`, `queue_tvs`, `repair_vandalism`; `budget_cap_dollars` 0 to 50,000 | "Furnishing zone with benches_and_bins." | "Furnished 14 tile(s) (benches_and_bins) in Central zone for $210." / "Nothing to furnish in ..." / "Budget cap ($50) too low (needs $210)." |
-| `decorate_area` | **`target_type`**: `ride`, `zone`, `entrance`; `target_id`; **`style`** (scenario-unlocked enum when loaded, else 1 to 32 chars); **`density`**: `light`, `medium`, `lush`; `budget_cap_dollars` | "Decorating ride (gardens, medium)." | "Decorated ... (gardens, 22 items) for $330." If it cannot start, the reason followed by "Available styles: ...". |
+| `furnish_area` | **`target_type`**: `ride`, `zone`, `whole_park`; `target_id`; **`item`**: `benches`, `bins`, `benches_and_bins`, `lamps`, `queue_tvs`, `fountains`, `repair_vandalism`. Optional `mode` (`add`, `restyle`, `remove`), `style` (`auto`, `classic`, `rustic`, `playful`), `density` (`light`, `medium`, `lush`), `priority` (`auto`, `comfort`, `cleanliness`); `budget_cap_dollars` 0 to 50,000 | "Furnishing zone with benches_and_bins." | "Furnished 14 tile(s) (benches_and_bins) in Central zone for $210." / "Nothing to furnish in ..." / "Budget cap ($50) too low (needs $210)." |
+| `decorate_area` | **`target_type`**: `ride`, `zone`, `entrance`; `target_id`; **`style`** (scenario-unlocked enum when loaded, else 1 to 32 chars); optional `mode` (`add`, `restyle`, `recolor`, `remove`), `color_theme`, `layout` (`auto`, `border`, `clusters`, `centerpiece`, `grove`, `flowerbed`, `avenue`, `garden`, `plaza`, `promenade`, `statue_garden`, `gateway`), `creativity`, `object_id`, `quantity`, `placement` (`auto`, `ground`, `under`, `above`, `water`, `stacked`), `sign_text` (1–32 characters); **`density`**: `light`, `medium`, `lush`; `budget_cap_dollars` | "Decorating ride (gardens, medium)." | "Decorated ... (gardens, border, 20 items) for $330." If it cannot start, the reason followed by "Available styles: ...". |
 | `terraform_zone` | **`zone_id`** ≥ 1; **`operation`**: `flatten_for_building`, `clear_trees`, `dig_lake`, `fill_water`, `raise_hill`, `paint_ground`; `ground_style`: `grass`, `sand`, `rock`, `dirt`, `ice`, `checkerboard`; `budget_cap_dollars` | "Terraforming zone #2 (clear_trees)." | A description with the operation count and cost, or "Nothing to terraform in ..." / "Terraform clear_trees in ... failed: ..." |
 | `focus_camera` | **`target_type`**: `ride`, `zone`, `guest`, `entrance`; `target_id` | "Focusing camera on ride." | "Focused camera on ride "Twist 1"." |
 | `guest_action` | **`guest_id`**; **`action`**: `rename`, `drop_in_water`, `move_to_zone`; `name`; `zone_id` ≥ 1 | "Running rename on guest #41." | "Renamed guest #41 to "Vedal"." / "Moved "Guest 41" to East Sector." / "Dropped "Vedal" into the water!" or the failure. |
@@ -170,10 +171,45 @@ Checks beyond the schema:
 
 - `start_build`: `shop_stall` covers food/drink/souvenir stalls while `facilities` covers Toilets, Information Kiosks, ATMs and First Aid. When omitting `item_number`, optional `page` (default `1`, 12 items per page) pages large catalogs while keeping global `item_number`s so any listed item can be selected directly. `sync_with_ride_id` is only allowed with `custom_coaster` and must name an existing ride. An unknown `item_number` is refused, and the catalog is sent as context so the next try can pick a real number. `path_expansion` has no catalog and needs no `item_number`.
 - `update_ride`: at least one of `status`, `price_dollars`, `name`.
-- `manage_staff`: `staff_id` is required for `fire`; `zone_id` is allowed only on hire. Without `zone_id`, patrol zones are balanced automatically across unpinned staff; with `zone_id`, the hired staff member is pinned to that zone's patrol area.
+- Use `manage_staff` with `staff_id` to fire a worker or change a handyman’s patrol. Hire with an optional `zone_id` to pin a patrol. For handymen, `assign_patrol` replaces the patrol with the highest-workload connected paths in that zone. `expand_patrol` adds a zone and a shortest walking connection. Both require `zone_id`. A patrol needs two connected tiles to keep the worker inside. A lone path tile on the zone boundary includes one connected neighbor. Empty or unreachable sectors are rejected. `clear_patrol` lets the handyman roam and `auto_patrol` returns him to automatic assignment. These choices are stored in the park.
+- Use `preview_patrol` with a handyman and zone to see projected coverage and automatic route sizes before assigning. `rebalance_cleaners` takes no IDs. It redistributes automatic routes, retaining pinned and roaming choices. Automatic workers may share connecting paths with pinned workers.
+- `inspect_park(topic="staff")` reports the three largest visible litter clusters by zone, persistent items outside sweeping patrols and recent service. Persistence starts after 4,096 observed game ticks. Shared items count once in the park and once per covering patrol. The director warns when the backlog crosses above 40.
+- While running, use `manage_staff(action="clean_litter", zone_id=19)` to move one sweeping handyman to up to six visible items, longest observed first, breaking ties by local density. A roaming worker is preferred and assigned workers stay in their patrol. Both IDs are optional. `hire_cleanup` explicitly hires a new roaming worker on regular wages when eligible targets exist. Repeat with `clean_litter` and the returned `staff_id` to avoid another hire. The worker remains employed until fired and can join automatic routes via `auto_patrol`. The result reports drops, observed target disappearances and the selected worker’s sweep counter separately. Other workers can remove targets too.
+- Before painting large prebuilt parks, try `inspect_park({"topic":"paths"})`. A detour ID identifies a group of at least eight path tiles with up to six entrances. The planner protects entrance routes, plazas, queues, stations and ride access. It checks that guests on the detour have a way back. Inspect again after construction because the available detours may change.
+- `manage_paths({"action":"close","id":"<detour ID>"})` purchases researched banners at the proposed entrances, then blocks the outgoing edges into the detour. On a failed closure the agent tries to remove its new signs. `manage_paths({"action":"reopen","id":"0"})` removes one owned no-entry banner. A single reopened entrance can restore access to a whole loop.
+- Staff can walk past no-entry banners. Coverage and automatic routes count guest-accessible paths. Emergency litter pickup can still target physically connected paths behind signs. After closing or reopening, use `manage_staff({"action":"rebalance_cleaners"})` to repaint existing automatic routes.
+- `stop_work` applies to patrol painting and larger furnishing, decoration and terrain jobs. A stop retains completed changes and can leave coverage gaps. Inspect staff, handle the emergency, then rerun `rebalance_cleaners` for automatic routes or repeat a manual assignment by worker and zone. Recheck the area before ordering more scenery. The console option **Normal Speed During Maintenance** defaults off. When enabled, accelerated play drops to normal for these jobs and returns to the previous speed on completion or interruption unless the game speed changed in the meantime.
+- Automatic handymen split reachable park paths, including connected queues. Workload increases with guest density, litter, bins, food and drink outlets and high-nausea exits. Automatic routes avoid pinned paths except for walking connections needed for coverage or to correct a severe workload imbalance. Mechanics are assigned separately. When there are more isolated path networks than available workers, check the staff report for gaps.
 - `manage_finances`: at least one argument. `loan_delta_dollars` is a change, positive to borrow and negative to repay. `ride_id` is required when `ad_campaign` is `ride_voucher` (targeting an existing ride) and disallowed for other campaigns.
 - `furnish_area`, `decorate_area`: `target_id` is required when `target_type` is `ride` or `zone`.
-- `decorate_area`: when the park's scenery objects have loaded at startup, `style` is registered as an enum of the scenario's available styles (e.g. `auto`, `trees`, `gardens`, `spooky`).
+- Omit the optional settings to fill gaps at medium density. `auto` matches the most common variant of each furniture type in the target. `classic` favors standard park furniture, `rustic` favors log or stone benches and themed bins, and `playful` favors novelty designs. New placements fall back to available variants. The `fountains` item places jumping fountains, with jumping snowballs preferred for `playful` when unlocked.
+- Use `mode="restyle"` with a named style to change existing furniture of the chosen kind in place. Already matching items and categories without a matching variant are skipped. `mode="remove"` removes the chosen kind across all styles in the target. Density only affects new placements. A lighter density leaves existing furniture alone.
+- For `benches_and_bins`, omit `priority` or use `auto` to follow local demand. When both items fit, automatic jobs switch after at most two consecutive placements of one kind. Choose `comfort` for two benches then a bin, or `cleanliness` for two bins then a bench. The pattern repeats while both are eligible. Other jobs ignore this preference.
+- Guest traffic guides placements. Tired or nauseous crowds, vomit, and exits of high-nausea rides raise seating priority. Litter and food or drink stalls raise bin priority. Queue TVs favor longer waits and longer queues. A ride-specific TV job follows its linked queue even beyond the station area.
+- `furnish_area` plans up to 36 items per call. It measures spacing along connected paths, including ramps and furniture just outside the target. At medium density, two benches or two bins need four path steps between their positions. A bench and a bin need two. Lamps need three steps from other lamps and queue TVs need two from other TVs. Crossings on separate levels have independent coverage. Repeat the action to cover larger parks. Once no eligible gaps remain the job spends nothing.
+- `repair_vandalism` restores each damaged item in place using its original object, including themed variants. It skips items whose object is unavailable.
+- `decorate_area`: The style menu follows research and scenario restrictions. Each job rechecks the chosen style before placing anything. If the game cannot verify any buildable scenery styles, the action is hidden.
+- To browse, send `inspect_park` with `{"topic":"scenery","style":"mine","search":"barrel"}`. Both filters are optional. Search matches any part of a row regardless of case. Each page lists up to ten unlocked objects with their roles, identifiers and estimated prices where available.
+- For example, if the catalogue lists the barrel, send `decorate_area` with `{"target_type":"entrance","style":"auto","density":"light","object_id":"rct2.scenery_small.tbr1","quantity":2}`. An explicit ID selects that object even if it is a construction part. The planner never substitutes another object. Use a single-category layout and add mode. Quantity defaults to one and accepts 1–32. Space, density, category limits, research, watering access and budget can reduce the count. Stacking also requires a base per copy.
+- For small scenery, automatic themes avoid loose construction parts. Choose `structures` to use them directly or `statues` for ornaments. Stacks favor plinths, then solid blocks. Lily pads normally require water.
+- In add mode, `creativity` affects small props and planting in mixed layouts. The default `coordinated` repeats similar silhouettes, `playful` cycles through the palette, and `eccentric` repeats motifs with contrasting accents every fourth site when available. An explicit object choice takes priority.
+- Try `grove` for close planting, `flowerbed` for flowers beside paths within watering reach, or `avenue` to line both sides of a path where space permits. Use `style: auto` for the default planting choices. The mixed layout `statue_garden` requires a statue and `gateway` requires a sign or banner. Set `sign_text` for custom lettering.
+- The result summarizes completed changes by object name, number of distinct sites, first location and proximity to paths. A site is an anchor tile. Stacked items can share one site and a large object can extend beyond its anchor.
+- Use `mode: add` (default) for new scenery. The optional `color_theme` takes the same palettes as ride construction (`classic`, `neon`, `pastel`, `goth`, `wood`, `random`). Paintable ride decorations default to the ride colors. Some props have fixed colors.
+- For a mixed composition, use `mode: add` with automatic or ground placement. Choose `layout: garden` for planting around a fountain with a hedge or fence, `plaza` for a landmark with planting and borders, or `promenade` for a banner and a longer path border. These decorate existing spaces without laying paths.
+- Choose `style: auto` or specify a preferred theme or component. For example, `style: hedges` selects the border for a plaza. Use `color_theme` across paintable pieces and `sign_text` to request a sign or banner. Each layer reserves its footprint. All layers share one budget and a limit of 10, 20 or 32 new items for light, medium or lush density. Research, space and budget can rule out individual components. To edit existing pieces, omit the mixed layout and select a style.
+- Choose `landmarks` for large props and `buildings` for decorative structures. These use complete objects from the scenario. The planner tries four orientations on level, dry, owned land and checks every tile, including parts away from the anchor. Buildings have no ride or shop function.
+- Choose `signs` for freestanding lettering or scrolling wall signs. Use `layout: border` for wall signs and `layout: centerpiece` for freestanding ones. Choose `banners` to span an existing connection between level paths. These stay passable. The planner leaves no-entry banners alone.
+- Use `sign_text` for one line of up to 32 characters when adding or restyling signs or banners. New signs default to the ride name, the zone label or “Welcome!” at the park entrance. A job uses the same text for all its signs. Construction and lettering run separately. If the game accepts the sign but rejects the text, use `mode: restyle` to retry.
+- These four styles target one, two or three whole objects with light, medium or lush density, including existing examples of that style in the area. Use automatic or ground placement. Recoloring and removal apply only to the agent's own objects. To replace a building or landmark, remove it and add another.
+- Choose `fences`, `hedges` or `walls` for a ground-level border. Omit placement and layout, or use `ground` and `border`. Runs follow the target ride, paths, queues, planting and shorelines. Slopes require compatible pieces. Density counts existing segments on either side of an edge and the job caps apply per segment.
+- Border jobs support `add`, `recolor` and `remove`. A palette favors paintable pieces. Fixed colors stay unchanged. To switch materials, remove the old border and add the new one. With `style: auto`, recolor and removal include the agent's own borders as well as its small scenery.
+- For new small scenery, `placement` defaults to `auto`, which includes dry land beneath elevated paths and track. Choose `ground` for open dry land, `under` for space beneath a path or track, or `water` for compatible objects on the water surface. Ride jobs favor the requested track for `under` and `above`.
+- Use `above` to fill existing support tops or place compatible overhead pieces above path and track clearance. Try `structures` when available. Use `stacked` to build a new support block and one ornament on flat dry ground. The budget must cover both pieces. A later `above` job can fill spare corners.
+- The planner rotates pieces to fit and checks occupied quarters at the proposed height. An agent can recolor or remove its own props individually on shared tiles. Remove upper objects before their supports. Earlier saves without ownership records leave existing scenery protected. `restyle` uses the chosen style as the destination and can replace a lone prop on flat land with a compatible full-tile object. `recolor` requires a palette. For `recolor` and `remove`, style filters objects and `auto` matches all. Omit `layout` and `placement` for edits. Density limits the number of changes per job.
+- The rides report uses published ratings. Decoration favors visible sites near guests and the ride. Withering flowers require a reachable watering patrol or roaming gardener. Reservations, path extensions and an available flat building pad in spacious zones are protected.
+- With automatic layout, `under`, `above` and `water` use clusters. Otherwise `auto` gives entrances a centerpiece, rides with a track footprint a border, and other areas clusters. Choose `centerpiece` to arrange planting around a matching feature such as a fountain. Choose `border` to line a ride footprint or the paths in a zone or entrance. Choose `clusters` for spaced groups of taller and shorter objects. These single-category layouts stay within the selected style. The result reports the layout used.
+- For small scenery, existing pieces count toward the local target. Light aims for 30% coverage with no orthogonally adjacent placements except in groves and flowerbeds, medium for 50%, and lush for 75%. The limits per job are 10, 20, and 32 pieces respectively. At a given level, light allows one prop per tile, medium two and lush up to four if their footprints fit. Terrain, clearances and budget can reduce those totals.
 - Every `budget_cap_dollars` is checked against a dry run of the whole job before anything is placed.
 - `guest_action` is only registered while the streamer has chaos enabled. Sent while disabled it is refused with "guest_action is disabled by stream settings." `rename` needs `name`; `move_to_zone` needs `zone_id`. Guest ids come from the `guests` report's sample.
 
@@ -225,11 +261,20 @@ After any coaster action that fails once accepted, the draft stays open and the 
 
 Custom coasters need the patched OpenRCT2 build. On a stock build `choose_site` reports "Custom coaster builder requires the patched OpenRCT2 build".
 
-### 4.5 Any mode
+### 4.5 Non-coaster builder (`RIDE_BUILDER`)
+
+1. Browse with `start_build(category="custom_ride")`. Select an unlocked item with `start_build(category="custom_ride", item_number=3, design="draft")`. Use the actual item number from this park.
+2. Use `choose_site` as usual. The preview shows the preset footprint and its estimated path cost. Only the station, tower base or initial maze cell is placed. The site, orientation, elevation and starting station length are fixed.
+3. Read the latest force for the head position, recent edits, available pieces and `step_id`. Send one choice per call, e.g. `edit_ride(step_id=1, piece="flat")`. The next force reflects the game result. Each successful edit advances the step, including `undo`. Undo leaves the starting structure in place.
+4. Use `finish` when offered. On a level circuit, `auto` attempts a return and finishes in the same action. Both accept an optional `name` to override the site choice. A failed return or path search keeps the draft editable. Use `scrap` to demolish it.
+
+Towers use `section`. Maze moves use half tiles. Use `@e` to move east across an existing cell or `-w` to fill a dead end while stepping west. The interactive maze keeps moves reversible, so it does not carve shortcuts between existing cells. Use a full sequence for such layouts. See the [ride-specific options](development-guide.md#building-non-coaster-rides).
+
+### 4.6 Any mode
 
 | Action | Arguments | Result on acceptance | Then |
 |---|---|---|---|
-| `resolve_event` | **`event_id`**, **`choice`** | "Resolving event #3 with option 1." | The outcome (§6). |
+| `resolve_event` | **`event_id`**, **`choice`**, `price_dollars` (rain ended, choice 3 only) | "Resolving event #3 with option 1." | The outcome (§6). |
 
 ---
 
@@ -243,28 +288,33 @@ Sent as non-silent context when the connection is first made, re-sent on reconne
 
 ```
 Park: Crazy Castle (OPEN) | Mar 1, Yr 1
-Cash: $10000 (Loan: $10000/$30000) | Rating: 0/999 | Guests: 0
+Cash: $10000 (Loan: $10000/$35000) | Rating: 500/999 | Guests: 2
 Rides/Stalls: 0 | Weather: sunny (18C)
-Objective: guestsBy (by Yr 4, status=inProgress)
+Objective: guestsBy (status=inProgress) — guests 2/1500 (1498 short), rating 500/600 (100 short) by end of October, Year 4
 Top guest thoughts: hungry (x4), cantFindRide (x2)
 Scenery styles: auto, trees, gardens, fountains
 Controls: start_build(category[, item_number]) builds gentle_ride, thrill_ride, shop_stall, facilities, prebuilt_coaster, custom_coaster (optional sync_with_ride_id for dueling), transport_ride, or path_expansion; choose_site/finish_coaster accept color_theme.
-Park ops: manage_staff (optional zone_id), manage_finances (loan, entry fee, research, ads incl. ride_voucher), update_ride, demolish_ride, furnish_area, decorate_area, terraform_zone, focus_camera, inspect_park.
+Park ops: manage_staff (optional zone_id), manage_paths (inspect paths for detours), stop_work, manage_finances (loan, entry fee, research, ads incl. ride_voucher), update_ride, demolish_ride, furnish_area, decorate_area, terraform_zone, focus_camera, inspect_park.
 ```
 
-The fifth line is `Alerts: ...` (up to three problems the park analysis found) when there are any, otherwise the top three guest thoughts, otherwise absent. `Scenery styles:` appears once scenery objects are loaded. The final two lines summarize all build categories and management actions so Neuro sees what she can do upfront.
+Later briefs show changes in guests and rating since the previous brief. Briefs include a litter count when nonzero. The next line is `Alerts: ...` (up to three problems the park analysis found) when there are any, otherwise the top three guest thoughts, otherwise absent. `Scenery styles:` appears once scenery objects are loaded. The final two lines summarize all build categories and management actions so Neuro sees what she can do upfront.
+
+The director sends non-silent context when a timed objective reaches its final month, attendance drops below a guest target, the rating crosses below the required minimum or its 150-point warning margin, or the game reports a change in scenario status. These notices can arrive during another decision without replacing its choices. The margin is an advisory threshold. The game determines completion.
 
 ### 5.2 Inspect reports
 
 Sent as silent context after `inspect_park`.
 
-- **`finances`**: cash, loan and its limit, park and company value, entry fee.
-- **`guests`**: totals for lost, hungry, thirsty, toilet, tired and nauseous; the top five thoughts with the ride they are about; a sample of guests as `#id "name"`, marked `[LOST]` where true.
+- **`finances`** includes cash, loan and its limit, park and company value, entry fee, monthly marketing expenses and active campaigns with weekly prices and remaining weeks.
+- **`attendance`** shows cumulative admissions and up to eight completed weeks of arrivals, estimated exits, net change, ending attendance and rating. Each week spans 4,096 game ticks from the first observation. Loading a park starts a new history. Estimated exits equal admissions gained minus attendance growth and may include deaths or other removals. A negative estimate is marked unknown. The brief includes the latest completed week.
+- The advertising comparison averages entries during full weeks with and without ads. Weeks with campaign changes or closures are excluded. Other changes are noted, so differing averages do not prove an effect. Campaign details require OpenRCT2 patch 0007. A possible plateau requires three weeks with at least 100 guests, entries each week, weekly changes of at most 2% and a total attendance range within 3%. The report checks for changing park conditions and falling ratings before suggesting an expansion experiment.
+- **`retention`** groups current guests by visible happiness bars and cash. High happiness starts at 75%, low at 25% or below. Separate counts cover price objections, inability to afford a purchase, long queues and wanting to go home. Guests count once per issue and can have several issues. Ride feedback lists five rides per page with current prices. The three busiest rides are ranked by gains in their customer counters over the last observed week. New or renamed rides need a comparable baseline.
+- **`guests`** reports navigation complaints, estimated needs from guest bars, the top five thoughts and a sample of guests. Only ride-related thoughts include a ride name. Guests reporting navigation trouble are marked `[navigation complaint]`.
 - **`rides`**: one line each, `#5 "Twist 1" [ride, open] price=$2.50 profit=$310 riders=412 | E=3.20 I=4.10 N=3.90`. Stalls count `sales` and facilities `visitors`.
-- **`staff`**: `#12 "Handyman 1" (handyman) at tile (48,52)`.
+- **`staff`** reports assigned path coverage, shared tiles, the three zones with the most gaps or highest estimated cleaning workload, and each handyman’s location, patrol, and cleaning totals. A roaming worker has no assigned coverage.
 - **`research`**: funding level, priorities, and up to fifteen invented rides.
-- **`scenario`**: name, status, objective and its targets.
-- **`zones`**: up to eight, `#2 North-East at (72,24) — buildable=140 tiles, traffic=12, rides=[5,6]`, plus `Available scenery styles: ...`. Zone ids are what `manage_staff`, `guest_action`, `terraform_zone`, `furnish_area`, `decorate_area` and `focus_camera` take.
+- **`scenario`** includes the date, attendance, rating, status and applicable targets. For `guestsBy`, reach the specified attendance and a rating of at least 600 by the end of October in the target year. Early completion depends on game settings. For `guestsAndRating`, the minimum rating is 700. The report uses the four-week closure warning. The report also distinguishes park value, debt, monthly income and coaster objectives.
+- **`zones`**: up to eight, `#2 North-East at (72,24) — buildable=140 tiles, traffic index=12, rides=[5,6]`, plus `Available scenery styles: ...`. Zone ids are what `manage_staff`, `guest_action`, `terraform_zone`, `furnish_area`, `decorate_area` and `focus_camera` take.
 
 ### 5.3 Build catalog
 
@@ -285,17 +335,27 @@ Sent as an `actions/force` naming `choose_site`, `preview_site` and `cancel_buil
 ```
 state:
 PLACEMENT_MODE (menu_id=7) for "Twist":
-1. Tile (44,51), 2 tiles from path (score=83)
-2. Tile (60,38), 1 tiles from path (elevated Z=128) (score=77)
+1. Tile (44,51), 10 new path tiles (site fit points=83), queue 8 tiles
+2. Tile (60,38), 7 new path tiles (elevated Z=128) (site fit points=77), queue 6 tiles
 Call choose_site(menu_id=7, choice=1..2), preview_site, or cancel_build.
 
 query:
 Choose a site for Twist (menu_id=7), preview one, or cancel.
 ```
 
-There are at most five sites. Every one has already been checked against the game: the ride fits and its queue and exit paths can reach the park's paths. Site lines differ by category: a coaster station reads `Station at (40,22) facing East, 3 tiles from path, 310 clear build tiles, Z=112`; a synchronized one is prefixed `Parallel to "<partner>" —`; a path extension reads `Extend 9 path tiles from (30,40) toward (30,49) ($108)`.
+There are at most five sites. Every one has already been checked against the game: the ride fits and its queue and exit paths can reach the park's paths. Site lines differ by category: a coaster station reads `Station at (40,22) facing East, 3 tiles from path, 310 clear build tiles, queue 10 tiles, Z=112`; a synchronized one is prefixed `Parallel to "<partner>" —`; a path extension reads `Extend 9 path tiles from (30,40) toward (30,49) ($108)`.
+
+The queue count is part of the total new path count. Transport routes show each station’s queue separately. Walk-up stalls and facilities have no queue.
+
+The planner aims for 2 tiles for the Spiral Slide, 4 for Mini Golf or Boat Hire, 6 for Dodgems, 8 for the Pirate Ship and 10 for the Ferris Wheel. Transport stations aim for 6 each. Custom coasters aim for 10, while saved designs use train length as a capacity estimate. Actual guest counts depend on the layout and operation of the ride.
+
+The planner searches for switchbacks and elevated crossings, checking clearance against paths and track. It can offer shorter queues on constrained sites. A longer queue can also be necessary to reach the path network. The custom coaster builder reserves the proposed queue’s space and checks the route again against the finished track.
 
 ### 5.5 Coaster builder state
+
+In **Stream Controls → Coaster simulator**, choose **Engineering** (default) or **Assisted**. The console sends `coasterMode` as `engineering` or `assisted` to `POST /api/settings`. The setting applies to all agents and lasts for the console session, including game restarts through that console. Switching replaces any outstanding builder prompt at the same step. Previously delivered messages stay in history.
+
+Both modes simulate the same choices and fixes. Assisted shows track geometry, controls, qualitative warnings and fixes. It omits predicted speeds, G values, rating previews and numerical excitement estimates from the builder, including the finish confirmation. Inspect rides after testing for measured ratings. Engineering adds the numerical predictions shown below.
 
 Sent as an `actions/force` naming all six coaster actions, with priority `medium`, after every change to the draft.
 
@@ -339,7 +399,7 @@ How to read it:
 
 ## 6. Park events
 
-Some things interrupt Neuro with a question. Each is an `actions/force` naming only `resolve_event`, with two numbered answers and a default.
+Some things interrupt Neuro with a question. Each is an `actions/force` naming only `resolve_event`, with numbered answers and a default.
 
 ```
 state:
@@ -352,21 +412,24 @@ query:
 Respond to event #3 by calling resolve_event.
 ```
 
-| Event | Raised when | Priority | Choice 1 | Choice 2 | Default |
-|---|---|---|---|---|---|
-| Ride breakdown | The game reports a ride broke down. | `high` | Hires a mechanic and focuses the camera on the broken ride. | Closes the ride. | 1 |
-| Vehicle crash | The game reports a crash (with `rideId` resolved from the car when available). | `high` | Closes/resets crashed ride(s) (double close) and focuses camera. | Focuses camera and sends the `rides` inspection report. | 1 |
-| Rain | Checked once a game day: rain, heavy rain or thunder. | `medium` | Sets umbrella prices to $20 at every Information Kiosk. | Nothing. | 1 |
-| Low rating | Checked once a game day: rating under 450 with the park open. | `low` | Hires a handyman. | Nothing. | 1 |
-| Low cash | Checked once a game day: cash under $200 with at least $2,000 of loan headroom. | `low` | Borrows $2,000. | Nothing. | 2 |
-| Transport opportunity | Checked once a game day: transport ride invented & none built, and either ≥25% of guests are tired (≥20 guests) or a far low-traffic zone exists. | `low` | Scans 2-station transport routes and opens `PLACEMENT_MODE`. | Skips for now. | 2 |
+| Event | Raised when | Priority | Choice 1 | Choice 2 | Choice 3 | Default |
+|---|---|---|---|---|---|---|
+| Ride breakdown | The game reports a ride broke down. | `high` | Hires a mechanic and focuses the camera on the broken ride. | Closes the ride. | — | 1 |
+| Vehicle crash | The game reports a crash (with `rideId` resolved from the car when available). | `high` | Closes/resets crashed ride(s) (double close) and focuses camera. | Focuses camera and sends the `rides` inspection report. | — | 1 |
+| Rain | Checked once a game day: rain, heavy rain or thunder. | `medium` | Sets umbrella prices to $20 at every Information Kiosk. | Nothing. | — | 1 |
+| Rain ended | A dry day after a rain event raised umbrella prices, with at least one affected kiosk still at $20. | `medium` | Restores each previous price. | Keeps $20. | Sets `price_dollars` at affected kiosks. | 1 |
+| Low rating | Open park below the objective minimum or the general threshold of 450. During the first March, a guestsBy park uses 450 until it reaches its guest goal or enters the deadline year. | `low` | Rechecks the rating before hiring a handyman. | Sends the guest report. | — | 2 |
+| Low cash | Checked once a game day: cash under $200 with at least $2,000 of loan headroom. | `low` | Borrows $2,000. | Nothing. | — | 2 |
+| Transport opportunity | Checked once a game day: transport ride invented & none built, and either ≥25% of guests are tired (≥20 guests) or a far low-traffic zone exists. | `low` | Scans 2-station transport routes and opens `PLACEMENT_MODE`. | Skips for now. | — | 2 |
+
+The director remembers umbrella prices for the current session. It skips kiosks that already charged $20 before the rain and those with a different price when the rain ends. For example, `resolve_event(event_id=4, choice=3, price_dollars=3.50)` sets affected kiosks to $3.50. Valid prices range from $0 to $20 in $0.10 increments. A weather change while awaiting a decision cancels the price change.
 
 Rules:
 
-- **Events only interrupt a quiet park.** Nothing is raised while a menu or draft is open, a build is running, actions are pending, another force is active, or another event is unanswered. An event that cannot be raised is dropped, not held.
+- **Events only interrupt a quiet park.** Nothing is raised while a menu or draft is open, a build is running, actions are pending, another force is active, or another event is unanswered. During these periods a breakdown or crash sends an informational notice instead. Other forced prompts are skipped.
 - **Superseding mode transitions dismiss unanswered events.** If Neuro enters `PLACEMENT_MODE` or `COASTER_BUILDER` while an event is open, `activeCrisis` is cleared cleanly alongside the replaced force so it cannot linger or block future events.
 - **Timeout.** If no `resolve_event` arrives within 15 seconds, the default is applied and Neuro is told: `[Event #3 timed out -> default #1] Hired a new mechanic and assigned park patrol zones. Focused camera on ride "...".`
-- **Cooldown.** The same kind of event is not raised again for 60 seconds (per ride, for breakdowns and identified crashes).
+- **Cooldown.** The same kind of event is not raised again for 60 seconds (per ride, for breakdowns and identified crashes). Switching between wet and dry weather resets the previous weather event’s cooldown.
 - The outcome is sent as silent context, the same sentence the matching action would produce.
 
 ---
@@ -405,9 +468,9 @@ To watch the exchange by hand, run `npm start -- watch --mock` and open the cons
 ## 9. Known limits
 
 - **Offline context queue is bounded.** When the Neuro socket drops, up to `maxQueuedContexts` (20 by default) unsent `context` messages are buffered and flushed on reconnect; older queued messages are dropped if a disconnect lasts long enough to exceed the buffer, and in-flight `action/result` replies from before the drop are never resent.
-- **Guest actions target sampled guests only.** `guest_action` requires a `guest_id` that appears in the `inspect_park("guests")` sample (up to 8 guests, prioritized by urgent needs or lost status) and fails with `Guest #id not found in recent sample` otherwise.
+- **Guest actions target sampled guests only.** `guest_action` requires a `guest_id` that appears in the `inspect_park("guests")` sample (up to 8 guests, prioritized by urgent needs or navigation complaints) and fails with `Guest #id not found in recent sample` otherwise.
 - **`ride_breakdown` choice 1 always hires a new mechanic.** It does not dispatch an already-hired mechanic specifically to the broken ride (the game engine dispatches nearby mechanics automatically).
-- **Non-square landscaping surface paints and addition removals fall back to direct execution.** Supported single-tile/square landscaping (`clear_scenery`, `land`, `water`, `scenery`), `ride_voucher` campaigns (`new_campaign.ride_dropdown`), and `guest` pickup/placement (`move_to_zone`, `drop_in_water`, with a direct-`PLACE` safety net if the world click misses) all drive OpenRCT2's native windows; non-square `surfacesetstyle` patches and `footpathadditionremove` fall back directly.
+- **Furniture clicks.** The motor selects the Scenery tab and object for placement, repairs and restyling. To remove an item it opens Clear Scenery and right-clicks the furniture at the requested height. Older motors and unreachable targets can fall back to direct actions. Non-square surface paints also use direct execution. Ride voucher campaigns and guest pickup use native windows, with direct placement if the guest drop misses.
 
 ---
 
@@ -428,3 +491,15 @@ Paths are under `packages/orchestrator/src/`.
 | The mock Neuro | `director/mock.ts` |
 
 To add or change an action, follow [development-guide.md](development-guide.md) §5.1.
+
+### Play through Neuro's interface from a terminal
+
+Run `node scripts/play-neuro.ts` in one terminal. In another terminal on a graphical desktop, launch the normal game client from the repository root.
+
+```sh
+npm start -- watch --sdk=ws://127.0.0.1:19887 --scenario="$PWD/vendor/rct2/Scenarios/Bumbly Bazaar.SC6"
+```
+
+The first terminal shows context messages, action acknowledgements and forced decisions. Type `?` for currently registered names or `? start_build choose_site` to see the SDK schemas. Send one action per line, for example `inspect_park {"topic":"scenario"}`. Wait for the outcome after the acknowledgement. Use the current menu ID when choosing a site.
+
+The terminal accepts one game on loopback. Pass a different port as the first argument and change the SDK URL to match if necessary. It records both directions in `run/neuro-play-<timestamp>.jsonl` for review. It has no game IPC or console client and makes no decisions on its own. Close the game when done and use Ctrl+D to exit the terminal.

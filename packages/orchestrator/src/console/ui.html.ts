@@ -330,6 +330,11 @@ export function renderConsoleHtml(): string {
       <label class="toggle"><span>Auto-Director Camera</span><input id="t-cam" type="checkbox" onchange="saveSettings()" /></label>
       <label class="toggle"><span>In-Window Retro HUD</span><input id="t-hud" type="checkbox" onchange="saveSettings()" /></label>
       <label class="toggle"><span>Auto-Pause in Placement</span><input id="t-autopause" type="checkbox" onchange="saveSettings()" /></label>
+      <label class="toggle"><span>Coaster simulator</span><select id="t-coaster-mode" onchange="saveSettings()">
+        <option value="engineering">Engineering</option><option value="assisted">Assisted</option>
+      </select></label>
+      <div class="hint">Engineering shows predicted speeds, forces and ratings. Assisted keeps warnings and fixes. Changes apply live.</div>
+      <label class="toggle"><span>Normal Speed During Maintenance</span><input id="t-slow-maintenance" type="checkbox" onchange="saveSettings()" /></label>
       <label class="toggle">
         <span>Cursor Speed</span>
         <span class="slider">
@@ -696,7 +701,9 @@ function renderVersusPanel(state) {
   document.getElementById('focus-controls').innerHTML = focusHtml;
 
   document.getElementById('agents-grid').innerHTML = agents.map(a => {
-    const actionBtn = a.activeCoasterDraft
+    const actionBtn = a.activeRideDraft
+      ? '<button onclick="override({type:\\'scrap_ride\\',agentId:\\'' + esc(a.id) + '\\'})">Scrap Draft</button>'
+      : a.activeCoasterDraft
       ? '<button onclick="override({type:\\'scrap_coaster\\',agentId:\\'' + esc(a.id) + '\\'})">Scrap Draft</button>'
       : a.activeMenu
         ? '<button onclick="override({type:\\'cancel_build\\',agentId:\\'' + esc(a.id) + '\\'})">Cancel Menu</button>'
@@ -774,9 +781,18 @@ function render(state) {
   document.getElementById('t-cam').checked = !!state.settings.autoCamera;
   document.getElementById('t-hud').checked = !!state.settings.hudVisible;
   document.getElementById('t-autopause').checked = !!state.settings.autoPauseOnModal;
+  document.getElementById('t-coaster-mode').value = state.settings.coasterMode || 'engineering';
+  document.getElementById('t-slow-maintenance').checked = !!state.settings.slowMaintenance;
 
   const menuEl = document.getElementById('active-menu');
-  if (state.activeCoasterDraft) {
+  if (state.activeRideDraft) {
+    const d = state.activeRideDraft;
+    menuEl.innerHTML =
+      '<div><strong>Ride Builder: ' + esc(d.name) + '</strong> (step ' + d.stepId + ')</div>' +
+      '<div>' + esc(d.position) + '</div><div>Recent: ' + esc(d.history.slice(-10).join(' ')) + '</div>' +
+      '<div>Choices: ' + esc(d.choices.join(' ')) + '</div>' +
+      '<div class="row"><button onclick="override({type:\\'scrap_ride\\'})">Scrap Draft</button></div>';
+  } else if (state.activeCoasterDraft) {
     const d = state.activeCoasterDraft;
     const ein = d.sim && d.sim.ratings
       ? ' | E=' + (d.sim.ratings.excitement / 100).toFixed(2) + ' I=' + (d.sim.ratings.intensity / 100).toFixed(2) + ' N=' + (d.sim.ratings.nausea / 100).toFixed(2)
@@ -784,7 +800,7 @@ function render(state) {
     const diags = (d.diagnostics || []).slice(0, 3).map(x => '<div>[' + esc(x.severity.toUpperCase()) + '] ' + esc(x.message) + '</div>').join('');
     menuEl.innerHTML =
       '<div><strong>Coaster Builder: ' + esc(d.rideName) + '</strong> (step ' + d.stepId + ', ' + (d.isClosed ? 'CLOSED' : 'OPEN') + ')</div>' +
-      '<div class="hint">' + esc(d.rideTypeName) + ' | Sections: ' + d.sectionCount + ' | Head: ' + d.headSpeedMph + ' mph (max ' + d.sim.maxSpeedMph + '), latG ' + d.sim.maxLateralG.toFixed(1) + ein + '</div>' +
+      '<div class="hint">' + esc(d.rideTypeName) + ' | Sections: ' + d.sectionCount + (d.sim ? ' | Head: ' + d.headSpeedMph + ' mph (max ' + d.sim.maxSpeedMph + '), latG ' + d.sim.maxLateralG.toFixed(1) + ein : ' | Assisted') + '</div>' +
       diags +
       '<div class="row"><button onclick="override({type:\\'scrap_coaster\\'})">Scrap Draft</button></div>';
   } else if (state.activeMenu) {
@@ -834,6 +850,8 @@ async function saveSettings(motorMoved) {
       autoCamera: document.getElementById('t-cam').checked,
       hudVisible: document.getElementById('t-hud').checked,
       autoPauseOnModal: document.getElementById('t-autopause').checked,
+      coasterMode: document.getElementById('t-coaster-mode').value,
+      slowMaintenance: document.getElementById('t-slow-maintenance').checked,
       ...(motorMoved ? { motorSpeed: Number(slider.value) } : {}),
     }),
   });
@@ -944,10 +962,12 @@ function render(s) {
         s.park.name + ' | ' + s.park.cashFormatted + ' | Guests: ' + s.park.guests + ' | Rating: ' + s.park.rating + (s.park.paused ? ' | PAUSED' : '');
     }
   }
-  const lines = s.activeCoasterDraft
+  const lines = s.activeRideDraft
+    ? [s.activeRideDraft.name + ' (step ' + s.activeRideDraft.stepId + ')', s.activeRideDraft.position, s.activeRideDraft.history.slice(-8).join(' ')]
+    : s.activeCoasterDraft
     ? [
         'Draft: ' + s.activeCoasterDraft.rideName + ' (step ' + s.activeCoasterDraft.stepId + ', ' + (s.activeCoasterDraft.isClosed ? 'CLOSED' : 'OPEN') + ')',
-        'Spd ' + s.activeCoasterDraft.headSpeedMph + 'mph | LatG ' + s.activeCoasterDraft.sim.maxLateralG.toFixed(1),
+        s.activeCoasterDraft.sim ? 'Spd ' + s.activeCoasterDraft.headSpeedMph + 'mph | LatG ' + s.activeCoasterDraft.sim.maxLateralG.toFixed(1) : 'Assisted',
         ...(s.activeCoasterDraft.diagnostics || []).slice(0, 2).map(d => '! ' + d.message),
       ]
     : s.activeMenu

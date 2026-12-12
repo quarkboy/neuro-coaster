@@ -222,6 +222,7 @@ function countLandscaping(grid: TileGrid): { pathItems: number; sceneryTiles: nu
     for (let x = 0; x < grid.width; x++) {
       const t = grid.get(x, y);
       if (t?.pathHasAddition) pathItems++;
+      for (const path of t?.upperPaths ?? []) if (path.pathHasAddition) pathItems++;
       if (t?.hasSmallScenery) sceneryTiles++;
     }
   }

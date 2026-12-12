@@ -1,4 +1,7 @@
-import type { EditActor, EngineActionCall, EngineActionResult } from "@neuro-coaster/protocol";
+import { PeepPickupType, type EditActor, type EngineActionCall, type EngineActionResult } from "@neuro-coaster/protocol";
+import { freeFootprint, matchesFeature } from "./feature.ts";
+import { borderStillClear, matchesWall } from "./wall.ts";
+import { matchesDecoration } from "./decoration.ts";
 import { finishPendingExecution, pushPendingExecution } from "./multiplayer.ts";
 
 const RESERVED_KEYS = new Set(["error", "errorTitle", "errorMessage", "cost"]);
@@ -23,12 +26,24 @@ function toEngineResult(res: GameActionResult): EngineActionResult {
   return out;
 }
 
+export function sceneryChanged(call: EngineActionCall, agent?: string, executing = true) {
+  return (call.action === "largesceneryplace" && !freeFootprint(call)) ||
+    (call.expectedFeature && !matchesFeature(call, agent)) ||
+    (call.action === "wallplace" && !borderStillClear(call)) ||
+    (call.expectedWall && !matchesWall(call, agent)) ||
+    (call.expectedDecoration && !matchesDecoration(call, agent, executing));
+}
+
 function invokeAction(
   mode: "query" | "execute",
   call: EngineActionCall,
   done: (result: EngineActionResult) => void,
   actor?: EditActor,
 ): void {
+  if (sceneryChanged(call, actor?.id, mode === "execute")) {
+    done({ ok: false, error: 1, cost: 0, errorMessage: "Decoration changed since planning." });
+    return;
+  }
   // OpenRCT2 throws synchronously if action names or arg shapes are invalid;
   // wrap in try/catch so IPC calls never hang waiting for a callback.
   const token = mode === "execute" && actor ? pushPendingExecution(call.action, actor) : null;
@@ -56,6 +71,7 @@ function invokeAction(
 export function runQueryBatch(
   calls: EngineActionCall[],
   done: (results: EngineActionResult[]) => void,
+  actor?: EditActor,
 ): void {
   const results: EngineActionResult[] = [];
   let idx = 0;
@@ -68,7 +84,7 @@ export function runQueryBatch(
     invokeAction("query", calls[idx++], (res) => {
       results.push(res);
       step();
-    });
+    }, actor);
   };
 
   step();
@@ -93,13 +109,26 @@ export function runExecuteBatch(
       done(results, completedCount);
       return;
     }
+    const call = calls[idx++];
     invokeAction(
       "execute",
-      calls[idx++],
+      call,
       (res) => {
         results.push(res);
         if (res.ok) {
           completedCount++;
+          if (call.action === "peeppickup" && call.args.type === PeepPickupType.PLACE) {
+            // Staff.cpp and Guest.cpp close the pickup tool after a drop.
+            // Direct actions have no tool callback. Leaving the player holding
+            // the old reference makes a second pickup of this person cancel
+            // instead. A placed peep is no longer in the picked state, so
+            // the cancel only releases the reference.
+            invokeAction("execute", {
+              action: "peeppickup",
+              args: { ...call.args, type: PeepPickupType.CANCEL, y: 0, z: 0 },
+            }, step, actor);
+            return;
+          }
         } else if (stopOnError) {
           done(results, completedCount);
           return;

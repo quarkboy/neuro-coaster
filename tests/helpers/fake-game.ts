@@ -121,6 +121,7 @@ export class FakeGame implements MotorLink, ManagementLink {
     { sceneryType: 1, sceneryObject: 4, tab: 1, name: "Wooden Bench" },
   ];
   footpaths: Array<{ x: number; y: number }> = [];
+  private additions = new Set<string>();
   terrainSurfaces: Array<{ index: number; name: string }> = [
     { index: 0, name: "Grass" },
     { index: 1, name: "Sand" },
@@ -219,7 +220,7 @@ export class FakeGame implements MotorLink, ManagementLink {
   private answer(method: IpcMethod, params: unknown): unknown {
     switch (method) {
       case "motor_capabilities":
-        return { available: true, version: this.version, screen: this.screen, cursor: { ...this.cursor, visible: true } };
+        return { available: true, version: this.version, canRemoveAddition: this.version >= 3, screen: this.screen, cursor: { ...this.cursor, visible: true } };
       case "motor_cursor": {
         const p = params as MotorCursorParams;
         const last = p.path.at(-1);
@@ -230,7 +231,14 @@ export class FakeGame implements MotorLink, ManagementLink {
             this.handleDrag(last.x, last.y);
           }
           this.idle.enabled = false;
-          if (p.then === "click") {
+          if (p.then === "removeAddition" && p.additionTarget) {
+            const { x, y, z } = p.additionTarget;
+            const picked = this.pick(this.cursor);
+            if (picked.type === "path_addition" && picked.x === x && picked.y === y && picked.z === z) {
+              this.additions.delete(x + "," + y);
+              this.run("footpathadditionremove", { x, y, z }, true);
+            }
+          } else if (p.then === "click") {
             this.press();
             this.release();
           } else if (p.then === "press") {
@@ -1391,6 +1399,9 @@ export class FakeGame implements MotorLink, ManagementLink {
     if (occ) {
       return { type: occ.type, overWorld: true, x: occ.pickX ?? tx + 32, y: occ.pickY ?? ty + 32, z: 0 };
     }
+    if (this.additions.has(tx + "," + ty) && point.x % 32 >= 20) {
+      return { type: "path_addition", overWorld: true, x: tx, y: ty, z: 0 };
+    }
     const onPath = this.footpaths.some((p) => p.x === tx && p.y === ty);
     return { type: onPath ? "footpath" : "terrain", overWorld: true, x: tx, y: ty, z: 0 };
   }
@@ -1647,6 +1658,7 @@ export class FakeGame implements MotorLink, ManagementLink {
       case "scenery":
         if (this.selectedScenery) {
           const action = this.selectedScenery.sceneryType === 0 ? "smallsceneryplace" : "footpathadditionplace";
+          if (action === "footpathadditionplace") this.additions.add(wx + "," + wy);
           this.run(action, { x: wx, y: wy, z: 0, object: this.selectedScenery.sceneryObject }, true);
         }
         return;

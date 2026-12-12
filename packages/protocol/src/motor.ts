@@ -49,6 +49,7 @@ export type MotorEasing = (typeof MOTOR_EASINGS)[number];
 export const MOTOR_WINDOW_KINDS = [
   "top_toolbar",
   "ride",
+  "patrol_area",
   "staff_list",
   "staff",
   "finances",
@@ -72,6 +73,7 @@ export const MOTOR_WINDOW_KINDS = [
   "water",
   "clear_scenery",
   "scenery",
+  "sign",
   "news",
   "map",
 ] as const;
@@ -84,6 +86,7 @@ export interface ScreenXY {
 }
 
 export interface MotorCapabilitiesResult {
+  canRemoveAddition?: boolean;
   available: boolean;
   /** Why not, when unavailable: `headless` or `unpatched`. */
   reason?: string;
@@ -112,7 +115,9 @@ export interface MotorCursorParams {
   /** Cursor shape applied before the first leg. */
   cursor?: MotorCursor;
   /** What the cursor does once the path has been played. */
-  then?: "click" | "press" | "release";
+  then?: "click" | "press" | "release" | "removeAddition";
+  /** Guard a scenery-tool right click by tile and path height. */
+  additionTarget?: WorldXYZ;
   /** How long a `click` stays pressed. */
   holdMs?: number;
   /** Play the click sound for `click` and `press` (default true). */
@@ -201,12 +206,14 @@ export interface MotorCloseWindowResult {
 }
 
 export interface MotorWorldToScreenParams {
+  /** Project at path or surface height and return that plane for patrol drags. */
+  patrol?: boolean;
   points: WorldXYZ[];
 }
 
 export interface MotorWorldToScreenResult {
   /** One entry per requested point; empty when there is no motor. */
-  points: Array<ScreenXY & { visible: boolean }>;
+  points: Array<ScreenXY & { visible: boolean; z?: number }>;
   screen?: { width: number; height: number };
 }
 
@@ -273,10 +280,19 @@ export interface MotorConstructionPreview {
   y: number;
   z: number;
   chainLift: boolean;
+  inverted?: boolean;
   brakeSpeed: number;
 }
 
 export interface MotorUiState {
+  /** The scenery window's current placement selection. */
+  sceneryType?: number;
+  sceneryObject?: number;
+  sceneryRotation?: number;
+  sceneryColours?: number[];
+  colourOrder?: number[];
+  /** The active patrol tool, when supported by the UI patch. */
+  patrolStaffId?: number;
   captured: boolean;
   /** Main view rotation, 0-3. */
   rotation: number;

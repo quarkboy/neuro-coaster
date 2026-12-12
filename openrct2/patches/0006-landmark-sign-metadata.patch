@@ -1,0 +1,44 @@
+--- a/src/openrct2/scripting/bindings/object/ScObject.hpp
++++ b/src/openrct2/scripting/bindings/object/ScObject.hpp
+@@ -26,6 +26,7 @@
+ 
+     #include <memory>
+     #include <optional>
++    #include "../../../object/BannerSceneryEntry.h"
+ 
+ namespace OpenRCT2::Scripting
+ {
+@@ -862,7 +863,15 @@
+ 
+         static JSValue New(JSContext* ctx, ObjectType type, int32_t index)
+         {
+-            return gScObject.NewDerivedInstance(ctx, type, index, gScLargeSceneryObject.GetProto());
++            auto result = gScObject.NewDerivedInstance(ctx, type, index, gScLargeSceneryObject.GetProto());
++            auto entry = GetEntry(result);
++            if (entry != nullptr)
++            {
++                JS_SetPropertyStr(ctx, result, "price", JS_NewInt64(ctx, entry->price));
++                JS_SetPropertyStr(ctx, result, "flags", JS_NewUint32(ctx, entry->flags.holder));
++                JS_SetPropertyStr(ctx, result, "isSign", JS_NewBool(ctx, entry->scrolling_mode != kScrollingModeNone));
++            }
++            return result;
+         }
+ 
+     private:
+@@ -933,7 +942,15 @@
+     public:
+         static JSValue New(JSContext* ctx, ObjectType type, int32_t index)
+         {
+-            return ScSceneryObject::New(ctx, type, index);
++            auto result = ScSceneryObject::New(ctx, type, index);
++            auto obj = GetSceneryObject(result);
++            auto entry = obj == nullptr ? nullptr : static_cast<BannerSceneryEntry*>(obj->GetLegacyData());
++            if (entry != nullptr)
++            {
++                JS_SetPropertyStr(ctx, result, "price", JS_NewInt64(ctx, entry->price));
++                JS_SetPropertyStr(ctx, result, "flags", JS_NewUint32(ctx, entry->flags.holder));
++            }
++            return result;
+         }
+     };
+ 

@@ -82,7 +82,7 @@ export interface Stage {
    * show it runs directly. A stage without this leaves the calls to the
    * caller. Windows it opens stay open until `settle`.
    */
-  performActions?(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal): Promise<ExecuteBatchResult>;
+  performActions?(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal, progress?: (detail: string) => void): Promise<ExecuteBatchResult>;
 
   /** Ends a scene of `performActions` calls: puts away what they left on screen. */
   settle?(): Promise<void>;
@@ -98,6 +98,7 @@ export interface Stage {
     steps: readonly BuildStep[],
     stopOnError: boolean,
     signal?: AbortSignal,
+    checkpoint?: (index: number) => void,
   ): Promise<ExecuteBatchResult>;
 
   /** Opens a ride window on a chosen tab (`main`, `colour`, or `measurements`) for the audience. */

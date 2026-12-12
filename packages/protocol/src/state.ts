@@ -1,3 +1,4 @@
+import type { TileXY } from "./coords.ts";
 import type { EditActor } from "./actions.ts";
 
 export interface ParkDate {
@@ -17,13 +18,17 @@ export interface ScenarioInfo {
   objectiveGuests: number;
   objectiveParkValue: number;
   objectiveYear: number;
+  objectiveLength?: number;
+  /** Hundredths of an excitement point. */
+  objectiveExcitement?: number;
+  /** Tenths of a dollar. */
+  objectiveMonthlyIncome?: number;
 }
 
 export interface WeatherSummary {
   climate: string;
   current: string;
   temperature: number;
-  future: string;
 }
 
 export interface PingResult {
@@ -39,7 +44,48 @@ export interface PingResult {
   players?: Array<{ id: number; name: string }>;
 }
 
+export interface CampaignRow {
+  type: number;
+  weeksLeft: number;
+  weeklyCost: number;
+  rideId?: number;
+}
+
+export interface AttendanceWeek {
+  entries: number;
+  net: number;
+  guests: number;
+  rating: number;
+  campaigns?: CampaignRow[];
+  changes: string[];
+  popular: { id: number; name: string; visits: number }[];
+}
+
+export interface AttendanceSummary {
+  admissions: number;
+  weeks: AttendanceWeek[];
+  campaigns?: CampaignRow[];
+  marketingSpend: number;
+  previousMarketingSpend?: number;
+  noMoney: boolean;
+  marketingForbidden: boolean;
+}
+
+export interface RetentionSummary {
+  unhappy: number;
+  happy: number;
+  noCash: number;
+  lowCash: number;
+  wantHome: number;
+  longWait: number;
+  cannotAfford: number;
+  priceObjections: number;
+  products: { product: string; count: number }[];
+  rideFeedback: { id: number; expensive: number; unaffordable: number; goodValue: number; waits: number }[];
+}
+
 export interface ParkSnapshot {
+  attendance?: AttendanceSummary;
   hasUi: boolean;
   gameMode: string;
   gameSpeed: number;
@@ -87,8 +133,12 @@ export interface RideSummary {
     x: number;
     y: number;
     z: number;
+    /** Station slot used by queue path elements. */
+    stationIndex?: number;
+    queueMinutes?: number;
     hasEntrance: boolean;
     hasExit: boolean;
+    exit?: { x: number; y: number };
   }>;
   /** How the ride is set up to run; what a simulation of it has to be given. */
   operation?: RideOperation;
@@ -118,6 +168,11 @@ export interface LoadedObjectSummary {
   flags?: number;
   price?: number;
   height?: number;
+  /** Live research and scenario availability on patched builds. */
+  availableToBuild?: boolean;
+  isSign?: boolean;
+  /** Native world-unit offsets, in sequence order. */
+  footprint?: Array<{ x: number; y: number; z: number; zClearance: number; corners: number }>;
   sceneryGroups?: string[];
   items?: string[];
 }
@@ -133,12 +188,29 @@ export type TileSpanKind =
 
 /** Vertical extent occupied by one non-surface element on a tile (world Z units). */
 export interface TileSpan {
+  /** Engine collision bits. Missing masks are conservatively treated as full. */
+  mask?: number;
+  object?: number;
   kind: TileSpanKind;
   baseZ: number;
   clearanceZ: number;
 }
 
-export interface TileSummary {
+export interface PathLayer {
+  queueRideId?: number;
+  queueStation?: number;
+  /** Loaded footpath addition index on this specific level. Zero is valid. */
+  pathAdditionIndex?: number;
+  pathHasBin?: boolean;
+  pathHasAddition?: boolean;
+  pathAdditionBroken?: boolean;
+  pathZ: number;
+  pathIsQueue: boolean;
+  pathSlopeDir: number | null;
+  pathEdges: number;
+}
+
+export interface TileSummary extends PathLayer {
   x: number;
   y: number;
   surfaceZ: number;
@@ -147,20 +219,24 @@ export interface TileSummary {
   owned: boolean;
   hasRights: boolean;
   hasPath: boolean;
-  pathZ: number;
-  pathIsQueue: boolean;
-  pathSlopeDir: number | null;
-  pathEdges: number;
+  /** Connections above the lowest path, which remains the default summary. */
+  upperPaths?: PathLayer[];
   hasTrack: boolean;
   /** Small or large scenery stands here. */
   hasScenery: boolean;
   hasEntrance: boolean;
   /** Small scenery (trees, shrubs, ornaments) stands here: what `clearscenery` for small scenery removes. */
   hasSmallScenery?: boolean;
+  /** Object indices of placed small scenery, including multiple quarters. */
+  smallSceneryIndices?: number[];
+  /** Agent-owned elements, independently addressable by height, quadrant and object. */
+  decorations?: OwnedDecoration[];
+  /** Convenience alias when exactly one decoration is owned. */
+  decoration?: OwnedDecoration;
+  features?: SceneryFeature[];
+  walls?: WallSummary[];
   wallEdges?: number;
   isParkEntrance?: boolean;
-  pathHasAddition?: boolean;
-  pathAdditionBroken?: boolean;
   /**
    * Every non-surface element stacked on this tile with its Z extent. The
    * `has*` / `path*` fields above are the 2D summary the path and site planners use;
@@ -179,6 +255,8 @@ export interface GuestHeatCell {
   cellX: number;
   cellY: number;
   count: number;
+  /** Guests here who are tired or nauseous, counted once. */
+  needRest?: number;
 }
 
 export interface SampleGuestInfo {
@@ -187,12 +265,15 @@ export interface SampleGuestInfo {
   x: number;
   y: number;
   z: number;
+  /** Reports navigation trouble in a visible thought. */
   isLost: boolean;
   topThought?: string;
 }
 
 export interface GuestsSummary {
+  retention?: RetentionSummary;
   totalInPark: number;
+  /** Guests reporting navigation trouble, one count per guest. */
   lostCount: number;
   hungryCount: number;
   thirstyCount: number;
@@ -200,8 +281,18 @@ export interface GuestsSummary {
   tiredCount: number;
   nauseousCount: number;
   topThoughts: GuestThoughtSummary[];
+  litter?: LitterSummary[];
   heatCells: GuestHeatCell[];
   sampleGuests: SampleGuestInfo[];
+}
+
+/** Our persistence window, measured from first sighting in this session. */
+export const PERSISTENT_LITTER_TICKS = 4096;
+export interface LitterSummary extends TileXY {
+  observationId?: number;
+  observedTicks?: number;
+  z?: number;
+  vomit?: boolean;
 }
 
 export interface StaffSummary {
@@ -212,6 +303,11 @@ export interface StaffSummary {
   y: number;
   z: number;
   orders: number;
+  patrol?: TileXY[];
+  patrolMode?: "manual" | "auto" | "roam";
+  litterSwept?: number;
+  gardensWatered?: number;
+  binsEmptied?: number;
 }
 
 export interface InventedRideInfo {
@@ -266,4 +362,27 @@ export interface ZoneSummary {
   rideIds: number[];
   buildableTiles: number;
   trafficScore: number;
+}
+
+export interface SceneryFeature extends WallSummary {
+  type: "large_scenery" | "banner" | "wall";
+  x: number;
+  y: number;
+  bannerId?: number;
+  text?: string;
+  noEntry?: boolean;
+}
+
+export interface WallSummary extends Omit<OwnedDecoration, "quadrant"> {
+  owned: boolean;
+}
+
+export interface OwnedDecoration {
+  object: number;
+  z: number;
+  quadrant: number;
+  direction: number;
+  primaryColour: number;
+  secondaryColour: number;
+  tertiaryColour: number;
 }

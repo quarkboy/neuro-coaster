@@ -268,6 +268,11 @@ export class IpcClient {
     return this.request("get_guests_summary", {});
   }
 
+  async setStaffPatrolMode(id: number, mode: "auto" | "manual" | "roam"): Promise<void> {
+    const result = await this.request("set_staff_patrol_mode", { id, mode });
+    if (!result.ok) throw new Error("Staff member disappeared while saving patrol.");
+  }
+
   async getStaff(): Promise<StaffSummary[]> {
     return (await this.request("get_staff", {})).staff;
   }

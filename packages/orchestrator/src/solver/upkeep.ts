@@ -1,4 +1,6 @@
 import {
+  identifierStem,
+  pathAdditionKind,
   manhattan,
   tileKey,
   tileToWorld,
@@ -6,16 +8,21 @@ import {
   type CameraFocusParams,
   type LoadedObjectSummary,
   type TileXY,
-  type TileSummary,
+  type PathLayer,
+  type PathAdditionKind,
 } from "@neuro-coaster/protocol";
-import { classifyObject, type ObjectKindRule } from "./object-kinds.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
+import { cleaningGraph, key as pathKey } from "../world/handyman.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
 import { areaStep, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
+import { furnishingDemand, queueKey, walkPaths, type PathSite } from "./furnishing-demand.ts";
 import type { BuildStep } from "./build-plan.ts";
 
 export const FURNISH_TARGET_TYPES = ["ride", "zone", "whole_park"] as const;
 export type FurnishTargetType = (typeof FURNISH_TARGET_TYPES)[number];
+
+export const FURNISH_PRIORITIES = ["auto", "comfort", "cleanliness"] as const;
+export type FurnishPriority = (typeof FURNISH_PRIORITIES)[number];
 
 export const FURNISH_ITEMS = [
   "benches",
@@ -23,11 +30,30 @@ export const FURNISH_ITEMS = [
   "benches_and_bins",
   "lamps",
   "queue_tvs",
+  "fountains",
   "repair_vandalism",
 ] as const;
 export type FurnishItemKind = (typeof FURNISH_ITEMS)[number];
 
+export const FURNISH_STYLES = ["auto", "classic", "rustic", "playful"] as const;
+export const FURNISH_MODES = ["add", "restyle", "remove"] as const;
+export interface FurnishOptions {
+  targetType: FurnishTargetType;
+  targetId?: number;
+  item: FurnishItemKind;
+  priority?: FurnishPriority;
+  style?: (typeof FURNISH_STYLES)[number];
+  density?: import("./scenery.ts").DecorateDensity;
+  mode?: (typeof FURNISH_MODES)[number];
+}
+
+const CHOICES: Record<Exclude<FurnishItemKind, "repair_vandalism">, PathAdditionKind[]> = {
+  benches: ["bench"], bins: ["bin"], benches_and_bins: ["bench", "bin"],
+  lamps: ["lamp"], queue_tvs: ["queueTv"], fountains: ["fountain"],
+};
+
 export interface PathAdditionPalette {
+  fountain?: number;
   bench?: number;
   bin?: number;
   lamp?: number;
@@ -50,26 +76,30 @@ export interface FurnishPlan extends AreaPlan {
 const DEFAULT_MAX_PLACEMENTS = 36;
 const LOCAL_RADIUS = 8;
 
-const PATH_ADDITION_RULES: ReadonlyArray<ObjectKindRule<keyof PathAdditionPalette>> = [
-  {
-    kind: "bench",
-    stems: ["bench1", "benchlog", "benchpl", "benchspc", "benchstn", "medbench"],
-    words: /\b(bench(es)?|seats?)\b/i,
-  },
-  { kind: "bin", stems: ["litter1", "littermn", "littersp", "litterww"], words: /\b(litter|bins?|trash|rubbish)\b/i },
-  {
-    kind: "lamp",
-    stems: ["lamp1", "lamp2", "lamp3", "lamp4", "lampdsy", "lamppir"],
-    words: /\b(lamps?|lights?|lanterns?)\b/i,
-  },
-  { kind: "queueTv", stems: ["qtv1"], words: /\b(tv|television)s?\b/i },
-];
+// Order within a family matters. Resolve each category independently so a
+// missing themed bin doesn't prevent the park from getting themed benches.
+const STYLES = {
+  classic: ["bench1", "litter1", "lamp1", "lamp2", "jumpfnt1", "qtv1"],
+  rustic: ["benchlog", "benchstn", "medbench", "litterww", "littermn", "lamppir", "lamp3"],
+  playful: ["benchspc", "benchpl", "benchstn", "littersp", "littermn", "lampdsy", "lamp4", "lamp2", "jumpsnw1"],
+};
 
-/** Picks the first loaded bench, bin, lamp and queue TV out of the park's `footpath_addition` objects. */
-export function classifyPathAdditions(objects: readonly LoadedObjectSummary[]): PathAdditionPalette {
+export function classifyPathAdditions(
+  objects: readonly LoadedObjectSummary[], style: FurnishOptions["style"] = "auto",
+  frequency = new Map<number, number>(), strict = false,
+): PathAdditionPalette {
   const palette: PathAdditionPalette = {};
-  for (const obj of objects) {
-    const kind = classifyObject(obj, PATH_ADDITION_RULES);
+  const stems = style === "auto" ? STYLES.classic : STYLES[style];
+  const rank = (obj: LoadedObjectSummary) => {
+    const i = stems.indexOf(identifierStem(obj.identifier));
+    return i < 0 ? Infinity : i;
+  };
+  const sorted = [...objects].sort((a, b) =>
+    (style === "auto" ? (frequency.get(b.index) ?? 0) - (frequency.get(a.index) ?? 0) : 0) ||
+    rank(a) - rank(b));
+  for (const obj of sorted) {
+    if (obj.availableToBuild === false || (strict && !Number.isFinite(rank(obj)))) continue;
+    const kind = pathAdditionKind(obj);
     if (kind !== undefined && palette[kind] === undefined) palette[kind] = obj.index;
   }
   return palette;
@@ -163,7 +193,7 @@ export function resolveAreaScope(
   };
 }
 
-function inScope(tile: TileSummary, scope: AreaScope): boolean {
+function inScope(tile: TileXY, scope: AreaScope): boolean {
   if (!Number.isFinite(scope.radius)) return true;
   return (
     Math.abs(tile.x - scope.center.x) <= scope.radius &&
@@ -190,11 +220,26 @@ function scoreHotspotProximity(tile: TileXY, hotspots: readonly TileXY[]): numbe
   return best;
 }
 
-function isSpacedFrom(tile: TileXY, placed: readonly TileXY[], minDist: number): boolean {
-  for (const p of placed) {
-    if (manhattan(tile, p) < minDist) return false;
-  }
-  return true;
+// Count steps on connected paths. Benches and bins can alternate every two
+// steps, leaving intervening sites for lights. Each service has its own reach.
+const SPACING = {
+  light:  { bench: 8, bin: 8, lamp: 6, queueTv: 4, fountain: 10, mixed: 4 },
+  medium: { bench: 4, bin: 4, lamp: 3, queueTv: 2, fountain: 6, mixed: 2 },
+  lush:   { bench: 3, bin: 3, lamp: 2, queueTv: 1, fountain: 3, mixed: 1 },
+} as const;
+type Spacing = (typeof SPACING)[keyof typeof SPACING];
+type Coverage = Map<PathLayer, Set<PathAdditionKind>>;
+
+function markCoverage(grid: TileGrid, covered: Coverage, start: PathSite, kind: PathAdditionKind, spacing: Spacing): void {
+  walkPaths(grid, [start], spacing[kind] - 1, (layer, distance) => {
+    const blocked = covered.get(layer) ?? new Set<PathAdditionKind>();
+    blocked.add(kind);
+    if (distance < spacing.mixed && (kind === "bench" || kind === "bin")) {
+      blocked.add("bench");
+      blocked.add("bin");
+    }
+    covered.set(layer, blocked);
+  });
 }
 
 /**
@@ -205,12 +250,7 @@ export function planFurnishArea(
   grid: TileGrid,
   additionObjects: readonly LoadedObjectSummary[],
   world: DirectorWorldView,
-  opts: {
-    targetType: FurnishTargetType;
-    targetId?: number;
-    item: FurnishItemKind;
-    maxPlacements?: number;
-  },
+  opts: FurnishOptions & { maxPlacements?: number },
 ): FurnishPlan {
   const scope = resolveAreaScope(opts.targetType, opts.targetId, world, grid);
   if (!scope) {
@@ -220,118 +260,128 @@ export function planFurnishArea(
     };
   }
 
-  const palette = classifyPathAdditions(additionObjects);
+  const mode = opts.mode ?? "add";
+  const repair = opts.item === "repair_vandalism";
+  if (repair && mode !== "add") return emptyFurnish(scope, "Repair cannot be combined with removal or restyling.");
+  if (mode === "restyle" && (!opts.style || opts.style === "auto")) {
+    return emptyFurnish(scope, "Choose classic, rustic or playful to restyle existing furniture.");
+  }
+  const spacing = SPACING[opts.density ?? "medium"];
+  const paths = grid.getPathTiles();
+  const active = mode === "add" && !repair && grid.getParkEntranceTile() ? cleaningGraph(grid, []) : undefined;
+  const accessible = (tile: TileXY, layer: PathLayer) => !active || active.get(pathKey(tile))?.layers?.has(layer);
+  const frequency = new Map<number, number>();
+  if (!opts.style || opts.style === "auto") {
+    for (const tile of paths) {
+      if (!tile.owned || !inScope(tile, scope)) continue;
+      for (const layer of [tile, ...(tile.upperPaths ?? [])]) {
+        if (!accessible(tile, layer)) continue;
+        const id = layer.pathAdditionIndex;
+        if (id !== undefined) frequency.set(id, (frequency.get(id) ?? 0) + 1);
+      }
+    }
+  }
+  const palette = classifyPathAdditions(additionObjects, opts.style, frequency, mode === "restyle");
   const maxPlacements = opts.maxPlacements ?? DEFAULT_MAX_PLACEMENTS;
 
-  if (opts.item === "benches" && palette.bench === undefined) {
-    return emptyFurnish(scope, "No bench footpath addition object is loaded in this park.");
-  }
-  if (opts.item === "bins" && palette.bin === undefined) {
-    return emptyFurnish(scope, "No litter bin footpath addition object is loaded in this park.");
-  }
-  if (opts.item === "benches_and_bins" && palette.bench === undefined && palette.bin === undefined) {
-    return emptyFurnish(scope, "No bench or litter bin footpath addition objects are loaded in this park.");
-  }
-  if (opts.item === "lamps" && palette.lamp === undefined) {
-    return emptyFurnish(scope, "No lamp footpath addition object is loaded in this park.");
-  }
-  if (opts.item === "queue_tvs" && palette.queueTv === undefined) {
-    return emptyFurnish(scope, "No Queue TV footpath addition object is loaded in this park.");
-  }
-  if (opts.item === "repair_vandalism" && palette.bench === undefined && palette.bin === undefined && palette.lamp === undefined) {
-    return emptyFurnish(scope, "No bench/bin/lamp objects available to replace vandalized additions.");
+  const requested = opts.item === "repair_vandalism" ? [] : CHOICES[opts.item];
+  if (!repair && mode !== "remove" && requested.every(k => palette[k] === undefined)) {
+    return emptyFurnish(scope, `No matching ${opts.item} available for ${opts.style ?? "auto"} style.`);
   }
 
-  const hotspots = collectHotspots(world);
-  const pathTiles: TileSummary[] = [];
-  for (let y = 0; y < grid.height; y++) {
-    for (let x = 0; x < grid.width; x++) {
-      const t = grid.get(x, y);
-      if (!t || !t.owned || !t.hasPath || !inScope(t, scope)) continue;
-      pathTiles.push(t);
+  const buildable = new Set(additionObjects.filter(o => o.availableToBuild !== false).map(o => o.index));
+  const kinds = new Map(additionObjects.map((obj) => [obj.index, pathAdditionKind(obj)]));
+  const covered: Coverage = new Map();
+  const pathTiles: PathSite[] = [];
+  const lengths = new Map<string, number>();
+  for (const tile of paths) {
+    for (const layer of [tile, ...(tile.upperPaths ?? [])]) {
+      if (!accessible(tile, layer)) continue;
+      const site = { x: tile.x, y: tile.y, layer };
+      const index = layer.pathAdditionIndex;
+      // Include furniture outside the target so jobs in adjacent areas agree.
+      const kind = layer.pathHasBin ? "bin" : index === undefined ? undefined : kinds.get(index);
+      if (!repair && mode === "add" && kind) markCoverage(grid, covered, site, kind, spacing);
+      const key = queueKey(layer);
+      if (key) lengths.set(key, (lengths.get(key) ?? 0) + 1);
+      if (!tile.owned) continue;
+      // A linked queue can run well outside the station's local square.
+      if (opts.item === "queue_tvs" && scope.kind === "ride") {
+        if (layer.queueRideId !== opts.targetId) continue;
+      } else if (!inScope(tile, scope)) continue;
+      if (repair) {
+        if (layer.pathAdditionBroken && index !== undefined && buildable.has(index)) pathTiles.push(site);
+      } else if (mode !== "add") {
+        if (index === undefined || !kind || !requested.includes(kind)) continue;
+        if (mode === "remove" || (palette[kind] !== undefined && palette[kind] !== index)) pathTiles.push(site);
+      } else if (!layer.pathHasAddition && !layer.pathHasBin && index === undefined && !layer.pathAdditionBroken &&
+                 (layer.pathEdges !== 15 || opts.item === "fountains") && layer.pathIsQueue === (opts.item === "queue_tvs")) {
+        pathTiles.push(site);
+      }
     }
   }
 
   const steps: BuildStep[] = [];
   const tiles: TileXY[] = [];
-
-  if (opts.item === "repair_vandalism") {
-    const broken = pathTiles.filter((t) => t.pathAdditionBroken);
-    if (broken.length === 0) {
-      return emptyFurnish(scope, `No broken footpath additions found in ${scope.label}.`);
-    }
-    const replacement = palette.bench ?? palette.bin ?? palette.lamp!;
-    for (const t of broken.slice(0, maxPlacements)) {
-      const wx = tileToWorld(t.x);
-      const wy = tileToWorld(t.y);
-      const object = t.pathSlopeDir === null ? replacement : (palette.bin ?? palette.lamp ?? replacement);
-      const tile = { x: t.x, y: t.y };
-      steps.push(
-        areaStep("demolish", tile, { action: "footpathadditionremove", args: { x: wx, y: wy, z: t.pathZ } }, t.pathZ),
-        areaStep("furnish", tile, { action: "footpathadditionplace", args: { x: wx, y: wy, z: t.pathZ, object } }, t.pathZ),
-      );
-      tiles.push(tile);
-    }
-    return {
-      steps,
-      followUpSteps: [],
-      groupSize: 2,
-      itemCount: tiles.length,
-      focus: focusFromTiles(tiles, scope.center),
-      tiles,
-      label: scope.label,
-    };
+  const hotspots = collectHotspots(world);
+  const demand = furnishingDemand(grid, world, lengths);
+  const candidates = pathTiles.map(site => ({
+    site, score: demand(site), distance: scoreHotspotProximity(site, hotspots),
+  }));
+  // Rank each type separately. If a new bench covers another candidate,
+  // its bin score is still valid. Under a tight budget the best sites go first.
+  function ranked(kind: PathAdditionKind) {
+    return candidates.filter(({ site }) => palette[kind] !== undefined &&
+      (kind !== "bench" || site.layer.pathSlopeDir === null))
+      .sort((a, b) => b.score[kind] - a.score[kind] || a.distance - b.distance)
+      .reverse();
   }
-
-  // Sort eligible path tiles closest to stations/rides (and in checkerboard order for aesthetics)
-  const sortedPaths = [...pathTiles].sort((a, b) => {
-    const da = scoreHotspotProximity(a, hotspots);
-    const db = scoreHotspotProximity(b, hotspots);
-    return da - db || a.y - b.y || a.x - b.x;
-  });
-
-  const placedCoords: TileXY[] = [];
-  const minSpacing = opts.item === "lamps" ? 3 : 2;
-  let wantBenchNext = true;
-
-  for (const t of sortedPaths) {
-    if (tiles.length >= maxPlacements) break;
-    if (t.pathHasAddition) continue;
-
-    if (opts.item === "queue_tvs") {
-      if (!t.pathIsQueue) continue;
-      if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(steps, tiles, placedCoords, t, palette.queueTv!);
-      continue;
+  if (repair || mode !== "add") {
+    candidates.sort((a, b) => b.score.lamp - a.score.lamp || a.distance - b.distance);
+    for (const { site } of candidates.slice(0, maxPlacements)) {
+      const index = site.layer.pathAdditionIndex!;
+      if (mode === "remove") {
+        const pt = { x: site.x, y: site.y };
+        const z = site.layer.pathZ;
+        steps.push(areaStep("furnish", pt, { action: "footpathadditionremove",
+          args: { x: tileToWorld(pt.x), y: tileToWorld(pt.y), z } }, z));
+        tiles.push(pt);
+      } else {
+        // Both repairs and replacements are single atomic in-place actions.
+        const kind = site.layer.pathHasBin ? "bin" : kinds.get(index);
+        pushPlace(steps, tiles, site, repair ? index : palette[kind!]!);
+      }
     }
-
-    if (t.pathIsQueue) continue;
-
-    if (opts.item === "benches") {
-      if (t.pathSlopeDir !== null) continue;
-      if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(steps, tiles, placedCoords, t, palette.bench!);
-    } else if (opts.item === "bins") {
-      if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(steps, tiles, placedCoords, t, palette.bin!);
-    } else if (opts.item === "lamps") {
-      if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      pushPlace(steps, tiles, placedCoords, t, palette.lamp!);
-    } else if (opts.item === "benches_and_bins") {
-      if (!isSpacedFrom(t, placedCoords, minSpacing)) continue;
-      let chosen: number | undefined;
-      if (wantBenchNext && t.pathSlopeDir === null && palette.bench !== undefined) {
-        chosen = palette.bench;
-        wantBenchNext = false;
-      } else if (palette.bin !== undefined) {
-        chosen = palette.bin;
-        wantBenchNext = true;
-      } else if (t.pathSlopeDir === null && palette.bench !== undefined) {
-        chosen = palette.bench;
+  } else {
+    const lists = requested.map(kind => ({ kind, sites: ranked(kind) }));
+    const favored = opts.priority === "comfort" ? "bench" : opts.priority === "cleanliness" ? "bin" : undefined;
+    let previous: PathAdditionKind | undefined;
+    let streak = 0;
+    while (tiles.length < maxPlacements) {
+      const available = lists.flatMap(({ kind, sites }) => {
+        while (sites.length && covered.get(sites.at(-1)!.site.layer)?.has(kind)) sites.pop();
+        const next = sites.at(-1);
+        return next ? [{ site: next.site, kind, score: next.score[kind] }] : [];
+      });
+      if (!available.length) break;
+      // A mixed order should deliver both services even when one hotspot
+      // dominates. Explicit priorities lead two out of every three purchases.
+      let best = available[0];
+      if (available.length === 2) {
+        const [bench, bin] = available;
+        if (favored) {
+          const order = favored === "bench" ? [bench, bench, bin] : [bin, bin, bench];
+          best = order[tiles.length % 3];
+        } else if (streak >= 2 || bench.score === bin.score) {
+          best = previous === "bench" ? bin : bench;
+        } else {
+          best = bench.score > bin.score ? bench : bin;
+        }
       }
-      if (chosen !== undefined) {
-        pushPlace(steps, tiles, placedCoords, t, chosen);
-      }
+      pushPlace(steps, tiles, best.site, palette[best.kind]!);
+      markCoverage(grid, covered, best.site, best.kind, spacing);
+      streak = best.kind === previous ? streak + 1 : 1;
+      previous = best.kind;
     }
   }
 
@@ -343,7 +393,10 @@ export function planFurnishArea(
     focus: focusFromTiles(tiles, scope.center),
     tiles,
     label: scope.label,
-    ...(tiles.length === 0 ? { missingReason: `No eligible empty path tiles found in ${scope.label}.` } : {}),
+    ...(tiles.length === 0 ? { missingReason: repair
+      ? `No broken path additions with a known original object in ${scope.label}.`
+      : mode !== "add" ? `No matching furniture to ${mode} in ${scope.label}.`
+      : `No uncovered eligible path tiles in ${scope.label}.` } : {}),
   };
 }
 
@@ -351,7 +404,7 @@ function emptyFurnish(scope: AreaScope, missingReason: string): FurnishPlan {
   return { ...emptyAreaPlan(scope.label, scopeCentre(scope), missingReason), itemCount: 0 };
 }
 
-function pushPlace(steps: BuildStep[], tiles: TileXY[], placed: TileXY[], tile: TileSummary, object: number): void {
+function pushPlace(steps: BuildStep[], tiles: TileXY[], tile: PathSite, object: number): void {
   const pt = { x: tile.x, y: tile.y };
   steps.push(
     areaStep(
@@ -359,13 +412,12 @@ function pushPlace(steps: BuildStep[], tiles: TileXY[], placed: TileXY[], tile: 
       pt,
       {
         action: "footpathadditionplace",
-        args: { x: tileToWorld(tile.x), y: tileToWorld(tile.y), z: tile.pathZ, object },
+        args: { x: tileToWorld(tile.x), y: tileToWorld(tile.y), z: tile.layer.pathZ, object },
       },
-      tile.pathZ,
+      tile.layer.pathZ,
     ),
   );
   tiles.push(pt);
-  placed.push(pt);
 }
 
 /** Camera target for the middle of the map, used when a target cannot be found. */

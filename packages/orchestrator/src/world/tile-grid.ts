@@ -1,12 +1,29 @@
 import {
+  CLEARANCE_Z,
   DIR_DELTAS,
   LAND_STEP_Z,
   decodeMapTiles,
   type GetMapTilesResult,
+  type PathLayer,
   type TileRect,
   type TileSpan,
   type TileSummary,
 } from "@neuro-coaster/protocol";
+
+/** A slope's high edge meets the next path one land step above its base. */
+export function pathEdgesMeet(a: PathLayer, b: PathLayer, dir: number): boolean {
+  const reverse = dir ^ 2;
+  if (!(a.pathEdges & (1 << dir)) || !(b.pathEdges & (1 << reverse))) return false;
+  return a.pathZ + (a.pathSlopeDir === dir ? LAND_STEP_Z : 0) ===
+    b.pathZ + (b.pathSlopeDir === reverse ? LAND_STEP_Z : 0);
+}
+
+// Banners restrict the outgoing edge of the path below the sign. The
+// reciprocal edge on the neighbouring path stays available for the trip back.
+export function guestEdgeOpen(tile: TileSummary, layer: PathLayer, dir: number) {
+  return !tile.features?.some(f => f.type === "banner" && f.noEntry && f.direction === dir &&
+    f.z > layer.pathZ && ![tile, ...(tile.upperPaths ?? [])].some(p => p.pathZ > layer.pathZ && p.pathZ <= f.z));
+}
 
 export interface SimulatedPathStep {
   x: number;
@@ -230,6 +247,7 @@ export class TileGrid {
     };
   }
 
+
   getPathTiles(): TileSummary[] {
     const out: TileSummary[] = [];
     for (const t of this.tiles) {
@@ -243,8 +261,8 @@ export class TileGrid {
    * unobstructed `pathEdges`. Falls back to all regular paths on synthetic grids
    * with no park entrance tile.
    */
-  getReachablePathTiles(): TileSummary[] {
-    if (this.cachedReachablePaths) {
+  getReachablePathTiles(ignoreBanners = false): TileSummary[] {
+    if (!ignoreBanners && this.cachedReachablePaths) {
       return this.cachedReachablePaths;
     }
 
@@ -306,9 +324,8 @@ export class TileGrid {
         if (!nb || !nb.hasPath || nb.pathIsQueue) continue;
 
         const nbKey = `${nb.x},${nb.y}`;
-        if (visited.has(nbKey)) continue;
+        if (visited.has(nbKey) || (!ignoreBanners && !guestEdgeOpen(cur, cur, dir))) continue;
 
-        const revDir = (dir + 2) & 3;
         const nbIsExtra = Boolean(this.extraReachableKeys?.has(nbKey));
         if (curIsExtra || nbIsExtra) {
           if (!this.hasWallBetween(cur.x, cur.y, dir)) {
@@ -317,13 +334,13 @@ export class TileGrid {
           continue;
         }
         // Trust reciprocal OpenRCT2 pathEdges on existing paths (already accounts for walls & archways).
-        if ((cur.pathEdges & (1 << dir)) !== 0 && (nb.pathEdges & (1 << revDir)) !== 0) {
+        if (pathEdgesMeet(cur, nb, dir)) {
           enqueue(nb);
         }
       }
     }
 
-    this.cachedReachablePaths = reachable;
+    if (!ignoreBanners) this.cachedReachablePaths = reachable;
     return reachable;
   }
 
@@ -384,13 +401,24 @@ export class TileGrid {
       const idx = s.y * this.width + s.x;
       const prev = cloned[idx];
       if (!prev) continue;
-      cloned[idx] = {
-        ...prev,
-        hasPath: true,
-        pathZ: s.z,
-        pathIsQueue: s.isQueue,
-        pathSlopeDir: s.slopeDirection,
-      };
+      // Mirror the plugin's lowest-path summary and keep every deck's
+      // clearance so a later station can still route underneath a bridge.
+      const spans: TileSpan[] = [...(prev.spans ?? []), {
+        kind: "path", baseZ: s.z,
+        clearanceZ: s.z + CLEARANCE_Z + (s.slopeDirection === null ? 0 : LAND_STEP_Z),
+      }];
+      const layer = { pathZ: s.z, pathIsQueue: s.isQueue, pathSlopeDir: s.slopeDirection, pathEdges: 0 };
+      if (prev.hasPath && prev.pathZ < s.z) {
+        cloned[idx] = { ...prev, spans, upperPaths: [...(prev.upperPaths ?? []), layer] };
+      } else if (prev.hasPath && prev.pathZ > s.z) {
+        const { pathZ, pathEdges, pathSlopeDir, pathIsQueue, queueRideId, queueStation, pathAdditionIndex, pathHasAddition,
+          pathHasBin, pathAdditionBroken, ...rest } = prev;
+        const upper = { pathZ, pathEdges, pathSlopeDir, pathIsQueue, queueRideId, queueStation, pathAdditionIndex, pathHasAddition,
+          pathHasBin, pathAdditionBroken };
+        cloned[idx] = { ...rest, ...layer, spans, upperPaths: [upper, ...(prev.upperPaths ?? [])] };
+      } else {
+        cloned[idx] = { ...prev, ...layer, spans, hasPath: true };
+      }
       if (!s.isQueue) {
         nextExtra.add(`${s.x},${s.y}`);
       }

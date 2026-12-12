@@ -76,6 +76,9 @@ test("planTransportRideRoutes builds a 2-station closed loop with 4 huts/paths a
   assert.ok(proposals.length >= 1, "Expected at least one 2-station transport loop proposal");
   const p = proposals[0]!;
   assert.equal(p.plan.kind, "transport_ride");
+  const lengths = /queues (\d+) and (\d+) tiles/.exec(p.summary);
+  assert.ok(lengths);
+  assert.equal(Number(lengths[1]) + Number(lengths[2]), p.plan.queueTiles);
   const hutSteps = p.plan.steps.filter((s) => s.kind === "entrance" || s.kind === "exit");
   assert.equal(hutSteps.length, 4);
   assert.deepEqual(

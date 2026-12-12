@@ -31,7 +31,7 @@ import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { isFacilityRideType } from "../packages/orchestrator/src/solver/flat-rides.ts";
-import { computeZonePatrolBox } from "../packages/orchestrator/src/world/zones.ts";
+
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
@@ -351,6 +351,9 @@ test("ParkDirector locks actions and camera focus until commitSite finishes buil
 
     assert.equal(director.isBuildingRide(), true);
 
+    srv.sendAction("report", "inspect_park", { topic: "staff" });
+    await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("Staff ("), idx);
+    assert.equal(director.isBuildingRide(), true);
     // Send a concurrent focus_camera mid-build; it must fail immediately (<500ms) without touching camera.
     srv.sendAction("f1", "focus_camera", { target_type: "guest" });
     const midRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "f1", idx);
@@ -590,7 +593,10 @@ test("ParkDirector answers at once, runs accepted actions in order, and refuses 
     assert.equal((await result("q1")).data?.success, true);
     assert.equal((await result("q2")).data?.success, true);
     assert.equal((await result("q3")).data?.success, true);
-    const overflow = await result("q4");
+    assert.equal((await result("q4")).data?.success, true);
+    await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("Rides"), idx);
+    srv.sendAction("q6", "manage_staff", { action: "hire_mechanic" });
+    const overflow = await result("q6");
     assert.equal(overflow.data?.success, false, "fourth pending action is refused");
     assert.equal(String(overflow.data?.message).includes("still in progress"), true);
     assert.equal((await result("q5")).data?.success, false, "update_ride with nothing to change");
@@ -797,7 +803,7 @@ test("Proactive transport prompt triggers on tired guests/far zone and opens tra
     );
     const eventId = director.getActiveCrisis()!.eventId;
     assert.equal(director.getActiveCrisis()?.kind, "transport_opportunity");
-    assert.equal(String(force.data?.state).includes("tired"), true);
+    assert.equal(String(force.data?.state).includes("low energy"), true);
 
     idx = srv.frames.length;
     srv.sendAction("tr-1", "resolve_event", { event_id: eventId, choice: 1 });
@@ -916,9 +922,16 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
 
   const executed: EngineActionCall[] = [];
   const focuses: Array<{ x: number; y: number }> = [];
+  let pinned = false;
   const client = {
     getRides: async () => world.rides,
-    getStaff: async () => [],
+    getStaff: async () => executed.some(c=>c.action==="staffhire" && c.args.staffType===0) ? [{
+      id:55,staffType:"handyman",x:16*32,y:16*32,orders:7,
+      patrol:executed.some(c=>c.action==="staffsetpatrolarea") ? [16,17,18,19].map(x=>({x,y:16})) : [],
+      patrolMode:pinned ? "manual":"auto",
+    }] : [],
+    getGuestsSummary:async()=>world.guests,
+    setStaffPatrolMode:async(id:number,mode:string)=>{ assert.equal(id,55); assert.equal(mode,"manual"); pinned = true; },
     getSnapshot: async () => world.snapshot,
     executeBatch: async (calls: EngineActionCall[]) => {
       executed.push(...calls);
@@ -944,7 +957,6 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
     stage,
     catalog: { load: async () => ({ td6Designs: [] }) } as never,
     scenes: new SceneRunner(client, stage),
-    pinnedStaffIds: new Set(),
   };
 
   // 1. ride_breakdown choice 1 hires a mechanic AND focuses camera on broken ride
@@ -993,10 +1005,10 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
   const st = await liveManagement.manageStaff(ctx, { action: "hire_handyman", zoneId: 1, world });
   assert.equal(st.ok, true);
   assert.equal(st.message.includes("patrolling West Midway"), true);
-  assert.equal(ctx.pinnedStaffIds.has(55), true);
-  const box = computeZonePatrolBox(grid, world.analysis.zones[0]!);
+  assert.equal(pinned, true);
+
   assert.ok(
-    executed.some((c) => c.action === "staffsetpatrolarea" && c.args.id === 55 && c.args.x1 === box.x1),
+    executed.some((c) => c.action === "staffsetpatrolarea" && c.args.id === 55 && c.args.x1 === 16*32 && c.args.x2 === 19*32 && c.args.y1 === 16*32),
   );
 
   // 5. manageFinances ride_voucher sends ride_id as item
@@ -1151,6 +1163,84 @@ test("start_build and inspect_park support optional page pagination without brea
       (f) => f.command === "context" && String(f.data?.message).includes('Attr 18') && String(f.data?.message).includes("Page 2/2"),
       idx,
     );
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("rain ending offers restore, keep and custom prices only for affected kiosks", async () => {
+  const srv = await MockNeuroServer.start();
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
+  const engine = new StubDirectorEngine();
+  const director = new ParkDirector(neuro, engine, { crisisTimeoutMs: 1000, crisisCooldownMs: 0 });
+  const kiosks = [25, 40, 200, 15].map((price, i) => ({
+    ...engine.world.rides[0]!, id: i + 2, type: RideType.INFORMATION_KIOSK, price: [10, price],
+  }));
+  engine.world.rides.push(...kiosks);
+  const client = {
+    async executeBatch(calls: EngineActionCall[]) {
+      for (const call of calls) {
+        assert.equal(call.action, "ridesetprice");
+        assert.equal(call.args.isPrimaryPrice, false);
+        kiosks.find(k => k.id === call.args.ride)!.price[1] = Number(call.args.price);
+      }
+      return { completedCount: calls.length, results: calls.map(() => ({ ok: true })) };
+    },
+  } as unknown as IpcClient;
+  const ctx = { scenes: new SceneRunner(client, new HeadlessStage()) } as LiveContext;
+  engine.resolveCrisis = (event, choice) => liveManagement.resolveCrisis(ctx, event, choice, engine.world);
+  const weather = engine.world.snapshot.weather;
+  async function prompt(current: string) {
+    weather.current = current;
+    const start = srv.frames.length;
+    await director.checkWorldTriggers();
+    const force = await srv.waitForFrame(f => f.command === "actions/force", start);
+    const state = String(force.data?.state);
+    if (current === "sunny") assert.match(state, /Restore previous prices.*\n.*Keep.*\n.*price_dollars/);
+    return Number(/event_id=(\d+)/.exec(state)![1]);
+  }
+  async function answer(event_id: number, choice: number, price?: number, valid = true) {
+    const start = srv.frames.length;
+    const id = String(start);
+    srv.sendAction(id, "resolve_event", { event_id, choice, price_dollars: price });
+    const response = await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === id, start);
+    assert.equal(response.data?.success, valid);
+    await director.idle();
+  }
+  const prices = () => kiosks.map(k => k.price[1]);
+  try {
+    await director.start();
+    await answer(await prompt("rain"), 1);
+    assert.deepEqual(prices(), [200, 200, 200, 200]);
+    weather.current = "heavyRain";
+    await director.checkWorldTriggers();
+    kiosks[3]!.price[1] = 30;
+    const start = srv.frames.length;
+    await prompt("sunny");
+    await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("timed out -> default #1"), start);
+    assert.deepEqual(prices(), [25, 40, 200, 30]);
+
+    await answer(await prompt("thunder"), 1);
+    const dry = await prompt("sunny");
+    await answer(dry, 3, undefined, false);
+    await answer(dry, 3, 21, false);
+    await answer(dry, 3, 3.5);
+    assert.deepEqual(prices(), [35, 35, 200, 35]);
+
+    const late = await prompt("rain");
+    weather.current = "sunny";
+    await answer(late, 1);
+    assert.deepEqual(prices(), [35, 35, 200, 35]);
+    await answer(await prompt("heavyRain"), 1);
+    const resumed = await prompt("sunny");
+    weather.current = "rain";
+    await answer(resumed, 1);
+    assert.deepEqual(prices(), [200, 200, 200, 200]);
+    await answer(await prompt("sunny"), 2);
+    assert.deepEqual(prices(), [200, 200, 200, 200]);
+    assert.ok(kiosks.every(k => k.price[0] === 10));
   } finally {
     director.stop();
     neuro.close();

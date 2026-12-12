@@ -9,6 +9,7 @@ import {
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { BuildStep } from "../solver/build-plan.ts";
 import type { BuildStepContext } from "../stage/stage.ts";
+import { slidePieces } from "../solver/ride-design.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
 import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
 
@@ -32,6 +33,12 @@ type PieceControl =
 
 const NORMAL_PIECE_CONTROLS: Readonly<Record<number, { dirKey: string; slopeKey: string; bankKey: string }>> = {
   [TrackElemType.FLAT]: { dirKey: "straight", slopeKey: "level", bankKey: "bank_straight" },
+  [TrackElemType.UP_90]: { dirKey: "straight", slopeKey: "slope_up_vertical", bankKey: "bank_straight" },
+  [TrackElemType.UP_60_TO_UP_90]: { dirKey: "straight", slopeKey: "slope_up_vertical", bankKey: "bank_straight" },
+  [TrackElemType.UP_90_TO_UP_60]: { dirKey: "straight", slopeKey: "slope_up_steep", bankKey: "bank_straight" },
+  [TrackElemType.DOWN_90]: { dirKey: "straight", slopeKey: "slope_down_vertical", bankKey: "bank_straight" },
+  [TrackElemType.DOWN_60_TO_DOWN_90]: { dirKey: "straight", slopeKey: "slope_down_vertical", bankKey: "bank_straight" },
+  [TrackElemType.DOWN_90_TO_DOWN_60]: { dirKey: "straight", slopeKey: "slope_down_steep", bankKey: "bank_straight" },
   [TrackElemType.UP_25]: { dirKey: "straight", slopeKey: "slope_up", bankKey: "bank_straight" },
   [TrackElemType.UP_60]: { dirKey: "straight", slopeKey: "slope_up_steep", bankKey: "bank_straight" },
   [TrackElemType.FLAT_TO_UP_25]: { dirKey: "straight", slopeKey: "slope_up", bankKey: "bank_straight" },
@@ -133,13 +140,28 @@ function isStationTrack(trackType: number): boolean {
   return STATION_TYPES.has(trackType);
 }
 
+
+function uncoveredType(type: number): number {
+  return slidePieces[type - 68] ?? type;
+}
+
 function pieceControlFor(trackType: number): PieceControl {
   if (isStationTrack(trackType)) return { kind: "station" };
-  const normal = NORMAL_PIECE_CONTROLS[trackType];
+  const base = uncoveredType(trackType);
+  const diagonalStraight: Record<number, number> = {141:0,142:4,144:6,147:9,148:10,150:12,153:15};
+  const normal = NORMAL_PIECE_CONTROLS[diagonalStraight[base] ?? base];
   if (normal) return { kind: "normal", ...normal };
+  for (const [first, size] of [[34,""], [46,"_small"], [133,"_large"], [217,"_small"], [221,""], [293,"_large"], [297,"_large"]] as const) {
+    const offset = base - first;
+    if (offset < 0 || offset > 3) continue;
+    const side = offset % 2 === 0 ? "left" : "right";
+    return { kind: "normal", dirKey: side + "_curve" + size,
+      slopeKey: first === 133 ? "level" : offset < 2 ? "slope_up" : "slope_down",
+      bankKey: first === 217 || first === 221 ? "bank_" + side : "bank_straight" };
+  }
   const helix = HELIX_PIECE_CONTROLS[trackType];
   if (helix) return { kind: "helix", ...helix };
-  return { kind: "special", trackType };
+  return { kind: "special", trackType: base };
 }
 
 function trackTypeMatches(expected: number, actual: number | undefined): boolean {
@@ -155,10 +177,11 @@ interface PreviewTarget {
   direction: number;
   trackType: number;
   wantChainLift: boolean;
+  wantInverted: boolean;
 }
 
 function previewMatches(
-  preview: { valid: boolean; trackType: number; direction: number; x: number; y: number; z: number; chainLift: boolean } | null | undefined,
+  preview: { valid: boolean; trackType: number; direction: number; x: number; y: number; z: number; chainLift: boolean; inverted?: boolean } | null | undefined,
   opts: PreviewTarget,
 ): boolean {
   if (!preview || !preview.valid) return false;
@@ -168,7 +191,8 @@ function previewMatches(
     preview.z === opts.z &&
     (preview.direction & 3) === opts.direction &&
     trackTypeMatches(opts.trackType, preview.trackType) &&
-    preview.chainLift === opts.wantChainLift
+    preview.chainLift === opts.wantChainLift &&
+    Boolean(preview.inverted) === opts.wantInverted
   );
 }
 
@@ -267,8 +291,10 @@ export class UiCoasterBuilder {
     }
   }
 
-  private async executeWindowStep(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
+  async executeWindowStep(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
     switch (step.call.action) {
+      case "mazesettrack":
+        return this.runMazeStep(step, signal);
       case "trackplace":
         return this.runTrackPlace(step, signal);
       case "trackremove":
@@ -311,6 +337,32 @@ export class UiCoasterBuilder {
     this.activeRideId = rideId;
   }
 
+  private async runMazeStep(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
+    const op = this.operator;
+    const { x, y, z, direction, isInitialPlacement, ride } = step.call.args;
+    if (typeof x !== "number" || typeof y !== "number" || typeof z !== "number" || typeof direction !== "number") return null;
+    const ui = await op.engine.uiState();
+    if (!ui?.construction || ui.construction.ride !== ride) return null;
+    const mark = await op.engine.actionMark();
+    if (isInitialPlacement) {
+      await op.engine.setPlacement(z);
+      try {
+        const sight = await op.sight.sight({ x: x + 16, y: y + 16, z }, signal, { strict: false, reach: 16 });
+        if (!sight.clear) return null;
+        await op.clickAt(sight.at, signal);
+      } finally {
+        await op.engine.setPlacement(null);
+      }
+    } else {
+      const key = ["maze_build","maze_move","maze_fill"][num(step.call.args.mode) ?? 0]!;
+      if (ui.construction.state !== key) await op.click("ride_construction", undefined, key, signal);
+      await op.click("ride_construction", undefined, `maze_${(direction + ui.rotation) & 3}`, signal);
+    }
+    const entry = await op.awaitAction(mark, "mazesettrack", signal,
+      e => e.args.x === x && e.args.y === y && e.args.z === z);
+    return entry ? resultOf(entry) : null;
+  }
+
   private async runTrackPlace(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
     const op = this.operator;
     const { args } = step.call;
@@ -321,6 +373,7 @@ export class UiCoasterBuilder {
     const direction = num(args.direction);
     const trackType = num(args.trackType);
     const brakeSpeed = num(args.brakeSpeed) ?? 0;
+    const wantInverted = ((num(args.trackPlaceFlags) ?? 0) & TrackPlaceFlag.INVERTED) !== 0;
     const wantChainLift = ((num(args.trackPlaceFlags) ?? 0) & TrackPlaceFlag.CHAIN_LIFT) !== 0;
 
     if (
@@ -351,6 +404,7 @@ export class UiCoasterBuilder {
       direction: direction & 3,
       trackType,
       wantChainLift,
+      wantInverted,
       brakeSpeed,
       signal,
     });
@@ -370,6 +424,7 @@ export class UiCoasterBuilder {
           direction: direction & 3,
           trackType,
           wantChainLift,
+          wantInverted,
           brakeSpeed,
           signal,
         });
@@ -479,13 +534,7 @@ export class UiCoasterBuilder {
     }
   }
 
-  private async selectAndMatchPreview(opts: {
-    x: number;
-    y: number;
-    z: number;
-    direction: number;
-    trackType: number;
-    wantChainLift: boolean;
+  private async selectAndMatchPreview(opts: PreviewTarget & {
     brakeSpeed: number;
     signal: AbortSignal;
   }): Promise<boolean> {
@@ -507,6 +556,10 @@ export class UiCoasterBuilder {
       return true;
     }
 
+    const coverKey = uncoveredType(trackType) === trackType ? "open_track" : "covered_track";
+    if (await op.clickable("ride_construction", undefined, coverKey)) {
+      await op.setChecked("ride_construction", undefined, coverKey, true, signal);
+    }
     if (control.kind === "station") {
       if (!curPreview || !isStationTrack(curPreview.trackType)) {
         if (!(await op.clickable("ride_construction", undefined, "special_track_dropdown"))) return false;

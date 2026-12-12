@@ -1,8 +1,11 @@
+import { readAttendance } from "./attendance.ts";
+import { GuestFeedback, guestNeeds, navigationComplaint, LitterObservations } from "./observations.ts";
 import {
   CLEARANCE_Z,
   ENTRANCE_OBJECT_PARK,
   HEAT_CELL_TILES,
   MapTilesEncoder,
+  pathAdditionKind,
   PROTOCOL_VERSION,
   RideFlag,
   TileFlag,
@@ -29,6 +32,9 @@ import {
   type TileSpanKind,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
+import { readFeature } from "./feature.ts";
+import { readWall } from "./wall.ts";
+import { ownedDecorations } from "./decoration.ts";
 import { takeTrackDirty } from "./dirty.ts";
 import { getRideOwner, readNetworkInfo } from "./multiplayer.ts";
 
@@ -77,6 +83,7 @@ export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
     companyValue: park.companyValue,
     rating: park.rating,
     guests: park.guests,
+    attendance: readAttendance(),
     entranceFee: park.entranceFee,
     mapSize: { x: map.size.x, y: map.size.y },
     scenario: {
@@ -87,12 +94,14 @@ export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
       objectiveGuests: obj.guests,
       objectiveParkValue: obj.parkValue,
       objectiveYear: obj.year,
+      objectiveLength: obj.length,
+      objectiveExcitement: obj.excitement,
+      objectiveMonthlyIncome: obj.monthlyIncome,
     },
     weather: {
       climate: climate.type,
       current: climate.current.weather,
       temperature: climate.current.temperature,
-      future: climate.future.weather,
     },
     rideCount: map.rides.length,
     pluginTicks,
@@ -121,14 +130,16 @@ export function readRideSummaries(): RideSummary[] {
       ...(owner ? { owner } : {}),
       ...(cs ? { colourScheme: { main: cs.main, additional: cs.additional, supports: cs.supports } } : {}),
       stations: ride.stations
-        .filter((st) => Boolean(st && st.start))
-        .map((st) => ({
+        .flatMap((st, stationIndex) => st && st.start ? [{
+          stationIndex,
+          queueMinutes: st.queueTime,
           x: st.start.x,
           y: st.start.y,
           z: st.start.z,
           hasEntrance: Boolean(st.entrance && st.entrance.x >= 0),
+          ...(st.exit && st.exit.x >= 0 ? { exit: { x: st.exit.x, y: st.exit.y } } : {}),
           hasExit: Boolean(st.exit && st.exit.x >= 0),
-        })),
+        }] : []),
       operation: readRideOperation(ride),
     };
   });
@@ -178,14 +189,36 @@ export function readLoadedObjects(objectType: QueryObjectType): LoadedObjectSumm
       base.rideTypes = [...rideObj.rideType];
       base.shopItem = rideObj.shopItem;
       base.shopItemSecondary = rideObj.shopItemSecondary;
+    } else if (objectType === "large_scenery" || objectType === "banner") {
+      const feature = obj as SceneryObject & Partial<Pick<LoadedObjectSummary, "availableToBuild" | "flags" | "price" | "isSign">>;
+      base.availableToBuild = feature.availableToBuild;
+      base.flags = feature.flags;
+      base.price = feature.price;
+      base.isSign = feature.isSign;
+      base.sceneryGroups = [...feature.sceneryGroups];
+      if (objectType === "large_scenery") {
+        base.footprint = (obj as LargeSceneryObject).tiles.map(t => ({
+          x: t.offset.x, y: t.offset.y, z: t.offset.z, zClearance: t.zClearance, corners: t.corners,
+        }));
+      }
+    } else if (objectType === "wall") {
+      const wall = obj as WallObject & Partial<Pick<LoadedObjectSummary, "availableToBuild" | "height" | "flags" | "price" | "isSign">>;
+      base.availableToBuild = wall.availableToBuild;
+      base.flags = wall.flags;
+      base.price = wall.price;
+      base.height = wall.height;
+      base.isSign = wall.isSign;
+      base.sceneryGroups = [...wall.sceneryGroups];
     } else if (objectType === "small_scenery") {
-      const scObj = obj as SmallSceneryObject;
+      const scObj = obj as SmallSceneryObject & { availableToBuild?: boolean };
+      base.availableToBuild = scObj.availableToBuild;
       base.flags = scObj.flags;
       base.price = scObj.price;
       base.height = scObj.height;
       if (scObj.sceneryGroups.length > 0) base.sceneryGroups = [...scObj.sceneryGroups];
     } else if (objectType === "footpath_addition") {
-      const addObj = obj as SceneryObject;
+      const addObj = obj as SceneryObject & { availableToBuild?: boolean };
+      base.availableToBuild = addObj.availableToBuild;
       if (addObj.sceneryGroups.length > 0) base.sceneryGroups = [...addObj.sceneryGroups];
     } else if (objectType === "scenery_group") {
       const grpObj = obj as SceneryGroupObject;
@@ -209,7 +242,7 @@ const SPAN_KIND_BY_ELEMENT: Record<string, TileSpanKind | undefined> = {
  * Reads a tile rectangle into the columnar wire format. Callers needing the
  * whole map should request it in row bands so no single tick does all the work.
  */
-export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
+export function readMapTiles(params: GetMapTilesParams, agentId?: string): GetMapTilesResult {
   const mapWidth = map.size.x;
   const mapHeight = map.size.y;
   const x0 = Math.max(0, Math.min(mapWidth - 1, params.x0 ?? 0));
@@ -245,29 +278,38 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
           if (el.hasConstructionRights) flags |= TileFlag.CONSTRUCTION_RIGHTS;
           continue;
         }
+        if ((el.type === "large_scenery" && el.sequence === 0) || el.type === "banner" ||
+          (el.type === "wall" && el.bannerIndex != null)) enc.feature(readFeature(tx, ty, el, agentId));
         const kind = SPAN_KIND_BY_ELEMENT[el.type];
         if (kind) {
-          enc.span(kind, el.baseZ, el.clearanceZ);
+          enc.span(kind, el.baseZ, el.clearanceZ, el.occupiedQuadrants, el.type === "small_scenery" ? el.object : undefined);
         }
         if (el.type === "footpath") {
           // Summarise the lowest path when several are stacked.
-          if (!hasPath || el.baseZ < pathZ) {
+          if (hasPath && el.baseZ >= pathZ) {
+            enc.upperPath(el.baseZ, el.edges, el.slopeDirection, el.isQueue);
+          } else {
+            if (hasPath) enc.upperPath(pathZ, pathEdges, pathSlopeDir, pathIsQueue);
             hasPath = true;
             pathZ = el.baseZ;
             pathIsQueue = el.isQueue;
             pathSlopeDir = el.slopeDirection;
             pathEdges = el.edges;
           }
-          if (el.addition !== null) {
-            flags |= TileFlag.PATH_HAS_ADDITION;
-          }
-          if (el.isAdditionBroken) {
-            flags |= TileFlag.PATH_ADDITION_BROKEN;
+          if (el.isQueue && el.ride !== null) enc.queue(el.baseZ, el.ride, el.station ?? 0);
+          const index = el.addition;
+          if (index !== null && !el.isAdditionGhost) {
+            const obj = objectManager.getObject("footpath_addition", index);
+            enc.addition(el.baseZ, index, !!obj && pathAdditionKind(obj) === "bin", !!el.isAdditionBroken);
           }
         } else if (el.type === "track") {
           flags |= TileFlag.HAS_TRACK;
         } else if (el.type === "small_scenery") {
+          if (agentId && !(flags & TileFlag.HAS_SMALL_SCENERY)) {
+            for (const item of ownedDecorations(tx, ty, agentId)) enc.decoration(item);
+          }
           flags |= TileFlag.HAS_SCENERY | TileFlag.HAS_SMALL_SCENERY;
+          enc.smallScenery(el.object);
         } else if (el.type === "large_scenery") {
           flags |= TileFlag.HAS_SCENERY;
         } else if (el.type === "entrance") {
@@ -276,6 +318,7 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
             flags |= TileFlag.PARK_ENTRANCE;
           }
         } else if (el.type === "wall") {
+          enc.wall(readWall(tx, ty, el, agentId));
           wallCount++;
         }
       }
@@ -302,8 +345,14 @@ export function readMapTiles(params: GetMapTilesParams): GetMapTilesResult {
   return enc.finish();
 }
 
+let observations = new LitterObservations();
+export function resetGuestObservations() {
+  observations = new LitterObservations();
+}
+
 export function readGuestsSummary(): GuestsSummary {
   const guests = map.getAllEntities("guest") as Guest[];
+  const feedback = new GuestFeedback();
   let totalInPark = 0;
   let lostCount = 0;
   let hungryCount = 0;
@@ -313,7 +362,7 @@ export function readGuestsSummary(): GuestsSummary {
   let nauseousCount = 0;
 
   const thoughtMap: Record<string, { type: string; item: number; count: number }> = {};
-  const cellMap: Record<string, { cellX: number; cellY: number; count: number }> = {};
+  const cellMap: Record<string, GuestHeatCell> = {};
   const priorityGuests: SampleGuestInfo[] = [];
   const otherGuests: SampleGuestInfo[] = [];
 
@@ -322,13 +371,16 @@ export function readGuestsSummary(): GuestsSummary {
       continue;
     }
     totalInPark++;
-    const isActuallyLost = (g.getFlag("leavingPark") && g.isLost) || g.getFlag("lost");
-    if (isActuallyLost) lostCount++;
-    if (g.hunger < 80) hungryCount++;
-    if (g.thirst < 80) thirstyCount++;
-    if (g.toilet > 170) toiletCount++;
-    if (g.energy < 80) tiredCount++;
-    if (g.nausea > 150) nauseousCount++;
+    const thoughts = g.thoughts;
+    feedback.add(g.happiness, g.cash, thoughts);
+    const reportedLost = thoughts.some(navigationComplaint);
+    if (reportedLost) lostCount++;
+    const needs = guestNeeds(g);
+    if (needs.hungry) hungryCount++;
+    if (needs.thirsty) thirstyCount++;
+    if (needs.toilet) toiletCount++;
+    if (needs.tired) tiredCount++;
+    if (needs.nauseous) nauseousCount++;
 
     const tileX = worldToTile(g.x);
     const tileY = worldToTile(g.y);
@@ -358,10 +410,12 @@ export function readGuestsSummary(): GuestsSummary {
       if (!cellMap[cellKey]) {
         cellMap[cellKey] = { cellX, cellY, count: 0 };
       }
-      cellMap[cellKey].count++;
+      const cell = cellMap[cellKey];
+      cell.count++;
+      if (needs.tired || needs.nauseous) cell.needRest = (cell.needRest ?? 0) + 1;
     }
 
-    const firstThought = g.thoughts[0];
+    const firstThought = thoughts[0];
     if (firstThought) {
       const tKey = `${firstThought.type}:${firstThought.item}`;
       if (!thoughtMap[tKey]) {
@@ -381,10 +435,10 @@ export function readGuestsSummary(): GuestsSummary {
         x: g.x,
         y: g.y,
         z: g.z,
-        isLost: isActuallyLost,
+        isLost: reportedLost,
         topThought: firstThought?.type,
       };
-      if (isActuallyLost || g.hunger < 80 || g.thirst < 80 || g.toilet > 170 || g.nausea > 150) {
+      if (reportedLost || needs.hungry || needs.thirsty || needs.toilet || needs.nauseous || needs.tired) {
         if (priorityGuests.length < 8) priorityGuests.push(sample);
       } else if (otherGuests.length < 8) {
         otherGuests.push(sample);
@@ -400,10 +454,13 @@ export function readGuestsSummary(): GuestsSummary {
     (a, b) => b.count - a.count,
   );
 
+  const litter = map.getAllEntities("litter");
+  const seen = observations.observe(litter, date.ticksElapsed);
   const sampleGuests = [...priorityGuests, ...otherGuests].slice(0, 8);
 
   return {
     totalInPark,
+    retention: feedback.result(),
     lostCount,
     hungryCount,
     thirstyCount,
@@ -411,9 +468,32 @@ export function readGuestsSummary(): GuestsSummary {
     tiredCount,
     nauseousCount,
     topThoughts,
+    litter: litter.map((p, i) => ({
+      ...seen[i],
+      x: worldToTile(p.x), y: worldToTile(p.y), z: p.z,
+      ...(p.litterType === "vomit" || p.litterType === "vomit_alt" ? { vomit: true } : {}),
+    })),
     heatCells,
     sampleGuests,
   };
+}
+
+function signature(s: Staff) {
+  return (
+    s.staffType +
+    ":" +
+    s.patrolArea.tiles
+      .map((t) => t.x + "," + t.y)
+      .sort()
+      .join(";")
+  );
+}
+
+export function savePatrolMode(id: number, mode: "manual" | "auto" | "roam") {
+  const s = map.getEntity(id);
+  if (mode !== "auto" && s?.type !== "staff") return false;
+  context.getParkStorage().set("patrol_" + id, mode === "auto" ? null : { mode, tiles: signature(s as Staff) });
+  return true;
 }
 
 export function readStaffSummaries(): StaffSummary[] {
@@ -421,10 +501,20 @@ export function readStaffSummaries(): StaffSummary[] {
   const out: StaffSummary[] = [];
   for (const s of staff) {
     if (typeof s.id !== "number") continue;
+    const saved = context.getParkStorage().get<{ mode: "manual" | "roam"; tiles: string }>("patrol_" + s.id);
     out.push({
       id: s.id,
       name: s.name,
       staffType: s.staffType,
+      patrol: s.patrolArea.tiles.map((t) => ({ x: t.x, y: t.y })),
+      patrolMode: saved && saved.tiles === signature(s) ? saved.mode : "auto",
+      ...(s.staffType === "handyman"
+        ? {
+            litterSwept: s.litterSwept,
+            binsEmptied: s.binsEmptied,
+            gardensWatered: s.gardensWatered,
+          }
+        : {}),
       x: s.x,
       y: s.y,
       z: s.z,

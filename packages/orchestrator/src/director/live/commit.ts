@@ -92,21 +92,23 @@ export async function commitBuildPlan(
     }
 
     // Its own scene, so the staff list it may show the new zones in is closed again before the view moves on.
-    await ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(ctx));
+    const warning = await ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(ctx));
     await ctx.stage.focus(proposal.focus);
     if (plan.kind === "path") {
-      return { ok: true, message: buildMessages.pathExtended(plan.steps.length) };
+      return { ok: true, message: buildMessages.pathExtended(plan.steps.length) + warning };
     }
     return {
       ok: true,
       ...(result.rideId !== undefined ? { rideId: result.rideId } : {}),
       message: buildMessages.built({
         kind: BUILT_KINDS[plan.kind] ?? "attraction",
-        name: result.name,
+        name: plan.kind === "custom_ride"
+          ? (await ctx.client.getRides()).find(r => r.id === result.rideId)?.name ?? result.name
+          : result.name,
         rideId: result.rideId,
         costTenths: result.cost,
         colorTheme: plan.ride ? opts.colorTheme : undefined,
-      }),
+      }) + warning,
     };
   } finally {
     if (reservedBuild && typeof ctx.client.releaseSite === "function") {

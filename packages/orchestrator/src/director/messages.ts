@@ -58,7 +58,10 @@ export const crisisMessages = {
   noKiosks: () => "No Information Kiosks built to adjust umbrella prices.",
   umbrellasRaised: (priceTenths: number, kiosks: number) =>
     `Raised umbrella prices to ${formatDollars(priceTenths)} at ${kiosks} kiosk(s).`,
-  umbrellasFailed: () => "Failed to raise umbrella prices.",
+  umbrellasAfterRain: (price: number | undefined, kiosks: number) =>
+    price === undefined
+      ? `Restored previous umbrella prices at ${kiosks} kiosk(s).`
+      : `Set umbrella prices to ${formatDollars(price)} at ${kiosks} kiosk(s).`,
   breakdownHandled: (staffMessage: string, focusedLabel?: string) =>
     focusedLabel ? `${staffMessage} ${focusedLabel}` : staffMessage,
   noCrashedRides: () => "No crashed rides found to reset.",
@@ -112,10 +115,10 @@ export const buildMessages = {
 
 /** One line per site in a placement menu, and one per item in a build catalog. */
 export const siteMessages = {
-  flatRide: (s: { x: number; y: number; pathDist: number; elevatedZ?: number; score: number }) =>
-    `Tile (${s.x},${s.y}), ${s.pathDist} tiles from path${s.elevatedZ !== undefined ? ` (elevated Z=${s.elevatedZ})` : ""} (score=${Math.round(s.score)})`,
-  design: (s: { x: number; y: number; rotation: number; pathDist: number; baseZ: number; elevated: boolean }) =>
-    `Near (${s.x},${s.y}) rot=${s.rotation}, ${s.pathDist} tiles from path, Z=${s.baseZ}${s.elevated ? " (elevated)" : ""}`,
+  flatRide: (s: { x: number; y: number; pathDist: number; pathTiles?: number; elevatedZ?: number; score: number }) =>
+    `Tile (${s.x},${s.y}), ${s.pathTiles === undefined ? `${s.pathDist} tiles from path` : `${s.pathTiles} new path tiles`}${s.elevatedZ !== undefined ? ` (elevated Z=${s.elevatedZ})` : ""} (site fit points=${Math.round(s.score)})`,
+  design: (s: { x: number; y: number; rotation: number; pathTiles: number; pathCost: number; baseZ: number; elevated: boolean }) =>
+    `Near (${s.x},${s.y}) rot=${s.rotation}, ${s.pathTiles} new path tiles (paths only ${formatDollars(s.pathCost)}), Z=${s.baseZ}${s.elevated ? " (elevated)" : ""}`,
   pathExtension: (s: { tiles: number; from: { x: number; y: number }; toward: { x: number; y: number }; costTenths: number }) =>
     `Extend ${s.tiles} path tiles from (${s.from.x},${s.from.y}) toward (${s.toward.x},${s.toward.y}) (${formatDollars(s.costTenths)})`,
   parallelTo: (partnerName: string, site: string) => `Parallel to "${partnerName}" — ${site}`,
@@ -143,9 +146,9 @@ export const landscapeMessages = {
     `Budget cap (${formatDollars(capTenths)}) too low (needs ${formatDollars(neededTenths)}).`,
 
   nothingToFurnish: (where: string) => `Nothing to furnish in ${where}.`,
-  furnishFailed: (where: string, why: string | undefined) => `Could not furnish ${where}: ${why ?? "failed"}.`,
-  furnished: (f: { tiles: number; item: string; where: string; costTenths: number }) =>
-    `Furnished ${f.tiles} tile(s) (${f.item}) in ${f.where} for ${formatDollars(f.costTenths)}.`,
+  furnishFailed: (where: string, why: string | undefined) => `Could not furnish ${where}: ${why?.replace(/\.$/, "") ?? "failed"}.`,
+  furnished: (f: { mode?: string; tiles: number; item: string; where: string; costTenths: number }) =>
+    `${f.mode === "remove" ? "Removed" : f.mode === "restyle" ? "Restyled" : "Furnished"} ${f.tiles} tile(s) (${f.item}) in ${f.where} for ${formatDollars(f.costTenths)}.`,
 
   /** Decorating failed before it began; the styles are listed so the next try can name one that exists. */
   cannotDecorate: (where: string, reason: string | undefined, styles: readonly string[]) =>
@@ -154,6 +157,11 @@ export const landscapeMessages = {
   decorated: (d: {
     where: string;
     style: string;
+    layout?: string;
+    placement?: string;
+    colorTheme?: string;
+    mode?: "add" | "restyle" | "recolor" | "remove";
+
     items: number;
     costTenths: number;
     /** The ride's Excitement before and after, in hundredths, when the game has already recalculated it. */
@@ -162,7 +170,10 @@ export const landscapeMessages = {
     const ratingNote = d.excitement
       ? ` (Excitement ${hundredths(d.excitement.before, 2)} -> ${hundredths(d.excitement.after, 2)})`
       : "";
-    return `Decorated ${d.where} (${d.style}, ${d.items} items) for ${formatDollars(d.costTenths)}${ratingNote}.`;
+    const verb = { add: "Decorated", restyle: "Restyled decorations in", recolor: "Recolored decorations in", remove: "Removed decorations from" }[d.mode ?? "add"];
+    const details = [d.style, d.layout, d.placement, d.colorTheme, `${d.items} ${d.items === 1 ? "item" : "items"}`].filter(Boolean).join(", ");
+    const price = d.costTenths < 0 ? `with a ${formatDollars(-d.costTenths)} refund` : `for ${formatDollars(d.costTenths)}`;
+    return `${verb} ${d.where} (${details}) ${price}${ratingNote}.`;
   },
 
   nothingToTerraform: (where: string) => `Nothing to terraform in ${where}.`,

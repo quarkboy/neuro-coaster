@@ -17,7 +17,7 @@ export interface AreaPlan {
   followUpSteps: BuildStep[];
   /**
    * How many consecutive steps form one item that is done whole or not at
-   * all (2 for "remove the broken bench, place a new one").
+   * all. Path furniture uses one atomic action per item.
    */
   groupSize: number;
   focus: CameraFocusParams;

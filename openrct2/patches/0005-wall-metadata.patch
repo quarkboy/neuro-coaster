@@ -1,0 +1,33 @@
+--- a/src/openrct2/scripting/bindings/object/ScObject.hpp
++++ b/src/openrct2/scripting/bindings/object/ScObject.hpp
+@@ -12,6 +12,8 @@
+ #ifdef ENABLE_SCRIPTING
+ 
+     #include "../../../Context.h"
++    #include "../../../drawing/ScrollingText.h"
++    #include "../../../object/WallSceneryEntry.h"
+     #include "../../../object/FootpathSurfaceObject.h"
+     #include "../../../object/LargeSceneryObject.h"
+     #include "../../../object/ObjectManager.h"
+@@ -900,7 +902,20 @@
+     public:
+         static JSValue New(JSContext* ctx, ObjectType type, int32_t index)
+         {
+-            return ScSceneryObject::New(ctx, type, index);
++            auto result = ScSceneryObject::New(ctx, type, index);
++            auto obj = GetSceneryObject(result);
++            auto entry = obj == nullptr ? nullptr : static_cast<WallSceneryEntry*>(obj->GetLegacyData());
++            if (entry != nullptr)
++            {
++                JS_SetPropertyStr(ctx, result, "height", JS_NewUint32(ctx, entry->height * kCoordsZStep));
++                JS_SetPropertyStr(ctx, result, "price", JS_NewInt64(ctx, entry->price));
++                auto paintFlags = entry->flags;
++                if (entry->flags2.has(WallSceneryFlag2::disablePrimaryColour))
++                    paintFlags.unset(WallSceneryFlag::hasPrimaryColour);
++                JS_SetPropertyStr(ctx, result, "flags", JS_NewUint32(ctx, paintFlags.holder));
++                JS_SetPropertyStr(ctx, result, "isSign", JS_NewBool(ctx, entry->scrolling_mode != kScrollingModeNone));
++            }
++            return result;
+         }
+     };
+ 

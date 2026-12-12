@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  CLEARANCE_Z,
+  dirDelta,
   RideDepartFlag,
   RideMode,
   RideModifyType,
@@ -48,6 +50,9 @@ import {
   addOccupiedSpans,
   buildOccupiedSpans,
   getSupportedMacroElements,
+  IMPULSE_SPIKES,
+  isImpulseShuttle,
+  withTrackVariant,
   isTrackFootprintClear,
   maxTrackHeightZ,
   walkMacroElement,
@@ -104,6 +109,7 @@ export interface CoasterBuilderView {
   sectionCount: number;
   pieceCount: number;
   isClosed: boolean;
+  isShuttle?: boolean;
   canCloseNow: boolean;
   head: TrackHead;
   headSpeedMph: number;
@@ -248,7 +254,13 @@ function toMacroSpecs(pieces: readonly CoasterSimPieceInput[]): MacroPieceSpec[]
   }));
 }
 
+function shuttleReturned(sim: CoasterSimResult): boolean {
+  return sim.ok && !sim.placementError && sim.completedCircuit && !sim.reachedEnd &&
+    !sim.stalled && !sim.crashed && !sim.stationOverspeed;
+}
+
 function modeToRideModeCode(mode: CoasterModeName, spec: CoasterRideSpec): number | null {
+  if (isImpulseShuttle(spec)) return mode === "powered_launch" ? RideMode.POWERED_LAUNCH : null;
   const supported = new Set(spec.modes);
   if (mode === "continuous_circuit") {
     if (supported.has(RideMode.CONTINUOUS_CIRCUIT)) return RideMode.CONTINUOUS_CIRCUIT;
@@ -349,8 +361,8 @@ export class CoasterDraftSession {
     this.pieces = stationPieces;
     this.sections = [stationSection];
     this.head = head;
-    this.modeCode = site.spec.defaultMode;
-    this.launchSpeedMph = isStationLaunchMode(site.spec.defaultMode) ? DEFAULT_LAUNCH_OPTION : 30;
+    this.modeCode = isImpulseShuttle(site.spec) ? RideMode.POWERED_LAUNCH : site.spec.defaultMode;
+    this.launchSpeedMph = isStationLaunchMode(this.modeCode) ? DEFAULT_LAUNCH_OPTION : 30;
     this.liftSpeedMph = Math.max(site.spec.liftSpeedMin, site.spec.liftSpeedDefault);
     this.numCarsPerTrain = clamp(4, site.spec.minCarsPerTrain, site.spec.maxCarsPerTrain);
     this.clearanceOpts = { maxHeightAboveGroundZ: maxTrackHeightZ(site.spec) };
@@ -418,17 +430,28 @@ export class CoasterDraftSession {
     if (opts.colorTheme !== undefined) {
       configCalls.push(...buildRideAppearanceCalls(rideId, opts.colorTheme, originColorSeed(site.origin)));
     }
-    if (isStationLaunchMode(site.spec.defaultMode)) {
+    const shuttle = isImpulseShuttle(site.spec);
+    if (shuttle) {
+      configCalls.push({
+        action: "ridesetsetting",
+        args: { ride: rideId, setting: RideSetSetting.MODE, value: RideMode.POWERED_LAUNCH },
+      });
+    }
+    if (shuttle || isStationLaunchMode(site.spec.defaultMode)) {
       configCalls.push({
         action: "ridesetsetting",
         args: { ride: rideId, setting: RideSetSetting.OPERATION, value: DEFAULT_LAUNCH_OPTION },
       });
     }
-    await deps.client.executeBatch(configCalls, false);
+    const configured = await deps.client.executeBatch(configCalls, false);
+    if (shuttle && (!configured.results[configCalls.length - 2]?.ok || !configured.results[configCalls.length - 1]?.ok)) {
+      await demolishDraft();
+      return { ok: false, error: describeEngineError(configured.results) };
+    }
 
     const stationPieces = stationPiecesAt(site.origin, deps.segmentsByType)!;
 
-    const placeSteps = stationPieces.map((p) => trackPlaceStep(p, site.rideItem.rideType, rideId));
+    const placeSteps = stationPieces.map((p) => trackPlaceStep(withTrackVariant(site.spec, p), site.rideItem.rideType, rideId));
     const placed = await executeStagedSteps(deps.client, deps.stage, placeSteps, true);
     if (placed.completedCount !== placeSteps.length) {
       await demolishDraft();
@@ -457,6 +480,10 @@ export class CoasterDraftSession {
 
     await session.focusOnHead();
     const view = await session.refreshState();
+    if (isImpulseShuttle(site.spec) && !view.options.length) {
+      await demolishDraft();
+      return { ok: false, error: "No launch spike could safely return the train to this station." };
+    }
     return { ok: true, session, view, cost: totalCost };
   }
 
@@ -491,7 +518,7 @@ export class CoasterDraftSession {
     return this.deps.client.coasterSimulate({
       rideType: this.rideItem.rideType,
       rideObject: this.rideItem.objectIndex,
-      pieces: [...pieces],
+      pieces: pieces.map((p) => withTrackVariant(this.spec, p)),
       mode: this.modeCode,
       liftSpeed: this.liftSpeedMph,
       launchSpeed: this.launchSpeedMph,
@@ -555,7 +582,7 @@ export class CoasterDraftSession {
 
     const options: CoasterElementOption[] = [];
     if (!this.isClosed) {
-      options.push(...(await this.buildMacroOptions(grid)));
+      options.push(...(isImpulseShuttle(this.spec) ? await this.buildShuttleOptions(grid) : await this.buildMacroOptions(grid)));
       const close = closeRoute?.found ? await this.buildCloseOption(closeRoute) : null;
       if (close) options.push(close);
     }
@@ -563,14 +590,54 @@ export class CoasterDraftSession {
     return this.toView();
   }
 
+  private async buildShuttleOptions(grid: TileGrid): Promise<CoasterElementOption[]> {
+    const options: CoasterElementOption[] = [];
+    for (const macro of IMPULSE_SPIKES) {
+      const walk = walkMacroElement(this.head, macro, this.deps.segmentsByType);
+      if (!walk || !isTrackFootprintClear(grid, walk.tiles, this.occupiedSpans, this.clearanceOpts)) continue;
+      const sim = await this.simulatePieces([...this.pieces, ...walk.pieces]);
+      // Reaching the open end means a launch over the top, not a successful test.
+      if (!shuttleReturned(sim)) continue;
+      options.push({
+        choice: 0, kind: "macro", category: "lift", macroId: macro.id, label: macro.label,
+        preview: formatRatingsShort(sim.ratings) || "Returned to station",
+        pieces: walk.pieces, macroSpecs: macro.pieces, nextHead: walk.next,
+      });
+    }
+    return options;
+  }
+
   /** A route from the track head back to the station, once there is something to close. */
   private findCloseRoute(grid: TileGrid): ReturnRouteResult | null {
     if (this.isClosed || this.userSections < 1) return null;
-    return findReturnToStationPath(grid, this.head, this.origin, this.spec, this.deps.segmentsByType, this.occupiedSpans, {
-      ...this.routeLimits,
-      maxNodes: CLOSE_ROUTE_MAX_NODES,
-      brakeRunTiles: CLOSE_BRAKE_RUN_TILES,
-    });
+    return this.returnRoute(grid, CLOSE_ROUTE_MAX_NODES);
+  }
+
+  private returnRoute(grid: TileGrid, maxNodes: number): ReturnRouteResult {
+    const route = (spans: OccupiedTrackSpans) =>
+      findReturnToStationPath(grid, this.head, this.origin, this.spec, this.deps.segmentsByType, spans, {
+        ...this.routeLimits, maxNodes, brakeRunTiles: CLOSE_BRAKE_RUN_TILES,
+      });
+    // Long queues take up one flank of the station. Where possible keep
+    // the other usable for a parallel station, its huts and queue access.
+    const { entrance, exit, stationTiles } = this.site;
+    if (!this.deps.syncPartner && entrance.direction === exit.direction) {
+      const side = dirDelta(entrance.direction);
+      const forward = dirDelta(this.origin.direction);
+      const reserve: PieceTile[] = [];
+      for (let i = -2; i < stationTiles.length + 3; i++) {
+        for (let j = 1; j <= 4; j++) {
+          const x = stationTiles[0]!.x + forward.dx * i + side.dx * j;
+          const y = stationTiles[0]!.y + forward.dy * i + side.dy * j;
+          reserve.push({ x, y, lowZ: this.origin.z, highZ: this.origin.z + CLEARANCE_Z });
+        }
+      }
+      const spans = new Map([...this.occupiedSpans].map(([key, values]) => [key, [...values]]));
+      addOccupiedSpans(spans, reserve);
+      const spaced = route(spans);
+      if (spaced.found) return spaced;
+    }
+    return route(this.occupiedSpans);
   }
 
   /** The park around the draft as it is now; as last seen if it cannot be read. */
@@ -751,7 +818,11 @@ export class CoasterDraftSession {
     addOccupiedSpans(withMacro, walked.tiles);
     return canCloseCircuit(grid, walked.next, this.origin, this.spec, this.deps.segmentsByType, withMacro, {
       ...this.routeLimits,
-      maxNodes: CANDIDATE_ROUTE_MAX_NODES,
+      // A parallel station has an entire partner circuit on one side.
+      // Give its initial lift the full routing budget before ruling it out.
+      maxNodes: this.deps.syncPartner && this.userSections === 0 && walked.macro.category === "lift"
+        ? FINISH_ROUTE_MAX_NODES
+        : CANDIDATE_ROUTE_MAX_NODES,
     });
   }
 
@@ -810,6 +881,7 @@ export class CoasterDraftSession {
       sectionCount: this.userSections,
       pieceCount: this.pieces.length,
       isClosed: this.isClosed,
+      isShuttle: isImpulseShuttle(this.spec),
       canCloseNow: this.canCloseNow,
       head: { ...this.head },
       headSpeedMph: Math.round(this.lastSim.headSpeedMph),
@@ -861,7 +933,7 @@ export class CoasterDraftSession {
       };
     }
 
-    const steps = option.pieces.map((p) => trackPlaceStep(p, this.rideItem.rideType, this.rideId));
+    const steps = option.pieces.map((p) => trackPlaceStep(withTrackVariant(this.spec, p), this.rideItem.rideType, this.rideId));
     const exec = await executeStagedSteps(this.deps.client, this.deps.stage, steps, true);
     if (exec.completedCount !== steps.length) {
       if (exec.completedCount > 0) {
@@ -890,13 +962,13 @@ export class CoasterDraftSession {
       endIndex: this.pieces.length,
     });
     this.head = { ...option.nextHead };
-    this.isClosed = option.kind === "close_circuit" || headsMatch(this.head, this.origin);
+    this.isClosed = isImpulseShuttle(this.spec) || option.kind === "close_circuit" || headsMatch(this.head, this.origin);
 
     await this.focusOnHead();
     const view = await this.refreshState();
     return {
       ok: true,
-      message: draftMessages.added(option.label, this.isClosed),
+      message: isImpulseShuttle(this.spec) ? "Shuttle track complete." : draftMessages.added(option.label, this.isClosed),
       draft: view,
     };
   }
@@ -983,7 +1055,9 @@ export class CoasterDraftSession {
     }
 
     if (opts.launchSpeedMph !== undefined) {
-      const clamped = clamp(Math.round(opts.launchSpeedMph), 5, 100);
+      const speed = Math.round(opts.launchSpeedMph);
+      // InvertedImpulseCoasterRTD.OperatingSettings limits the raw launch setting.
+      const clamped = isImpulseShuttle(this.spec) ? clamp(speed, 10, 33) : clamp(speed, 5, 100);
       calls.push({
         action: "ridesetsetting",
         args: { ride: this.rideId, setting: RideSetSetting.OPERATION, value: clamped },
@@ -995,7 +1069,7 @@ export class CoasterDraftSession {
     }
 
     if (opts.trains !== undefined) {
-      const clamped = clamp(Math.round(opts.trains), 1, 8);
+      const clamped = clamp(Math.round(opts.trains), 1, isImpulseShuttle(this.spec) ? 1 : 8);
       calls.push({
         action: "ridesetvehicle",
         args: { ride: this.rideId, type: RideSetVehicleType.NUM_TRAINS, value: clamped, colour: 0 },
@@ -1134,7 +1208,7 @@ export class CoasterDraftSession {
       }
 
       if (newSuffix.length > 0) {
-        const placeSteps = newSuffix.map((p) => trackPlaceStep(p, this.rideItem.rideType, this.rideId));
+        const placeSteps = newSuffix.map((p) => trackPlaceStep(withTrackVariant(this.spec, p), this.rideItem.rideType, this.rideId));
         const placeRes = await executeStagedSteps(this.deps.client, this.deps.stage, placeSteps, true);
         if (placeRes.completedCount !== placeSteps.length) {
           // Roll back newSuffix and restore oldSuffix
@@ -1146,7 +1220,7 @@ export class CoasterDraftSession {
           }
           if (oldSuffix.length > 0) {
             await this.deps.client.executeBatch(
-              oldSuffix.map((p) => trackPlaceCall(p, this.rideItem.rideType, this.rideId)),
+              oldSuffix.map((p) => trackPlaceCall(withTrackVariant(this.spec, p), this.rideItem.rideType, this.rideId)),
               false,
             );
           }
@@ -1167,7 +1241,7 @@ export class CoasterDraftSession {
         this.origin,
       );
       this.head = walked ? walked.end : { ...this.origin };
-      this.isClosed = headsMatch(this.head, this.origin) && this.sections.length > 1;
+      this.isClosed = (isImpulseShuttle(this.spec) || headsMatch(this.head, this.origin)) && this.sections.length > 1;
     }
 
     await this.focusOnHead();
@@ -1189,15 +1263,7 @@ export class CoasterDraftSession {
           draft: this.toView(),
         };
       }
-      const route = findReturnToStationPath(
-        grid,
-        this.head,
-        this.origin,
-        this.spec,
-        this.deps.segmentsByType,
-        this.occupiedSpans,
-        { ...this.routeLimits, maxNodes: FINISH_ROUTE_MAX_NODES, brakeRunTiles: CLOSE_BRAKE_RUN_TILES },
-      );
+      const route = this.returnRoute(grid, FINISH_ROUTE_MAX_NODES);
       if (!route.found) {
         const view = await this.refreshState();
         return {
@@ -1208,7 +1274,7 @@ export class CoasterDraftSession {
         };
       }
 
-      const closeSteps = route.pieces.map((p) => trackPlaceStep(p, this.rideItem.rideType, this.rideId));
+      const closeSteps = route.pieces.map((p) => trackPlaceStep(withTrackVariant(this.spec, p), this.rideItem.rideType, this.rideId));
       const exec = await executeStagedSteps(this.deps.client, this.deps.stage, closeSteps, true);
       if (exec.completedCount !== closeSteps.length) {
         if (exec.completedCount > 0) {
@@ -1241,6 +1307,9 @@ export class CoasterDraftSession {
     }
 
     const finalSim = await this.simulatePieces(this.pieces);
+    if (isImpulseShuttle(this.spec) && !shuttleReturned(finalSim)) {
+      return { ok: false, message: "Shuttle did not safely return. Adjust launch speed or undo the spike.", draft: await this.refreshState() };
+    }
     this.lastSim = finalSim;
     const analysis = analyzeCoasterSimulation(
       this.snapshot(),

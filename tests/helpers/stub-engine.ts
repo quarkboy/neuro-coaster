@@ -46,7 +46,7 @@ export function makeStubWorld(weather = "sunny"): DirectorWorldView {
         objectiveParkValue: 0,
         objectiveYear: 3,
       },
-      weather: { climate: "warm", current: weather, temperature: 21, future: "sunny" },
+      weather: { climate: "warm", current: weather, temperature: 21 },
       rideCount: 1,
       pluginTicks: 100,
     },

@@ -1,0 +1,114 @@
+diff --git a/src/openrct2/ride/RideRatings.cpp b/src/openrct2/ride/RideRatings.cpp
+index 19d05d7..2598a13 100644
+--- a/src/openrct2/ride/RideRatings.cpp
++++ b/src/openrct2/ride/RideRatings.cpp
+@@ -147,6 +147,7 @@ namespace OpenRCT2
+     static void RideRatingsApplyBonusProximity(
+         RideRating::Tuple& ratings, const Ride& ride, RideRating::UpdateState& state, RatingsModifier modifier);
+     static void RideRatingsApplyBonusScenery(RideRating::Tuple& ratings, const Ride& ride, RatingsModifier modifier);
++    int32_t RideSceneryScore(const Ride& ride, CoordsXY* anchor, bool* underground);
+     static void RideRatingsApplyRequirementLength(RideRating::Tuple& ratings, const Ride& ride, RatingsModifier modifier);
+     static void RideRatingsApplyRequirementDropHeight(RideRating::Tuple& ratings, const Ride& ride, RatingsModifier modifier);
+     static void RideRatingsApplyRequirementMaxSpeed(RideRating::Tuple& ratings, const Ride& ride, RatingsModifier modifier);
+@@ -1750,7 +1751,7 @@ namespace OpenRCT2
+      * Calculates a score based on the surrounding scenery.
+      *  rct2: 0x0065E557
+      */
+-    static int32_t ride_ratings_get_scenery_score(const Ride& ride)
++    int32_t RideSceneryScore(const Ride& ride, CoordsXY* anchor, bool* underground)
+     {
+         auto stationIndex = RideGetFirstValidStationStart(ride);
+         CoordsXY location;
+@@ -1770,11 +1771,15 @@ namespace OpenRCT2
+             location = ride.getStation(stationIndex).start;
+         }
+ 
++        if (anchor != nullptr)
++            *anchor = location;
+         int32_t z = TileElementHeight(location);
+ 
+         // Check if station is underground, returns a fixed mediocre score since you can't have scenery underground
+         if (z > ride.getStation(stationIndex).getBaseZ())
+         {
++            if (underground != nullptr)
++                *underground = true;
+             return 40;
+         }
+ 
+@@ -2095,7 +2100,7 @@ namespace OpenRCT2
+ 
+     static void RideRatingsApplyBonusScenery(RideRating::Tuple& ratings, const Ride& ride, RatingsModifier modifier)
+     {
+-        RideRatingsAdd(ratings, (ride_ratings_get_scenery_score(ride) * modifier.excitement) >> 16, 0, 0);
++        RideRatingsAdd(ratings, (RideSceneryScore(ride, nullptr, nullptr) * modifier.excitement) >> 16, 0, 0);
+     }
+ 
+     static void RideRatingsApplyRequirementLength(RideRating::Tuple& ratings, const Ride& ride, RatingsModifier modifier)
+diff --git a/src/openrct2/scripting/bindings/ride/ScRide.cpp b/src/openrct2/scripting/bindings/ride/ScRide.cpp
+index ccf31aa..386836d 100644
+--- a/src/openrct2/scripting/bindings/ride/ScRide.cpp
++++ b/src/openrct2/scripting/bindings/ride/ScRide.cpp
+@@ -19,6 +19,11 @@
+     #include "../object/ScObject.hpp"
+     #include "ScRideStation.hpp"
+ 
++namespace OpenRCT2
++{
++    int32_t RideSceneryScore(const Ride& ride, CoordsXY* anchor, bool* underground);
++}
++
+ namespace OpenRCT2::Scripting
+ {
+     void ScRide::Register(JSContext* ctx)
+@@ -43,6 +48,7 @@ namespace OpenRCT2::Scripting
+             JS_CGETSET_DEF("music", ScRide::music_get, ScRide::music_set),
+             JS_CGETSET_DEF("stations", ScRide::stations_get, nullptr),
+             JS_CGETSET_DEF("price", ScRide::price_get, ScRide::price_set),
++            JS_CGETSET_DEF("sceneryRating", ScRide::sceneryRating_get, nullptr),
+             JS_CGETSET_DEF("excitement", ScRide::excitement_get, ScRide::excitement_set),
+             JS_CGETSET_DEF("intensity", ScRide::intensity_get, ScRide::intensity_set),
+             JS_CGETSET_DEF("nausea", ScRide::nausea_get, ScRide::nausea_set),
+@@ -471,6 +477,31 @@ namespace OpenRCT2::Scripting
+         return JS_UNDEFINED;
+     }
+ 
++    JSValue ScRide::sceneryRating_get(JSContext* ctx, JSValue thisVal)
++    {
++        const auto* ride = GetRide(thisVal);
++        if (ride == nullptr)
++            return JS_UNDEFINED;
++        for (const auto& modifier : ride->getRideTypeDescriptor().RatingsData.Modifiers)
++        {
++            if (modifier.type != RatingsModifierType::bonusScenery || modifier.excitement <= 0)
++                continue;
++            CoordsXY anchor{ -1, -1 };
++            bool underground = false;
++            const auto score = RideSceneryScore(*ride, &anchor, &underground);
++            if (anchor.x < 0 || anchor.y < 0)
++                return JS_UNDEFINED;
++            auto result = JS_NewObject(ctx);
++            JS_SetPropertyStr(ctx, result, "x", JS_NewInt32(ctx, anchor.x / 32));
++            JS_SetPropertyStr(ctx, result, "y", JS_NewInt32(ctx, anchor.y / 32));
++            JS_SetPropertyStr(ctx, result, "fixed", JS_NewBool(ctx, underground));
++            JS_SetPropertyStr(ctx, result, "score", JS_NewInt32(ctx, score));
++            JS_SetPropertyStr(ctx, result, "bonus", JS_NewInt32(ctx, (score * modifier.excitement) >> 16));
++            return result;
++        }
++        return JS_UNDEFINED;
++    }
++
+     JSValue ScRide::excitement_get(JSContext* ctx, JSValue thisVal)
+     {
+         auto ride = GetRide(thisVal);
+diff --git a/src/openrct2/scripting/bindings/ride/ScRide.hpp b/src/openrct2/scripting/bindings/ride/ScRide.hpp
+index 69e42e5..df80d2d 100644
+--- a/src/openrct2/scripting/bindings/ride/ScRide.hpp
++++ b/src/openrct2/scripting/bindings/ride/ScRide.hpp
+@@ -103,6 +103,7 @@ namespace OpenRCT2::Scripting
+         static JSValue stations_get(JSContext* ctx, JSValue thisVal);
+         static JSValue price_get(JSContext* ctx, JSValue thisVal);
+         static JSValue price_set(JSContext* ctx, JSValue thisVal, JSValue value);
++        static JSValue sceneryRating_get(JSContext* ctx, JSValue thisVal);
+         static JSValue excitement_get(JSContext* ctx, JSValue thisVal);
+         static JSValue excitement_set(JSContext* ctx, JSValue thisVal, JSValue value);
+         static JSValue intensity_get(JSContext* ctx, JSValue thisVal);

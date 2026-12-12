@@ -27,6 +27,7 @@ export const MAX_SPINNER_CLICKS = 12;
 /** Windows the operator opens, innermost first: what a flow may leave behind. */
 const OPERATOR_WINDOWS: readonly MotorWindowKind[] = [
   "dropdown",
+  "sign",
   "text_input",
   "ride_prompt",
   "staff_fire_prompt",
@@ -287,7 +288,7 @@ export class UiOperator {
     kind: MotorWindowKind,
     number: number | undefined,
     key: string,
-    entry: Pick<MotorLocateParams, "index" | "text" | "value" | "terrainSurface" | "viewOption" | "trackType">,
+    entry: Pick<MotorLocateParams, "index" | "text" | "value" | "terrainSurface" | "viewOption" | "trackType"> | "last",
     signal: AbortSignal,
   ): Promise<boolean> {
     const { engine, choreographer } = this;
@@ -298,7 +299,9 @@ export class UiOperator {
     let chosen = false;
     try {
       const open = await engine.waitFor(async () => (await engine.uiState())?.dropdown ?? null, REACT_MS, signal);
-      const item = open ? await engine.locate({ kind: "dropdown", ...entry }) : null;
+      const item = open ? await engine.locate({
+        kind: "dropdown", ...(entry === "last" ? { index: open.count - 1 } : entry),
+      }) : null;
       if (item && item.ready && hasRect(item)) {
         await engine.moveCursor(centre(item), { targetWidth: item.bottom - item.top + 1 }, signal);
         await engine.wait(MOTOR_TIMING.readPauseMs / 4, signal);
@@ -316,11 +319,36 @@ export class UiOperator {
     return chosen;
   }
 
+  async setToolSize(kind: MotorWindowKind, wanted: number, signal: AbortSignal): Promise<boolean> {
+    const state = await this.engine.uiState();
+    const current = state?.land?.size;
+    if (current === undefined) return false;
+    if (current === wanted) return true;
+
+    const diff = wanted - current;
+    if (Math.abs(diff) <= 6) {
+      const key = diff > 0 ? "size_increase" : "size_decrease";
+      if (!(await this.clickable(kind, undefined, key))) return false;
+      if (!(await this.choreographer.hoverWidget(kind, undefined, key, signal))) return false;
+      for (let i = 0; i < Math.abs(diff); i++) {
+        await this.engine.cursorAction("click", { holdMs: MOTOR_TIMING.quickPressMs }, signal);
+        await this.engine.wait(MOTOR_TIMING.quickPressMs, signal);
+      }
+    } else if (await this.clickable(kind, undefined, "size")) {
+      await this.click(kind, undefined, "size", signal);
+      await this.typeAndConfirm(String(wanted), signal);
+    } else {
+      return false;
+    }
+    const after = (await this.engine.uiState())?.land?.size;
+    return after === wanted;
+  }
+
   /**
    * Fills in the open text prompt, a key stroke at a time, and clicks OK.
    * Throws when no prompt is open.
    */
-  async typeAndConfirm(text: string, signal: AbortSignal): Promise<void> {
+  async typeAndConfirm(text: string, signal: AbortSignal, beforeConfirm?: () => Promise<void>): Promise<void> {
     const { engine } = this;
     const prompt = await this.need("the text prompt opening", async () => (await engine.uiState())?.textInput ?? null, signal);
     const wanted = prompt.maxLength > 0 ? text.slice(0, prompt.maxLength) : text;
@@ -332,6 +360,7 @@ export class UiOperator {
       if (!(await engine.typeText(wanted.slice(0, i)))) throw new UiFlowError("the text prompt closed while typing");
     }
     await engine.wait(MOTOR_TIMING.readPauseMs / 4, signal);
+    await beforeConfirm?.();
     await this.click("text_input", undefined, "ok", signal);
     await this.need("the text prompt closing", async () => (await engine.uiState())?.textInput === null, signal);
   }

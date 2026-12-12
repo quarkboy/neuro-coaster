@@ -125,11 +125,11 @@ export class MotorStage extends BaseStage {
    * Management actions are clicked through the game's windows when the build
    * can do that, and run directly otherwise (stock build, `motorSpeed` 0).
    */
-  async performActions(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal): Promise<ExecuteBatchResult> {
+  async performActions(calls: EngineActionCall[], stopOnError: boolean, signal?: AbortSignal, progress?: (detail: string) => void): Promise<ExecuteBatchResult> {
     if (this.instant || !this.management.active) return this.client.executeBatch(calls, stopOnError);
     const release = this.hold("management");
     try {
-      return await this.management.perform(calls, stopOnError, signal);
+      return await this.management.perform(calls, stopOnError, signal, progress);
     } finally {
       release();
     }
@@ -165,11 +165,13 @@ export class MotorStage extends BaseStage {
     steps: readonly BuildStep[],
     stopOnError: boolean,
     signal?: AbortSignal,
+    checkpoint?: (index: number) => void,
   ): Promise<ExecuteBatchResult> {
     if (this.instant || !this.management.active) {
       const results: EngineActionResult[] = [];
       let completedCount = 0;
       for (let i = 0; i < steps.length; i++) {
+        checkpoint?.(i);
         const step = steps[i]!;
         await this.presentBuildStep(step, { index: i, total: steps.length, signal });
         const res = (await this.client.executeBatch([step.call], true)).results[0] ?? {
@@ -189,7 +191,7 @@ export class MotorStage extends BaseStage {
       if (hasCoaster) {
         return await this.coaster.performSteps(steps, stopOnError, signal);
       }
-      return await this.landscaping.performSteps(steps, stopOnError, signal);
+      return await this.landscaping.performSteps(steps, stopOnError, signal, checkpoint);
     } finally {
       release();
     }
@@ -215,7 +217,12 @@ export class MotorStage extends BaseStage {
     // A build needs the screen to itself.
     await this.management.settle();
     await this.fallback.setHighlight([]);
-    return UiBuild.begin(this.engine, this.choreographer, this.client, plan, this.onNote, signal);
+    const build = await UiBuild.begin(this.engine, this.choreographer, this.client, plan, this.onNote, signal);
+    if (build && (plan.kind === "custom_ride" || plan.kind === "transport_ride")) {
+      build.construction = this.coaster;
+      build.settings = this.management;
+    }
+    return build;
   }
 
   async presentBuildStep(step: BuildStep, ctx: BuildStepContext): Promise<void> {

@@ -1,3 +1,9 @@
+import { pathAccess } from "../world/path-access.ts";
+import { managePaths } from "./live/paths.ts";
+import { ParkWork } from "./live/work.ts";
+import { CleaningHistory } from "../world/cleaning-history.ts";
+import { cleaningGraph, cleaningCoverage } from "../world/handyman.ts";
+import { RideDraft } from "./live/ride-draft.ts";
 import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { CoasterTuneOptions } from "../coaster/index.ts";
@@ -19,7 +25,7 @@ import { EngineCatalog } from "./live/catalog.ts";
 import { CoasterDrafts } from "./live/coaster-drafts.ts";
 import { commitBuildPlan } from "./live/commit.ts";
 import { SceneRunner, type LiveContext } from "./live/context.ts";
-import { listAvailableSceneryStyles } from "../solver/scenery.ts";
+import { listAvailableSceneryStyles, sceneryMenu } from "../solver/scenery.ts";
 import * as landscaping from "./live/landscaping.ts";
 import * as management from "./live/management.ts";
 import { listBuildCatalog, payloadOf, proposeSites } from "./live/proposals.ts";
@@ -56,7 +62,10 @@ export interface LiveDirectorEngineOptions {
  * - `catalog.ts`, `context.ts`: shared park data and how actions are shown
  */
 export class LiveDirectorEngine implements DirectorEngine {
+  readonly work = new ParkWork();
+  private readonly cleaningHistory = new CleaningHistory();
   private readonly ctx: LiveContext;
+  private rideDraft?: RideDraft;
   private readonly coaster: CoasterDrafts;
   private readonly menuReservationId: string;
   private hasMenuReservation = false;
@@ -70,8 +79,8 @@ export class LiveDirectorEngine implements DirectorEngine {
       world,
       stage,
       catalog: new EngineCatalog(client, options.tracksDir),
+      work: this.work,
       scenes: new SceneRunner(client, stage),
-      pinnedStaffIds: new Set(),
       ...(options.agentId ? { agentId: options.agentId } : {}),
       ...(options.agentName ? { agentName: options.agentName } : {}),
     };
@@ -82,7 +91,7 @@ export class LiveDirectorEngine implements DirectorEngine {
   async refreshWorld(): Promise<DirectorWorldView> {
     const { client, world, catalog } = this.ctx;
     const [loadedCatalog, snapshot, rides, guests, staff, research, grid] = await Promise.all([
-      catalog.load().catch(() => null),
+      catalog.loadScenery().catch(() => null),
       client.getSnapshot(),
       client.getRides(),
       client.getGuestsSummary(),
@@ -92,8 +101,8 @@ export class LiveDirectorEngine implements DirectorEngine {
     ]);
     const analysis = analyzePark(snapshot, rides, guests, grid);
     const availableSceneryStyles = loadedCatalog
-      ? listAvailableSceneryStyles(loadedCatalog.smallScenery, loadedCatalog.sceneryGroups)
-      : undefined;
+      ? listAvailableSceneryStyles(loadedCatalog.smallScenery, loadedCatalog.sceneryGroups, loadedCatalog.walls, loadedCatalog.features)
+      : [];
     return {
       snapshot,
       rides,
@@ -101,7 +110,9 @@ export class LiveDirectorEngine implements DirectorEngine {
       staff,
       research,
       analysis,
-      ...(availableSceneryStyles ? { availableSceneryStyles } : {}),
+      sanitation: this.cleaningHistory.report(snapshot.parkName, snapshot.date.ticksElapsed, guests, staff, analysis.zones),
+      cleaning: cleaningCoverage(cleaningGraph(grid,rides,guests),staff,analysis.zones),
+      availableSceneryStyles,
     };
   }
 
@@ -116,7 +127,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     option: BuildMenuOption | null,
     world: DirectorWorldView,
     opts?: { syncWithRideId?: number },
-  ): Promise<{ itemName: string; proposals: SiteProposal[] }> {
+  ): Promise<{ itemName: string; proposals: SiteProposal[]; feedback?: string }> {
     const result = await proposeSites(this.ctx, category, option, world, opts);
     if (result.proposals.length > 0) {
       this.releasePlacementHold ??= this.ctx.stage.hold("placement menu", "waiting");
@@ -154,9 +165,24 @@ export class LiveDirectorEngine implements DirectorEngine {
 
   commitSite(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): Promise<CommitSiteFeedback> {
     const payload = payloadOf(proposal);
+    if (payload.kind === "build_plan" && payload.interactive) {
+      if (this.rideDraft) return Promise.resolve({ok:false,message:"Finish or scrap the current ride."});
+      return RideDraft.start(this.ctx,payload,opts).then(({session,feedback}) => {
+        this.rideDraft = session;
+        return feedback;
+      }).catch(error => ({ok:false,message:String(error)}));
+    }
     return payload.kind === "custom_coaster_station"
       ? this.coaster.start(menu, proposal, payload, opts)
       : commitBuildPlan(this.ctx, menu, proposal, payload, opts);
+  }
+
+  async editRideDraft(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback> {
+    if (!this.rideDraft) return {ok:false,message:"No active ride draft."};
+    const feedback = await this.rideDraft.edit(stepId,move,name);
+    if (feedback.ok && feedback.rideId !== undefined) feedback.message += await management.rebalanceStaffPatrolZones(this.ctx);
+    if (!feedback.rideDraft) this.rideDraft = undefined;
+    return feedback;
   }
 
   // --- Custom coaster draft --------------------------------------------------
@@ -195,6 +221,14 @@ export class LiveDirectorEngine implements DirectorEngine {
     return management.demolishRide(this.ctx, rideId);
   }
 
+  async listPaths() {
+    return pathAccess(await this.ctx.world.getGrid(), await this.ctx.client.getRides());
+  }
+
+  managePaths(action: "close" | "reopen", id: string) {
+    return this.ctx.scenes.scene("paths", () => managePaths(this.ctx, action, id));
+  }
+
   manageStaff(opts: Parameters<DirectorEngine["manageStaff"]>[0]): Promise<ActionExecutionFeedback> {
     return management.manageStaff(this.ctx, opts);
   }
@@ -227,6 +261,10 @@ export class LiveDirectorEngine implements DirectorEngine {
 
   furnishArea(opts: Parameters<DirectorEngine["furnishArea"]>[0]): Promise<ActionExecutionFeedback> {
     return landscaping.furnishArea(this.ctx, opts);
+  }
+
+  async listScenery(style?: string) {
+    return sceneryMenu(await this.ctx.catalog.loadScenery(), style);
   }
 
   decorateArea(opts: Parameters<DirectorEngine["decorateArea"]>[0]): Promise<ActionExecutionFeedback> {

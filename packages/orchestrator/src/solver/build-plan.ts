@@ -43,7 +43,7 @@ export interface BuildStep {
   usesRide: boolean;
 }
 
-export type BuildPlanKind = "stall" | "flat_ride" | "td6_coaster" | "transport_ride" | "path";
+export type BuildPlanKind = "stall" | "flat_ride" | "td6_coaster" | "custom_ride" | "transport_ride" | "path";
 
 export interface BuildPlan {
   kind: BuildPlanKind;

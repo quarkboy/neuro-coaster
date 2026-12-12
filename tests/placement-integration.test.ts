@@ -1,8 +1,9 @@
+import { LiveDirectorEngine } from "../packages/orchestrator/src/director/live-engine.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { DIR_DELTAS, type InventedRideInfo } from "@neuro-coaster/protocol";
+import { DIR_DELTAS, LAND_STEP_Z, type PathLayer, type InventedRideInfo } from "@neuro-coaster/protocol";
 import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live/footpath-style.ts";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
@@ -221,26 +222,29 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
       return c;
     };
 
-    const reachesBaselineRegularPath = (startX: number, startY: number): boolean => {
-      const startTile = postGrid.get(startX, startY);
-      if (!startTile || !startTile.hasPath || startTile.pathIsQueue) return false;
-      const visited = new Set<string>([`${startX},${startY}`]);
-      const queue: Array<{ x: number; y: number }> = [{ x: startX, y: startY }];
-      while (queue.length > 0) {
-        const cur = queue.shift()!;
-        const key = `${cur.x},${cur.y}`;
-        if (baselineRegularPaths.has(key)) return true;
-        const t = postGrid.get(cur.x, cur.y);
-        if (!t || !t.hasPath || t.pathIsQueue) continue;
+    // Follow reciprocal edges on the same deck. A 2D lookup can jump
+    // from a queue bridge to the path underneath it, or lose the queue.
+    type Deck = PathLayer & { x: number; y: number };
+    function decks(grid: TileGrid, x: number, y: number): Deck[] {
+      const t = grid.get(x, y);
+      return t?.hasPath ? [t, ...(t.upperPaths ?? []).map(layer => ({ ...layer, x, y }))] : [];
+    }
+    const edgeZ = (p: Deck, dir: number) => p.pathZ + (p.pathSlopeDir === dir ? LAND_STEP_Z : 0);
+    const reachesBaseline = (start: Deck): boolean => {
+      const visited = new Set<string>();
+      const queue = [start];
+      for (const cur of queue) {
+        const key = `${cur.x},${cur.y},${cur.pathZ}`;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        if (!cur.pathIsQueue && baselineRegularPaths.has(`${cur.x},${cur.y}`) &&
+            initialGrid.get(cur.x, cur.y)?.pathZ === cur.pathZ) return true;
         for (const { dx, dy, dir } of DIR_DELTAS) {
-          if ((t.pathEdges & (1 << dir)) === 0) continue;
-          const nb = postGrid.get(cur.x + dx, cur.y + dy);
-          if (!nb || !nb.hasPath || nb.pathIsQueue) continue;
-          if ((nb.pathEdges & (1 << ((dir + 2) & 3))) === 0) continue;
-          const nKey = `${nb.x},${nb.y}`;
-          if (!visited.has(nKey)) {
-            visited.add(nKey);
-            queue.push({ x: nb.x, y: nb.y });
+          if (!(cur.pathEdges & (1 << dir))) continue;
+          const back = (dir + 2) & 3;
+          for (const nb of decks(postGrid, cur.x + dx, cur.y + dy)) {
+            if (!cur.pathIsQueue && nb.pathIsQueue) continue;
+            if ((nb.pathEdges & (1 << back)) && edgeZ(cur, dir) === edgeZ(nb, back)) queue.push(nb);
           }
         }
       }
@@ -252,34 +256,42 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     const newEntrances: Array<{ x: number; y: number }> = [];
     for (let y = 0; y < postGrid.height; y++) {
       for (let x = 0; x < postGrid.width; x++) {
-        const before = initialGrid.get(x, y);
         const after = postGrid.get(x, y);
         if (!after) continue;
         if (after.hasEntrance && !baselineEntrances.has(`${x},${y}`)) {
           newEntrances.push({ x, y });
         }
-        if (after.hasPath && !before?.hasPath) {
-          if (after.pathSlopeDir !== null) {
-            const hiDir = after.pathSlopeDir;
+        for (const deck of decks(postGrid, x, y)) {
+          if (decks(initialGrid, x, y).some(p => p.pathZ === deck.pathZ)) continue;
+          if (deck.pathSlopeDir !== null) {
+            const hiDir = deck.pathSlopeDir;
             const loDir = (hiDir + 2) & 3;
             const perpMask = (1 << ((hiDir + 1) & 3)) | (1 << ((hiDir + 3) & 3));
             assert.equal(
-              after.pathEdges & perpMask,
+              deck.pathEdges & perpMask,
               0,
-              `Sloped path at (${x},${y}) has illegal perpendicular pathEdges=${after.pathEdges}`,
+              `Sloped path at (${x},${y}) has illegal perpendicular pathEdges=${deck.pathEdges}`,
             );
             assert.equal(
-              (after.pathEdges & (1 << hiDir)) !== 0 && (after.pathEdges & (1 << loDir)) !== 0,
+              (deck.pathEdges & (1 << hiDir)) !== 0 && (deck.pathEdges & (1 << loDir)) !== 0,
               true,
-              `Sloped path at (${x},${y}) disconnected on slope ends (pathEdges=${after.pathEdges}, slopeDir=${hiDir})`,
+              `Sloped path at (${x},${y}) disconnected on slope ends (pathEdges=${deck.pathEdges}, slopeDir=${hiDir})`,
             );
           }
-          if (after.pathIsQueue) {
-            newlyPlacedQueues.push(after);
+          if (deck.pathIsQueue) {
+            newlyPlacedQueues.push(deck);
           }
         }
       }
     }
+
+    const expectedQueues = flatOutcome.queueTiles + (thrillOutcome?.queueTiles ?? 0) +
+      coasterOutcome.queueTiles + monorailOutcome.queueTiles + mineManiaOutcome.queueTiles;
+    assert.equal(newlyPlacedQueues.length, expectedQueues, "Every planned queue tile exists, including upper decks");
+    assert.ok(newlyPlacedQueues.some(p => postGrid.get(p.x, p.y)!.pathZ < p.pathZ),
+      "Expected a queue bridge over another path");
+    assert.ok(newlyPlacedQueues.some(p => postGrid.spansAt(p.x, p.y).some(s =>
+      s.kind === "track" && s.clearanceZ <= p.pathZ)), "Expected a queue bridge over track");
 
     // Every new queue tile must have exact degree 2 in OpenRCT2's pathEdges bitmask.
     for (const qTile of newlyPlacedQueues) {
@@ -301,49 +313,16 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     let connectedViaRegular = 0;
     for (const hut of newEntrances) {
       let hutConnected = false;
+      const hutZ = postGrid.get(hut.x, hut.y)?.spans?.find(s => s.kind === "entrance")?.baseZ;
       for (const { dx, dy, dir } of DIR_DELTAS) {
-        const nb = postGrid.get(hut.x + dx, hut.y + dy);
-        if (!nb || !nb.hasPath) continue;
-        const backBit = 1 << ((dir + 2) & 3);
-        if ((nb.pathEdges & backBit) === 0) continue;
-
-        if (nb.pathIsQueue) {
-          // Trace strictly through connected queue pathEdges until reaching a regular path tile.
-          const qVisited = new Set<string>([`${nb.x},${nb.y}`]);
-          const qQueue: Array<{ x: number; y: number }> = [{ x: nb.x, y: nb.y }];
-          let reachedBaselineViaQueue = false;
-          while (qQueue.length > 0) {
-            const cur = qQueue.shift()!;
-            const qt = postGrid.get(cur.x, cur.y);
-            if (!qt || !qt.hasPath) continue;
-            for (const step of DIR_DELTAS) {
-              if ((qt.pathEdges & (1 << step.dir)) === 0) continue;
-              const adj = postGrid.get(cur.x + step.dx, cur.y + step.dy);
-              if (!adj || !adj.hasPath) continue;
-              if ((adj.pathEdges & (1 << ((step.dir + 2) & 3))) === 0) continue;
-              if (!adj.pathIsQueue) {
-                if (reachesBaselineRegularPath(adj.x, adj.y)) {
-                  reachedBaselineViaQueue = true;
-                }
-              } else {
-                const k = `${adj.x},${adj.y}`;
-                if (!qVisited.has(k)) {
-                  qVisited.add(k);
-                  qQueue.push({ x: adj.x, y: adj.y });
-                }
-              }
-            }
-          }
-          if (reachedBaselineViaQueue) {
-            hutConnected = true;
-            connectedViaQueue++;
-            break;
-          }
-        } else if (reachesBaselineRegularPath(nb.x, nb.y)) {
-          hutConnected = true;
-          connectedViaRegular++;
-          break;
-        }
+        const back = (dir + 2) & 3;
+        const nb = decks(postGrid, hut.x + dx, hut.y + dy).find(p =>
+          (p.pathEdges & (1 << back)) && edgeZ(p, back) === hutZ);
+        if (!nb || !reachesBaseline(nb)) continue;
+        hutConnected = true;
+        if (nb.pathIsQueue) connectedViaQueue++;
+        else connectedViaRegular++;
+        break;
       }
       assert.equal(hutConnected, true, `Hut at (${hut.x},${hut.y}) failed OpenRCT2 pathEdges BFS to park entrance`);
     }
@@ -375,6 +354,41 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
       `Expected all staffsetpatrolarea calls to succeed: ${JSON.stringify(patrolRes.results)}`,
     );
     assert.equal(staffList.some((s) => s.staffType === "handyman" && s.orders === 7), true);
+
+    // Verify the game's actual patrol mask and mode across director instances.
+    const makeDirector = () => new LiveDirectorEngine({
+      client, world, stage, tracksDir: path.join(config.rct2DataPath, "Tracks"),
+    });
+    const director = makeDirector();
+    const staffId = staffList.find(s => s.staffType === "handyman")!.id;
+    const baseline = await director.refreshWorld();
+    const mechanic = baseline.staff.find(s => s.staffType === "mechanic")!;
+    assert.ok(baseline.cleaning && baseline.cleaning.covered > 400);
+    const zone = baseline.analysis.zones.find(z => z.trafficScore > 0)!;
+    const assigned = await director.manageStaff({ action: "assign_patrol", staffId, zoneId: zone.id, world: baseline });
+    assert.ok(assigned.ok, assigned.message);
+    const pinned = (await makeDirector().refreshWorld()).staff.find(s => s.id === staffId)!;
+    assert.equal(pinned.patrolMode, "manual");
+    assert.ok(pinned.patrol!.length > 0 && pinned.patrol!.length <= 256);
+    // A successful headless drop must release the player’s pickup reference.
+    // Two consecutive moves of the same worker used to toggle the second pickup off.
+    const other = baseline.analysis.zones.find(z => z.id !== zone.id && z.trafficScore > 0)!;
+    for (const target of [other, zone]) {
+      const moved = await director.manageStaff({action:"assign_patrol",staffId,zoneId:target.id,world:baseline});
+      assert.ok(moved.ok, moved.message);
+      const actual = (await client.getStaff()).find(s=>s.id===staffId)!;
+      assert.ok(actual.patrol?.some(t=>t.x===Math.floor(actual.x/32) && t.y===Math.floor(actual.y/32)));
+    }
+    const cleared = await director.manageStaff({ action: "clear_patrol", staffId });
+    assert.ok(cleared.ok, cleared.message);
+    const roaming = (await client.getStaff()).find(s => s.id === staffId)!;
+    assert.equal(roaming.patrolMode, "roam");
+    assert.deepEqual(roaming.patrol, []);
+    const restored = await director.manageStaff({ action: "auto_patrol", staffId });
+    assert.ok(restored.ok, restored.message);
+    const after = await director.refreshWorld();
+    assert.equal(after.cleaning?.covered, baseline.cleaning.covered);
+    assert.deepEqual(after.staff.find(s => s.id === mechanic.id)?.patrol, mechanic.patrol);
 
     // Run briefly at speed 4 to confirm stability with guests and rides running.
     await client.executeBatch([{ action: "gamesetspeed", args: { speed: 4 } }]);

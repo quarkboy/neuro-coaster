@@ -14,9 +14,8 @@ export interface LiveContext {
   readonly world: WorldModel;
   readonly stage: Stage;
   readonly catalog: EngineCatalog;
+  readonly work?: import("./work.ts").ParkWork;
   readonly scenes: SceneRunner;
-  /** Staff IDs pinned by the AI to an explicit `zone_id`, excluded from automatic rebalancing. */
-  readonly pinnedStaffIds: Set<number>;
   /** Optional multi-agent identity for reservation & attribution filtering. */
   readonly agentId?: string;
   readonly agentName?: string;
@@ -58,11 +57,11 @@ export class SceneRunner {
    * motor, through the game's own windows) gets them; otherwise they go
    * straight to the game. The results look the same either way.
    */
-  act(calls: EngineActionCall[], stopOnError = true): Promise<ExecuteBatchResult> {
+  act(calls: EngineActionCall[], stopOnError = true, progress?: (detail: string) => void): Promise<ExecuteBatchResult> {
     // Outside a scene nobody would close the windows this leaves open, so it becomes one.
-    if (this.depth === 0) return this.scene("management", () => this.act(calls, stopOnError));
+    if (this.depth === 0) return this.scene("management", () => this.act(calls, stopOnError, progress));
     return this.stage.performActions
-      ? this.stage.performActions(calls, stopOnError)
+      ? this.stage.performActions(calls, stopOnError, undefined, progress)
       : this.client.executeBatch(calls, stopOnError);
   }
 }

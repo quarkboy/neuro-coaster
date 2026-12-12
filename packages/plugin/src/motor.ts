@@ -1,4 +1,6 @@
 import {
+  SceneryType,
+  type EngineActionCall,
   MOTOR_CURSORS,
   MOTOR_EASINGS,
   MOTOR_SEE_THROUGH,
@@ -71,6 +73,8 @@ interface NeuroMotorApi {
     easing?: string;
     cursor?: string;
   }): number;
+  sceneryClick?(args: Record<string, number>): boolean;
+  rightClickAddition?(target: { x: number; y: number; z: number }): boolean;
   press(options?: { sound?: boolean }): void;
   release(): void;
   click(options?: { sound?: boolean; holdMs?: number }): void;
@@ -113,6 +117,7 @@ interface ActivePath {
   segments: MotorSegment[];
   next: number;
   then: MotorCursorParams["then"];
+  additionTarget?: MotorCursorParams["additionTarget"];
   holdMs: number | undefined;
   sound: boolean;
 }
@@ -131,6 +136,10 @@ let activePanId: number | null = null;
 let idle: IdleState | null = null;
 let polling = false;
 let captureUntil = 0;
+let capturedBy: string | undefined;
+export function capturedAgent() {
+  return Date.now() < captureUntil ? capturedBy : undefined;
+}
 /** What `motor_actions` reports: the actions a click in one of the game's windows can cause. */
 const LOGGED_ACTIONS: Record<string, true> = {
   ridesetname: true,
@@ -161,6 +170,7 @@ const LOGGED_ACTIONS: Record<string, true> = {
   ridedemolish: true,
   trackdesign: true,
   trackplace: true,
+  mazesettrack: true,
   trackremove: true,
   rideentranceexitplace: true,
   rideentranceexitremove: true,
@@ -173,7 +183,11 @@ const LOGGED_ACTIONS: Record<string, true> = {
   waterraise: true,
   waterlower: true,
   surfacesetstyle: true,
-  smallsceneryplace: true,
+  smallsceneryplace: true, smallsceneryremove: true, smallscenerysetcolour: true,
+  wallplace: true, wallremove: true, wallsetcolour: true,
+  largesceneryplace: true, largesceneryremove: true, largescenerysetcolour: true,
+  bannersetstyle: true, bannerplace: true, bannerremove: true, bannersetcolour: true,
+  signsetname: true, bannersetname: true,
   footpathadditionplace: true,
   footpathadditionremove: true,
 };
@@ -259,7 +273,9 @@ function startSegment(motor: NeuroMotorApi, segment: MotorSegment): void {
 function finishPath(motor: NeuroMotorApi, path: ActivePath, cancelled: boolean): void {
   if (activePath === path) activePath = null;
   if (!cancelled) {
-    if (path.then === "click") {
+    if (path.then === "removeAddition" && path.additionTarget) {
+      motor.rightClickAddition?.(path.additionTarget);
+    } else if (path.then === "click") {
       motor.click({ sound: path.sound, ...(path.holdMs !== undefined ? { holdMs: path.holdMs } : {}) });
     } else if (path.then === "press") {
       motor.press({ sound: path.sound });
@@ -354,6 +370,7 @@ export function motorCapabilities(): MotorCapabilitiesResult {
   return {
     available: true,
     version: motor.version,
+    canRemoveAddition: typeof motor.rightClickAddition === "function",
     screen: { width: state.screenWidth, height: state.screenHeight },
     cursor: { x: state.x, y: state.y, visible: state.visible },
   };
@@ -364,7 +381,7 @@ export function motorCursor(params: Partial<MotorCursorParams>): MotorStartResul
   const rawPath = Array.isArray(params.path) ? params.path : [];
   const segments = rawPath.map((segment, index) => cleanSegment(segment ?? {}, index));
   const cursor = oneOf(params.cursor, MOTOR_CURSORS, "cursor");
-  const then = oneOf(params.then, ["click", "press", "release"] as const, "then");
+  const then = oneOf(params.then, ["click", "press", "release", "removeAddition"] as const, "then");
   const holdMs = optionalFinite(params.holdMs, "holdMs");
 
   const motor = getMotor();
@@ -384,7 +401,12 @@ export function motorCursor(params: Partial<MotorCursorParams>): MotorStartResul
     });
   }
 
-  const path: ActivePath = { id, segments, next: 0, then, holdMs, sound: params.sound !== false };
+  const additionTarget = then === "removeAddition" ? {
+    x: finite(params.additionTarget?.x, "additionTarget.x"),
+    y: finite(params.additionTarget?.y, "additionTarget.y"),
+    z: finite(params.additionTarget?.z, "additionTarget.z"),
+  } : undefined;
+  const path: ActivePath = { id, additionTarget, segments, next: 0, then, holdMs, sound: params.sound !== false };
   activePath = path;
   const first = segments[0];
   if (first) {
@@ -478,7 +500,15 @@ export function motorWorldToScreen(params: Partial<MotorWorldToScreenParams>): M
   if (!motor) return { points: [] };
   const state = motor.state();
   return {
-    points: points.map((point) => motor.worldToScreen(point) ?? { x: 0, y: 0, visible: false }),
+    points: points.map((point) => {
+      if (!params.patrol) return motor.worldToScreen(point) ?? { x: 0, y: 0, visible: false };
+      const x = Math.floor(point.x / TILE_SIZE);
+      const y = Math.floor(point.y / TILE_SIZE);
+      if (x < 0 || y < 0 || x >= map.size.x || y >= map.size.y) return { x: 0, y: 0, visible: false };
+      const path = map.getTile(x, y).elements.find(e => e.type === "footpath" && !e.isGhost);
+      const z = path?.baseZ ?? landHeightAt(point.x, point.y);
+      return { ...(motor.worldToScreen({ ...point, z }) ?? { x: 0, y: 0, visible: false }), z };
+    }),
     screen: { width: state.screenWidth, height: state.screenHeight },
   };
 }
@@ -528,7 +558,7 @@ export function noteMotorRequest(): void {
   if (captureUntil > 0) captureUntil = Date.now() + CAPTURE_LEASE_MS;
 }
 
-export function motorCapture(params: Partial<MotorCaptureParams>): MotorCaptureResult {
+export function motorCapture(params: Partial<MotorCaptureParams>, agentId?: string): MotorCaptureResult {
   const motor = getMotor();
   if (!motor) return { captured: false };
   if (params.enabled !== true) {
@@ -538,8 +568,30 @@ export function motorCapture(params: Partial<MotorCaptureParams>): MotorCaptureR
   // Wandering on its own would now move the real pointer.
   idle = null;
   const captured = motor.capture(true);
+  capturedBy = agentId;
   captureUntil = captured ? Date.now() + CAPTURE_LEASE_MS : 0;
   return { captured };
+}
+
+export function sceneryClick(call: EngineActionCall, viewZ: number, agent: string) {
+  const motor = getMotor();
+  if (!motor?.sceneryClick || capturedAgent() !== agent) return false;
+  const { args, action, expectedFeature: feature } = call;
+  const old = feature ?? call.expectedWall ?? call.expectedDecoration;
+  const placing = action.endsWith("place");
+  const type = action.startsWith("smallscenery") ? SceneryType.SMALL :
+    action.startsWith("wall") || feature?.type === "wall" ? SceneryType.WALL :
+    action.startsWith("banner") ? SceneryType.BANNER : SceneryType.LARGE;
+  if (!placing && !old) return false;
+  return motor.sceneryClick({
+    type, mode: placing ? 0 : action.endsWith("setcolour") ? 1 : 2,
+    x: feature ? feature.x * TILE_SIZE : finite(args.x, "x"),
+    y: feature ? feature.y * TILE_SIZE : finite(args.y, "y"),
+    z: feature?.z ?? finite(args.z, "z"), viewZ,
+    object: placing ? finite(args.object, "object") : old!.object,
+    direction: placing ? Number(args.edge ?? args.direction) : old!.direction,
+    quadrant: Number(args.quadrant ?? 0), replace: placing && call.expectedDecoration ? 1 : 0,
+  });
 }
 
 export function motorPlacement(params: Partial<MotorPlacementParams>): MotorCaptureResult {

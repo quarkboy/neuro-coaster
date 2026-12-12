@@ -393,6 +393,8 @@ const PATCH_TABLES: Record<string, MotorWindowKind> = {
   Water: "water",
   ClearScenery: "clear_scenery",
   Scenery: "scenery",
+  PatrolArea: "patrol_area",
+  Sign: "sign",
   Map: "map",
   News: "news",
 };
@@ -403,7 +405,8 @@ function patchKeys(): Map<MotorWindowKind, Set<string>> {
   const tables = new Map<MotorWindowKind, Set<string>>();
   let current: Set<string> | null = null;
   for (const line of patch.split("\n")) {
-    const start = /^\+\s*std::span<const NeuroMotor::WidgetKey> NeuroMotor(\w+)Widgets\(\)$/.exec(line);
+    const start = /^\+\s*static std::span<const WidgetKey> (Sign|PatrolArea)Widgets\(\)$/.exec(line) ??
+      /^\+\s*std::span<const NeuroMotor::WidgetKey> NeuroMotor(\w+)Widgets\(\)$/.exec(line);
     if (start) {
       const kind = PATCH_TABLES[start[1]];
       assert.ok(kind, `the patch has a key table for ${start[1]} that the audit does not know`);
@@ -412,12 +415,11 @@ function patchKeys(): Map<MotorWindowKind, Set<string>> {
       continue;
     }
     if (!current) continue;
-    if (/^\+\s*return kKeys;/.test(line)) {
+    if (/^\+\s*return (?:kKeys|keys);/.test(line)) {
       current = null;
       continue;
     }
-    const key = /^\+\s*\{ "([a-z0-9_]+)",/.exec(line);
-    if (key) current.add(key[1]);
+    for (const key of line.matchAll(/\{ "([a-z0-9_]+)",/g)) current.add(key[1]!);
   }
   return tables;
 }
@@ -492,7 +494,7 @@ test("LiveDirectorEngine tidies the stage after any management action, also one 
     }
   }
   const stage = new WatchedStage();
-  const engine = new LiveDirectorEngine({ client: {} as IpcClient, world: {} as never, stage, tracksDir: "" });
+  const engine = new LiveDirectorEngine({ client: {getStaff: async () => []} as unknown as IpcClient, world: {} as never, stage, tracksDir: "" });
   const scenes = new SceneRunner({} as IpcClient, stage);
   const act = scenes.act.bind(scenes);
 
@@ -666,7 +668,8 @@ test("MotorStage performAreaSteps drives native clear_scenery, land, water, and 
   assert.equal(game.log.filter((a) => a.action === "footpathadditionplace").length, 2);
   // Unsupported / non-square actions fell back cleanly to direct execution.
   assert.equal(game.direct.some((a) => a.action === "surfacesetstyle"), true);
-  assert.equal(game.direct.some((a) => a.action === "footpathadditionremove"), true);
+  assert.equal(game.direct.some((a) => a.action === "footpathadditionremove"), false);
+  assert.equal(game.log.filter(a => a.action === "footpathadditionremove").length, 1);
   // Tool windows should be closed after settle().
   await stage.settle();
   assert.deepEqual(game.openKinds(), []);
@@ -1056,4 +1059,39 @@ test("UiCoasterBuilder clicks exact 3-tile/5-tile curves and helices without ban
     await stage.settle();
     assert.deepEqual(game.openKinds(), []);
   }
+});
+
+test("a missed orders widget after hiring never repeats the hire", async () => {
+  const { game, management, engine } = await setup();
+  const inspect = engine.inspectWindow.bind(engine);
+  engine.inspectWindow = async (...args) => {
+    const w = await inspect(...args);
+    if (args[0] === "staff" && w?.widgets) delete w.widgets.checkbox_4;
+    return w;
+  };
+  const hired = await management.perform([call("staffhire", {autoPosition:true,staffType:0,costumeIndex:0,staffOrders:7})],true);
+  assert.equal(game.staff.length,1);
+  assert.equal(hired.results[0].data?.peep,game.staff[0].id);
+  assert.equal(game.staff[0].orders,7);
+  assert.deepEqual(game.direct.map(c=>c.action),["staffsetorders"]);
+  await management.settle();
+});
+
+test("a lost hire notification is reconciled with the roster before retrying", async () => {
+  const { game, engine } = await setup();
+  const op = new UiOperator(engine, new Choreographer(engine, () => 0.5));
+  const click = op.clickForAction.bind(op);
+  op.clickForAction = async (...args) => {
+    const entry = await click(...args);
+    return args[3] === "staffhire" ? null : entry;
+  };
+  const management = new UiManagement(op, game);
+  const result = await management.perform([
+    call("staffhire", {autoPosition: true, staffType: 0, costumeIndex: 0, staffOrders: 7}),
+  ], true);
+  assert.equal(game.staff.length, 1);
+  assert.equal(game.staff[0].orders, 7);
+  assert.equal(result.results[0].data?.peep, game.staff[0].id);
+  assert.equal(game.direct.length, 0);
+  await management.settle();
 });

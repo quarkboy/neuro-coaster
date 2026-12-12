@@ -185,7 +185,6 @@ test("proposeSites skips tiles reserved by another agent and falls back only whe
     stage,
     catalog: new EngineCatalog(fakeClient, "/nonexistent-tracks"),
     scenes: new SceneRunner(fakeClient, stage),
-    pinnedStaffIds: new Set(),
     agentId: "neuro",
     agentName: "Neuro",
   };

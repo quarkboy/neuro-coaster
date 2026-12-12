@@ -105,14 +105,14 @@ export function analyzePark(
       bottlenecks.push({
         severity: "warning",
         kind: "lost_guests",
-        message: `${guests.lostCount}/${guests.totalInPark} guests are lost — check path connectivity or add an Information Kiosk.`,
+        message: `${guests.lostCount}/${guests.totalInPark} guests report navigation trouble — check path connectivity or add an Information Kiosk.`,
       });
     }
     if (ratio(guests.tiredCount) > 0.25) {
       bottlenecks.push({
         severity: "info",
         kind: "tired_guests",
-        message: `${guests.tiredCount}/${guests.totalInPark} guests are tired — consider placing benches.`,
+        message: `${guests.tiredCount}/${guests.totalInPark} guests have low energy — consider placing benches.`,
       });
     }
     if (ratio(guests.nauseousCount) > 0.15) {

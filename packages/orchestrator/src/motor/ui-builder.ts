@@ -136,6 +136,8 @@ function okResult(cost: number): EngineActionResult {
  * action directly. The plan stays the single source of truth either way.
  */
 export class UiBuild implements StagedBuild {
+  settings?: import("./ui-management.ts").UiManagement;
+  construction?: import("./ui-coaster-builder.ts").UiCoasterBuilder;
   rideId: number | undefined;
   cost = 0;
   readonly done = new Set<number>();
@@ -231,6 +233,18 @@ export class UiBuild implements StagedBuild {
       return await this.engine.run(async (s) => {
         await this.engine.capture(true);
         if (step.kind !== "path" && step.kind !== "queue") await this.putAwayPathTool(s);
+        if (this.settings && (step.kind === "configure" || step.kind === "open")) {
+          try {
+            return await this.settings.buildSetting(call, s);
+          } catch (error) {
+            if (!(error instanceof UiFlowError)) throw error;
+            this.note(`${call.action}: ${error.message}. Applying the setting directly.`);
+            return null;
+          }
+        }
+        if (this.construction && (step.kind === "track" || step.kind === "demolish" || step.kind === "entrance" || step.kind === "exit")) {
+          return this.construction.executeWindowStep({ ...step, call }, s);
+        }
         switch (step.kind) {
           case "track":
             return await this.placeFlatRide(step, call, s);
@@ -257,6 +271,7 @@ export class UiBuild implements StagedBuild {
   /** Closes whatever the build left open and gives the mouse back. Safe to call twice. */
   async end(): Promise<void> {
     if (!this.engine.canCapture) return;
+    await this.settings?.settle();
     if (this.pinnedPieces > 0) {
       this.note(
         `"${this.plan.label}": ${this.pinnedPieces} path piece(s) were out of reach of the path tools and were placed at a pinned height.`,
@@ -364,6 +379,18 @@ export class UiBuild implements StagedBuild {
     if (this.plan.design) {
       await this.need(() => engine.inspectWindow("track_list"), "track design list", signal);
       return;
+    }
+    if (this.plan.kind === "custom_ride" || this.plan.kind === "transport_ride") {
+      // Rides with saved designs first offer a "Build custom design" row.
+      const next = await this.need(async () => {
+        if ((await engine.uiState())?.construction?.placing) return "construction";
+        return await engine.inspectWindow("track_list") ? "list" : null;
+      }, "custom construction or design list", signal);
+      if (next === "list") {
+        const row = await engine.locate({ kind: "track_list", name: "", scroll: true });
+        if (!row || row.index !== 0) throw new UiFlowError("custom design row missing");
+        await this.clickItem(row, signal);
+      }
     }
     const state = await this.need(
       async () => {

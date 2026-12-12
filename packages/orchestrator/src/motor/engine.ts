@@ -40,6 +40,7 @@ export interface MoveCursorOptions {
   targetWidth?: number;
   cursor?: MotorCursor;
   then?: MotorCursorParams["then"];
+  additionTarget?: WorldXYZ;
   /** Unscaled; divided by the speed like every other duration. */
   holdMs?: number;
   sound?: boolean;
@@ -127,6 +128,11 @@ export class MotorEngine {
   get speed(): number {
     const speed = this.getSpeed();
     return Number.isFinite(speed) && speed > 0 ? speed : 0;
+  }
+
+  /** The game can guard a furniture right-click by tile and height. */
+  get canRemoveAddition(): boolean {
+    return this.capabilities.canRemoveAddition === true;
   }
 
   /** The game build can drive its own construction windows (pointer capture). */
@@ -250,12 +256,41 @@ export class MotorEngine {
       path,
       visible: true,
       ...(options.cursor ? { cursor: options.cursor } : {}),
+      ...(options.additionTarget ? { additionTarget: options.additionTarget } : {}),
       ...(options.then ? { then: options.then } : {}),
       ...(holdMs !== undefined ? { holdMs } : {}),
       ...(options.sound !== undefined ? { sound: options.sound } : {}),
     };
     const finished = await this.animate(id, pathDurationMs(path), signal, () => this.client.request("motor_cursor", params));
     if (finished) this.cursor = { x: to.x, y: to.y };
+  }
+
+  /** Press at the first centre and visit every remaining centre with the button down.
+   * Straight legs keep the brush inside cardinally adjacent tiles, including at turns. */
+  async dragThrough(points: ScreenXY[], signal: AbortSignal): Promise<void> {
+    if (!points.length) return;
+    const [start, ...rest] = points;
+    await this.moveCursor(start, { targetWidth: 12 }, signal);
+    try {
+      await this.cursorAction("press", {}, signal);
+      signal.throwIfAborted();
+      if (rest.length) {
+        const path = rest.map(({ x, y }) => ({ x, y, durationMs: scaleMs(40, this.speed) }));
+        const id = this.nextId++;
+        const finished = await this.animate(id, pathDurationMs(path), signal, () =>
+          this.client.request("motor_cursor", { id, path }),
+        );
+        if (!finished) throw new Error("Drag interrupted");
+        this.cursor = points.at(-1)!;
+      }
+    } finally {
+      // Release in place, even when cancellation interrupted a leg.
+      await this.client.request("motor_cursor", { id: this.nextId++, path: [], then: "release" });
+    }
+  }
+
+  async projectPatrol(points: WorldXYZ[]) {
+    return this.client.request("motor_world_to_screen", { points, patrol: true });
   }
 
   /** Presses, clicks or releases the cursor where it is. */

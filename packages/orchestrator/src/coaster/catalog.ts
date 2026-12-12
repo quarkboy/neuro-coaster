@@ -1,6 +1,7 @@
 import {
   LAND_STEP_Z,
   RideMode,
+  RideType,
   TrackElemType,
   tileKey,
   type CoasterRideSpec,
@@ -104,6 +105,16 @@ export function maxTrackHeightZ(spec: CoasterRideSpec): number {
   return Math.max(0, spec.maxHeight) * LAND_STEP_Z;
 }
 
+function verticalPlunge(): MacroPieceSpec[] {
+  return [p(E.DOWN_60_TO_DOWN_90), p(E.DOWN_90), p(E.DOWN_90_TO_DOWN_60),
+    p(E.DOWN_60_TO_DOWN_25), p(E.DOWN_25_TO_FLAT)];
+}
+
+/** A pair of half inversions must return to the starting rail orientation. */
+function inversion(id: string, label: string, minEntrySpeedMph: number, ...types: number[]): MacroElementDef {
+  return { id, label, category: "inversion", minEntrySpeedMph, pieces: types.map((type) => p(type)) };
+}
+
 /**
  * Full library of flat-to-flat macro elements. Filtered at runtime against each
  * ride's `CoasterRideSpec` and loaded `TrackSegmentInfo` map.
@@ -127,6 +138,32 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
     label: "Tall chain lift (+54ft)",
     category: "lift",
     pieces: [chain(E.FLAT_TO_UP_25), ...repeat(7, () => chain(E.UP_25)), chain(E.UP_25_TO_FLAT)],
+  },
+
+  {
+    id: "lift_vertical_approach",
+    label: "High chain lift for a vertical plunge",
+    category: "lift",
+    pieces: [chain(E.FLAT_TO_UP_25), ...repeat(13, () => chain(E.UP_25)), chain(E.UP_25_TO_FLAT)],
+  },
+  {
+    id: "lift_steep",
+    label: "Steep 60° chain lift",
+    category: "lift",
+    pieces: [chain(E.FLAT_TO_UP_25), chain(E.UP_25_TO_UP_60), chain(E.UP_60),
+      chain(E.UP_60_TO_UP_25), chain(E.UP_25_TO_FLAT)],
+  },
+  {
+    id: "lift_curved_left",
+    label: "Spiral chain lift left (180°)",
+    category: "lift",
+    pieces: repeat(2, () => chain(E.LEFT_CURVED_LIFT_HILL)),
+  },
+  {
+    id: "lift_curved_right",
+    label: "Spiral chain lift right (180°)",
+    category: "lift",
+    pieces: repeat(2, () => chain(E.RIGHT_CURVED_LIFT_HILL)),
   },
 
   // Drops
@@ -166,6 +203,19 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
       p(E.DOWN_60_TO_DOWN_25),
       p(E.DOWN_25_TO_FLAT),
     ],
+  },
+
+  {
+    id: "drop_vertical",
+    label: "Vertical plunge (90°)",
+    category: "drop",
+    pieces: [p(E.FLAT_TO_DOWN_25), p(E.DOWN_25_TO_DOWN_60), ...verticalPlunge()],
+  },
+  {
+    id: "drop_vertical_hold",
+    label: "Holding brake and vertical plunge (90°)",
+    category: "drop",
+    pieces: [p(E.BRAKE_FOR_DROP), ...verticalPlunge()],
   },
 
   // Hills
@@ -368,6 +418,12 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   },
 
   // Inversions
+  inversion("barrel_roll", "Barrel roll", 24, E.LEFT_BARREL_ROLL_UP_TO_DOWN, E.RIGHT_BARREL_ROLL_DOWN_TO_UP),
+  inversion("zero_g_roll", "Zero-G roll", 30, E.FLAT_TO_UP_25, E.LEFT_ZERO_G_ROLL_UP,
+    E.RIGHT_ZERO_G_ROLL_DOWN, E.DOWN_25_TO_FLAT),
+  inversion("inline_twist", "Inline twist", 24, E.LEFT_TWIST_DOWN_TO_UP, E.RIGHT_TWIST_UP_TO_DOWN),
+  inversion("immelmann", "Immelmann reversal", 40, E.FLAT_TO_UP_25, E.HALF_LOOP_UP, E.LEFT_TWIST_UP_TO_DOWN),
+  inversion("dive_loop", "Twist into diving half loop", 24, E.RIGHT_TWIST_DOWN_TO_UP, E.HALF_LOOP_DOWN, E.DOWN_25_TO_FLAT),
   {
     id: "vertical_loop_left",
     label: "Vertical loop (left)",
@@ -451,11 +507,29 @@ export function supportsStationLaunch(spec: CoasterRideSpec): boolean {
   );
 }
 
-/** True when the custom coaster builder has station, turns, 25° slopes, and propulsion to close circuits. */
+/** Terminal layouts, kept out of the flat-to-flat circuit vocabulary.
+ * Powered launch (not passthrough) catches a returning train at the station. */
+export const IMPULSE_SPIKES: readonly MacroElementDef[] = [8, 10].map((height) => ({
+  id: `impulse_spike_${height}`,
+  label: `Launch shuttle with a ${height}-piece vertical spike`,
+  category: "lift",
+  pieces: [p(E.FLAT), p(E.FLAT_TO_UP_25), p(E.UP_25_TO_UP_60), p(E.UP_60_TO_UP_90),
+    ...repeat(height, () => p(E.UP_90))],
+}));
+
+export function isImpulseShuttle(spec: CoasterRideSpec): boolean {
+  return spec.rideType === RideType.INVERTED_IMPULSE_COASTER &&
+    spec.modes.includes(RideMode.POWERED_LAUNCH) &&
+    [E.BEGIN_STATION, E.MIDDLE_STATION, E.END_STATION].every((type) => spec.supportedTrackTypes.includes(type)) &&
+    IMPULSE_SPIKES[0]!.pieces.every((piece) => spec.supportedTrackTypes.includes(piece.type));
+}
+
+/** A station and either a supported shuttle layout or a routable powered circuit. */
 export function isCustomCoasterEligible(spec: CoasterRideSpec): boolean {
   if (!spec.hasTrack || !spec.isCoaster) return false;
   const supported = new Set(spec.supportedTrackTypes);
   if (!supported.has(E.BEGIN_STATION)) return false;
+  if (spec.rideType === RideType.INVERTED_IMPULSE_COASTER) return isImpulseShuttle(spec);
   const hasQuarterTurn =
     supported.has(E.LEFT_QUARTER_TURN_1_TILE) ||
     supported.has(E.LEFT_QUARTER_TURN_3_TILES) ||
@@ -464,6 +538,7 @@ export function isCustomCoasterEligible(spec: CoasterRideSpec): boolean {
   if (!supported.has(E.UP_25) || !supported.has(E.DOWN_25)) return false;
   return (
     spec.flags.chainLift ||
+    Boolean(spec.flags.curvedLift && supported.has(E.LEFT_CURVED_LIFT_HILL) && supported.has(E.RIGHT_CURVED_LIFT_HILL)) ||
     spec.flags.boosters ||
     Boolean(spec.flags.poweredTrains) ||
     supportsStationLaunch(spec)
@@ -476,13 +551,18 @@ export function getSupportedMacroElements(
   segmentsByType: Map<number, TrackSegmentInfo>,
 ): MacroElementDef[] {
   const supported = new Set(spec.supportedTrackTypes);
+  if (isImpulseShuttle(spec)) return [];
   const hasHalfHelixDown =
     supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL) || supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_LARGE);
   const hasHalfHelixUp =
     supported.has(E.LEFT_HALF_BANKED_HELIX_UP_SMALL) || supported.has(E.LEFT_HALF_BANKED_HELIX_UP_LARGE);
 
-  return MACRO_ELEMENT_CATALOG.filter((macro) => {
-    if (macro.category === "lift" && !spec.flags.chainLift) return false;
+  const macros = MACRO_ELEMENT_CATALOG.filter((macro) => {
+    if (macro.category === "lift") {
+      if (macro.id.startsWith("lift_curved_") ? !spec.flags.curvedLift : !spec.flags.chainLift) return false;
+      if (macro.id === "lift_vertical_approach" && !supported.has(E.DOWN_90)) return false;
+      if (macro.id === "lift_steep" && !spec.flags.steepLift) return false;
+    }
     if (macro.category === "helix" && (!spec.flags.helix || !spec.flags.bankedCurves)) return false;
     if (macro.id.startsWith("helix_quarter_down_") && hasHalfHelixDown) return false;
     if (macro.id.startsWith("helix_quarter_up_") && hasHalfHelixUp) return false;
@@ -498,6 +578,32 @@ export function getSupportedMacroElements(
 
     return macro.pieces.every((piece) => supported.has(piece.type) && segmentsByType.has(piece.type));
   });
+
+  // The second twist belongs to the opposite paint variant. Never enable its
+  // other pieces in the base palette or leave the router on the opposite rail.
+  if (spec.flags.pairedFlyerTwists) {
+    const [first, second] = spec.flags.startsInverted
+      ? [E.LEFT_FLYER_TWIST_DOWN, E.RIGHT_FLYER_TWIST_UP]
+      : [E.LEFT_FLYER_TWIST_UP, E.RIGHT_FLYER_TWIST_DOWN];
+    if (supported.has(first) && segmentsByType.has(first) && segmentsByType.has(second)) {
+      macros.unshift(inversion("flyer_twist", "Flying inline roll", 24, first, second));
+    }
+  }
+  return macros;
+}
+
+/** Resolve the rail variant for native actions and the isolated simulator alike. */
+export function withTrackVariant(spec: CoasterRideSpec, piece: CoasterSimPieceInput): CoasterSimPieceInput {
+  switch (piece.type) {
+    case E.LEFT_FLYER_TWIST_UP:
+    case E.RIGHT_FLYER_TWIST_UP:
+      return { ...piece, inverted: false };
+    case E.LEFT_FLYER_TWIST_DOWN:
+    case E.RIGHT_FLYER_TWIST_DOWN:
+      return { ...piece, inverted: true };
+    default:
+      return spec.flags.startsInverted ? { ...piece, inverted: true } : piece;
+  }
 }
 
 /** Walks one macro element from `head`, returning sim-ready pieces and occupied tiles. */

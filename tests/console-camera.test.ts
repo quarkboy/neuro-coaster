@@ -42,7 +42,7 @@ function makeWorld(): DirectorWorldView {
         objectiveParkValue: 0,
         objectiveYear: 3,
       },
-      weather: { climate: "warm", current: "sunny", temperature: 22, future: "sunny" },
+      weather: { climate: "warm", current: "sunny", temperature: 22 },
       rideCount: 2,
       pluginTicks: 50,
     },
@@ -204,6 +204,7 @@ test("ConsoleServer serves UI, pushes WS updates, toggles chaos/HUD/speed, nudge
 
     // 2. Toggle chaos, HUD visibility, autoPause, and gameSpeed via POST /api/settings
     const idx = mockNeuro.frames.length;
+    assert.equal(settings.get().coasterMode, "engineering");
     const settingsRes = await fetch(`${baseUrl}api/settings`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -211,6 +212,7 @@ test("ConsoleServer serves UI, pushes WS updates, toggles chaos/HUD/speed, nudge
         chaosEnabled: true,
         hudVisible: false,
         autoCamera: false,
+        coasterMode: "assisted",
         autoPauseOnModal: true,
         gameSpeed: 3,
       }),
@@ -221,6 +223,12 @@ test("ConsoleServer serves UI, pushes WS updates, toggles chaos/HUD/speed, nudge
     assert.equal(updated.settings.hudVisible, false);
     assert.equal(updated.settings.autoCamera, false);
     assert.equal(updated.settings.autoPauseOnModal, true);
+    assert.equal(updated.settings.coasterMode, "assisted");
+    const invalid = await fetch(`${baseUrl}api/settings`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ coasterMode: "invalid" }),
+    });
+    assert.equal((await invalid.json()).settings.coasterMode, "assisted");
     assert.equal(updated.settings.gameSpeed, 3);
     assert.equal(engine.world.snapshot.gameSpeed, 3, "the speed setting is applied to the game");
     assert.deepEqual(settings.get().autoCamera, false);
@@ -318,6 +326,7 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
         hudVisible: launchCfg.hudVisible,
         autoCamera: launchCfg.autoCamera,
         autoPauseOnModal: launchCfg.autoPauseOnModal,
+        coasterMode: launchCfg.coasterMode,
         motorSpeed: launchCfg.motorSpeed,
         gameSpeed: launchCfg.gameSpeed,
       });
@@ -375,6 +384,11 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
     const standby = await standbyRes.json();
     assert.equal(standby.stream.phase, "stopped");
     assert.equal(standby.park, null);
+    assert.equal(standby.settings.coasterMode, "engineering");
+    const selection = await fetch(`${baseUrl}api/settings`, {
+      method: "POST", headers: authHeaders, body: JSON.stringify({ coasterMode: "assisted" }),
+    });
+    assert.equal((await selection.json()).settings.coasterMode, "assisted");
     assert.equal(Array.isArray(standby.stream.scenarios), true);
 
     const wsStates: Array<{ stream?: { phase: string }; park?: { paused: boolean; gameSpeed: number } | null }> = [];
@@ -396,6 +410,7 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
 
     const runningState = await (await fetch(`${baseUrl}api/state`, { headers: { Authorization: `Bearer ${token}` } })).json();
     assert.equal(runningState.stream.phase, "running");
+    assert.equal(runningState.settings.coasterMode, "assisted");
     assert.notEqual(runningState.park, null);
 
     // 3. Explicit remote pause and resume.
@@ -457,6 +472,7 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
     const restartedState = await (await fetch(`${baseUrl}api/state`, { headers: { Authorization: `Bearer ${token}` } })).json();
     assert.equal(restartedState.stream.phase, "running");
     assert.equal(restartedState.multiAgent, true);
+    assert.equal(restartedState.settings.coasterMode, "assisted");
     assert.equal(wsStates.some((s) => s.stream?.phase === "running"), true);
   } finally {
     wsAuthed?.terminate();

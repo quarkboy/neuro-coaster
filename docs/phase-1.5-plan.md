@@ -205,7 +205,7 @@ All timings below reflect default `motorSpeed = 1.0` (linearly scaled by `1 / mo
    - A short read pause, then `X`.
 4. **Staff Hiring & Patrol Zones (`manage_staff` + `rebalanceStaffPatrolZones`):**
    - *Hire:* Top Toolbar **Staff** → the type's tab → **Hire** (the game opens the new member's window) → **Options** tab, tick or untick the orders until they match the house rules (handymen do not mow) → `X`.
-   - *Patrol zones* are applied directly (painting them tile by tile is not worth the screen time); afterwards the staff list's **Show patrol area** button is switched on for a moment so the zones show on the park, then off.
+   - *Patrol zones* use variable-size square brushes for solid rectangles and a one-tile brush along narrow paths. The cursor drags along connected additions and removals separately, lifting to pan or change height.
    - *Fire:* click the row in the staff list → **Fire** in the staff window → **Yes** in the prompt.
 5. **Finances, Marketing & Research (`manage_finances`):**
    - Top Toolbar **Finances** → *Loan:* the `+` / `-` arrows on the Summary page ($1,000 a click; more than 12 clicks is applied directly, since the loan has no text prompt). *Research:* the Research page's funding dropdown (press, slide, release) and priority checkboxes. *Marketing:* the Marketing page's campaign button → the New Campaign window, pick the ride or shop item and the weeks → **Start**.

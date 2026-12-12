@@ -1,3 +1,4 @@
+import { cleaningGraph, key as pathKey, patrolBoxes, planHandymen } from "./handyman.ts";
 import {
   HEAT_CELL_TILES,
   tileToWorld,
@@ -58,6 +59,7 @@ export function clusterZones(
     ridesBySector.set(key, list);
   }
 
+  const active = cleaningGraph(grid, []);
   const zones: ZoneSummary[] = [];
   const nameCounts = new Map<string, number>();
   let nextId = 1;
@@ -66,7 +68,7 @@ export function clusterZones(
     for (let sx = 0; sx < cols; sx++) {
       let ownedTiles = 0;
       let buildableTiles = 0;
-      let pathTiles = 0;
+      let pathTiles = 0, activePaths = 0;
       const x0 = sx * SECTOR_SIZE;
       const y0 = sy * SECTOR_SIZE;
       const x1 = Math.min(grid.width, x0 + SECTOR_SIZE);
@@ -78,6 +80,7 @@ export function clusterZones(
           if (!t || !t.owned) continue;
           ownedTiles++;
           if (t.hasPath) pathTiles++;
+          if (t.hasPath && active.has(pathKey(t))) activePaths++;
           if (grid.isClearForBuilding(tx, ty)) buildableTiles++;
         }
       }
@@ -102,7 +105,7 @@ export function clusterZones(
         centerY,
         rideIds,
         buildableTiles,
-        trafficScore: (heatBySector.get(key) ?? 0) * 10 + pathTiles,
+        trafficScore: (heatBySector.get(key) ?? 0) * 10 + activePaths,
       });
     }
   }
@@ -215,44 +218,9 @@ export function computeStaffPatrolAssignments(
 ): StaffPatrolAssignment[] {
   const assignments: StaffPatrolAssignment[] = [];
   const reachablePaths = grid.getReachablePathTiles();
-  const parkEntrance = grid.getParkEntranceTile();
-
-  const anchors: Array<{ x: number; y: number }> = [];
-  for (const r of rides) {
-    for (const st of r.stations) {
-      anchors.push({ x: worldToTile(st.x), y: worldToTile(st.y) });
-    }
-  }
-  if (parkEntrance) {
-    anchors.push({ x: parkEntrance.x, y: parkEntrance.y });
-  }
-
-  const activePaths =
-    anchors.length > 0
-      ? reachablePaths.filter((p) =>
-          anchors.some((a) => Math.abs(p.x - a.x) + Math.abs(p.y - a.y) <= 12),
-        )
-      : reachablePaths;
-  const handymanTiles = (activePaths.length > 0 ? activePaths : reachablePaths).map((p) => ({
-    x: p.x,
-    y: p.y,
-  }));
-
-  const handymen = staff
-    .filter((s) => s.staffType === "handyman")
-    .sort((a, b) => a.id - b.id);
-  if (handymen.length > 0 && handymanTiles.length > 0) {
-    const groups = partitionPoints(
-      handymanTiles,
-      Math.min(handymen.length, handymanTiles.length),
-    );
-    for (let i = 0; i < handymen.length; i++) {
-      const grp = groups[i % groups.length];
-      assignments.push({
-        staffId: handymen[i].id,
-        staffType: "handyman",
-        boxes: [boundingBoxForTiles(grp, 1, grid.width, grid.height)],
-      });
+  if (staff.some(s => s.staffType === "handyman")) {
+    for (const [staffId, paths] of planHandymen(cleaningGraph(grid, rides), staff)) {
+      if (paths.length) assignments.push({staffId, staffType: "handyman", boxes: patrolBoxes(paths)});
     }
   }
 
@@ -280,8 +248,8 @@ export function computeStaffPatrolAssignments(
           boxes: [boundingBoxForTiles(grp, 5, grid.width, grid.height)],
         });
       }
-    } else if (handymanTiles.length > 0) {
-      const fallbackBox = boundingBoxForTiles(handymanTiles, 3, grid.width, grid.height);
+    } else if (reachablePaths.length > 0) {
+      const fallbackBox = boundingBoxForTiles(reachablePaths, 3, grid.width, grid.height);
       for (const m of mechanics) {
         assignments.push({
           staffId: m.id,

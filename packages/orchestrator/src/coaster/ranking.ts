@@ -39,6 +39,8 @@ function score(m: MacroElementDef, s: RankingState): number {
 
   // Slow and high: drop.
   if (s.headSpeedMph < SLOW_MPH && s.headHeightRelZ > HAS_HEIGHT_Z) {
+    if (m.id === "drop_vertical_hold" && s.headHeightRelZ >= 208) return 126;
+    if (m.id === "drop_vertical" && s.headHeightRelZ >= 224) return 125;
     if (m.id === "drop_steep_medium") return 120;
     if (m.id === "drop_gentle_medium") return 115;
     if (m.id === "drop_gentle_short") return 110;
@@ -79,5 +81,16 @@ function score(m: MacroElementDef, s: RankingState): number {
  * needs a sensible score here to be seen.
  */
 export function rankMacroCandidates(macros: readonly MacroElementDef[], state: RankingState): MacroElementDef[] {
-  return [...macros].sort((a, b) => score(b, state) - score(a, state));
+  const ranked = [...macros].sort((a, b) => score(b, state) - score(a, state));
+  const inversions = ranked.filter((m) => m.category === "inversion");
+  if (state.headSpeedMph < FAST_MPH || inversions.length <= 4) return ranked;
+
+  // Rotate large inversion palettes between sections so the same rolls do not
+  // always displace loops and corkscrews. Keep the best turn pair in reach.
+  let index = state.userSections % inversions.length;
+  const rotated = ranked.map((m) => m.category === "inversion" ? inversions[index++ % inversions.length]! : m);
+  const turns = rotated.filter((m) => m.category === "turn").slice(0, 2);
+  const rest = rotated.filter((m) => !turns.includes(m));
+  rest.splice(4, 0, ...turns);
+  return rest;
 }

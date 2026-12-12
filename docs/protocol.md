@@ -1,4 +1,4 @@
-# Neuro-Coaster IPC Protocol (v13)
+# Neuro-Coaster IPC Protocol (v17)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
@@ -14,21 +14,21 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":13,"type":"req","id":1,"method":"ping","params":{}}
+{"v":17,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
 ```json
-{"v":13,"type":"res","id":1,"ok":true,"result":{...}}
+{"v":17,"type":"res","id":1,"ok":true,"result":{...}}
 ```
 Or on error:
 ```json
-{"v":13,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":17,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":13,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":17,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
@@ -47,11 +47,11 @@ Or on error:
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name, `networkMode`, and connected multiplayer `players`. |
-| `get_snapshot` | `{}` | `ParkSnapshot` | Condensed park KPIs, date, scenario objective, weather, ride count, plugin ticks. |
+| `get_snapshot` | `{}` | `ParkSnapshot` | Park KPIs, date, scenario objective, current weather, ride count and plugin ticks. v17 adds attendance history, admissions, current and previous monthly marketing spend, and campaign rows from patch 0007. An absent campaign list means unavailable. An empty list means none active. v14 adds objectiveLength (metres), objectiveExcitement (hundredths) and objectiveMonthlyIncome (tenths of a dollar) to ScenarioInfo. |
 | `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations, colours, crashed flag, attributed `owner` (`EditActor`), and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
 | `get_objects` | `{ objectType }` | `{ objects: LoadedObjectSummary[] }` | Loaded objects of one type (`"ride"`, `"footpath_surface"`, `"footpath_railings"`, `"footpath_addition"`, `"small_scenery"`, `"scenery_group"`, `"terrain_surface"`, `"terrain_edge"`, ...). Scenery carries `flags`, `price`, `height` and its groups; groups carry their `items`. |
 | `get_map_tiles` | `{ x0?, y0?, width?, height? }` | `MapTilesWire` | Columnar tile data for a rectangle (defaults to the whole map). See §5. |
-| `get_guests_summary` | `{}` | `GuestsSummary` | In-park guest needs, lost counts, top thoughts, 8×8 heat cells, sample guests. |
+| `get_guests_summary` | `{}` | `GuestsSummary` | In-park guest needs, navigation complaint counts, top thoughts, 8×8 heat cells, sample guests. v17 adds retention aggregates from visible guest bars, cash and thoughts. v16 replaces litter identity and age fields with a session-local observationId and observedTicks since first sighting. Tile X/Y, world Z and vomit flags remain. |
 | `get_staff` | `{}` | `{ staff: StaffSummary[] }` | Hired staff with type, location, and orders. |
 | `get_research` | `{}` | `ResearchSummary` | Research funding/priorities and invented ride objects. |
 | `get_track_segments` | `{ types?: number[] }` | `{ segments: TrackSegmentInfo[] }` | `TrackSegment` geometry for piece walking. |
@@ -74,8 +74,8 @@ These drive the virtual cursor, camera glides and native windows of the patched 
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `motor_capabilities` | `{}` | `{ available, reason?, version?, screen?, cursor? }` | `reason` is `headless` or `unpatched` when unavailable. |
-| `motor_cursor` | `{ id, path: MotorSegment[], visible?, cursor?, then?, holdMs?, sound? }` | `{ accepted, reason? }` | Plays the legs in order from wherever the cursor is, then optionally clicks, presses or releases. Replaces a path already playing. |
+| `motor_capabilities` | `{}` | `{ available, reason?, version?, screen?, cursor?, canRemoveAddition? }` | `reason` is `headless` or `unpatched` when unavailable. |
+| `motor_cursor` | `{ id, path: MotorSegment[], visible?, cursor?, then?, additionTarget?, holdMs?, sound? }` | `{ accepted, reason? }` | Plays the legs in order from wherever the cursor is, then optionally clicks, presses or releases. With `canRemoveAddition`, `then="removeAddition"` requests a right-click only on a path addition matching `additionTarget` in world XYZ. Replaces a path already playing. |
 | `motor_pan` | `{ id, x, y, z?, durationMs, easing? }` | `{ accepted, reason? }` | Glides the main view until the world position is centred. `z` defaults to the land height there. |
 | `motor_open_window` | `{ kind, id?, tab? }` | `{ window }` | Opens a native window or brings it forward. |
 | `motor_inspect_window` | `{ kind, number? }` | `{ window }` | Position, page and named widget rectangles; `null` if not open. |
@@ -85,6 +85,7 @@ These drive the virtual cursor, camera glides and native windows of the patched 
 | `motor_idle` | `{ enabled, radius?, minPauseMs?, maxPauseMs? }` | `{ accepted, reason? }` | Lets the cursor wander on its own near where it is, with no further messages. |
 | `motor_cancel` | `{}` | `{ cancelled: number[], cursor? }` | Stops the running path, pan and idle wander where they are. |
 | `motor_capture` | `{ enabled }` | `{ captured }` | While captured the virtual cursor is the game's pointer: the real mouse is ignored and `motor_cursor` clicks are real clicks. Needs motor API 2. Lapses 5 s after the last request of any kind. |
+| `motor_scenery` | `{ call: EngineActionCall, viewZ: number, checkOnly?: boolean }` | `{ status: "sent" \| "unavailable" \| "changed" }` | Rechecks the planned target and invokes the captured scenery tool or viewport handler. With `checkOnly`, validates the target without clicking. Read the action log for the game result. |
 | `motor_placement` | `{ z: number \| null, pathSlope? }` | `{ captured }` | Pins the height the construction tools build at, so nothing in front of the tile can take the click. `pathSlope` (footpaths) is 0 for flat or 4 + the slope direction. `null` unpins. |
 | `motor_ui_state` | `{}` | `{ state: MotorUiState \| null }` | Active tool (with its window's number), Ride Construction state/direction/chainLift/brakeSpeed and active piece `preview`, track-design placement direction, selected path type, the Footpaths window's mode with its piece-by-piece position, direction, slope and preview piece, the Land tool's `size` and selected `surface`, the view's see-through options, the open dropdown with its entries (`text`, `value`, `checked`, `disabled`, `separator`), the open text prompt (`text`, `maxLength`), error bubble, view rotation, game speed. |
 | `motor_locate` | `{ kind, rideType?, rideObject?, name?, index?, id?, text?, value?, terrainSurface?, pathObject?, legacy?, viewOption?, sceneryType?, sceneryObject?, tab?, trackType?, scroll? }` | `{ item }` | Rectangle of a New Ride entry, a track-design row, a staff-list or ride-list row (`id`), a Scenery tab (`tab: true`) or grid tile (`sceneryType` + `sceneryObject`), or a dropdown entry (by position, text/value, `terrainSurface`, `trackType` in Ride Construction special pieces, footpath object, or the view menu's see-through option); `scroll` brings it into view first. |
@@ -117,6 +118,8 @@ These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct
 | `map_dirty` | `{ full: boolean, rects: TileRect[], actors?: EditActor[], attributed?: AttributedDirtyRegion[] }` | Map tiles may have changed, attributed by acting agent or multiplayer/local player. |
 | `motor_done` | `{ id, cancelled, cursor? }` | A `motor_cursor` or `motor_pan` animation ended. |
 
+The remote plugin starts afresh with each map. It clears transient ownership and reservations and marks the map dirty on startup. Only intransient plugins can use `map.changed` on the pinned build. All event subscriptions must succeed before the IPC listener starts. Run `npm run build:plugin` followed by `node --test tests/park-awareness.test.ts` to verify the built bundle and daily delivery.
+
 `map_dirty` comes from the plugin's `action.execute` hook, so it reports every executed `GameAction` **whoever issued it**: the orchestrator (`actors` tagged with the registered agent identity), a second AI client on the plugin IPC listener, or a human player locally or over OpenRCT2 multiplayer (`network.mode !== "none"` resolved via `e.player` and `network.players`). Actions with a position dirty a small padded rectangle; ranged actions dirty their range; actions with no usable bounds (`ridedemolish`, `trackdesign`, map resize, loading a park) set `full`. Staff and guest actions are ignored. Pending dirt is flushed before every response and on every tick, so a response to `execute_batch` is always preceded by the dirt it caused.
 
 The orchestrator's `WorldModel` consumes these: it re-reads only the dirty rectangles on the next `getGrid()`, `changedSince(revision, rect)` tells a planner whether the area a stored build plan depends on was touched after the plan was made, and `actorsSince(revision, rect, excludeAgentId)` names the external editors responsible.
@@ -138,15 +141,39 @@ interface MapTilesWire {
                        // path addition, broken addition, small scenery
   pathZ: number[];
   pathBits: number[];  // pathEdges | (pathSlopeDir + 1) << 4 | wallEdges << 8
+  upperPaths?: number[]; // triples [tileIndex, baseZ, pathBits] with queue in bit 7
+  queues?: number[];    // quads [tileIndex, baseZ, rideId, stationIndex]
+  features?: Array<[number, SceneryFeature]>; // sequence zero of large objects, path banners and sign walls
+  walls?: Array<[number, WallSummary]>; // per edge and height, with ownership relative to this agent
+  decorations?: Array<[number, OwnedDecoration]>; // requesting agent only, with exact object, height, quadrant, direction and colors
+  smallScenery?: number[]; // pairs [tileIndex, objectIndex] for each placed small scenery element
+  additions?: number[];  // quads [tileIndex, baseZ, objectIndex, additionFlags]
+  spanDetails?: number[]; // sparse triples [zero-based span index, occupied quadrant mask, object index or -1]
   spans: number[];     // flat quads [tileIndex, kindCode, baseZ, clearanceZ] per stacked element
 }
 ```
+
+Patch 0006 adds flags and prices for large scenery and path banners, plus `isSign` on large scenery. Object queries support `large_scenery` and `banner`. A large object's `footprint` lists its world-unit offsets, clearance and corners in sequence order. Every component still appears in `spans`. The `features` record represents the whole object at sequence zero and includes the requesting agent's ownership, height, orientation and colors. Sign records also carry the banner ID and current text. Path banners include the no-entry flag.
+
+Feature edits carry `expectedFeature` to check the live object before execution. Path banners are placed at path height and edited at the banner element height, 16 world units higher. Text changes use the actual banner ID after construction, including ID zero. The director never changes the no-entry flag.
+
+Patch 0005 exposes wall height in world units, price in tenths, wall flags with disabled primary paint masked out, and `isSign` for scrolling signs. `get_objects` accepts `wall`. Each wall on the map records its object, base Z, direction, colors and ownership. `wallEdges` still describes walking-level obstructions. Border placement uses `edge` and automatic terrain height. Recoloring and removal use `direction` and the recorded height and carry an `expectedWall` guard.
+
+Multiple `decorations` entries can share a tile. The decoder exposes all owned elements in `decorations` and sets the legacy `decoration` field only for a single owned element. Guarded edits match the exact element again before execution. The patched graphical motor preserves height, rotation, quadrant and wall edge for `exactScenery` calls through `motor_scenery`.
 
 `spans` lists every non-surface element on a tile with its Z extent (path, track, scenery, entrance, wall, banner), which is what 3D searches (bridges, tunnels, track routing) need; the flag bits are the 2D summary. `encodeMapTiles` / `decodeMapTiles` / `MapTilesEncoder` in `packages/protocol/src/map-codec.ts` are the only code that knows this layout.
 
 Measured on Crazy Castle (100×100), headless: the full map is about 192 KB and one tick (~25 ms) to fetch; an 8×8 dirty rectangle is about 1.2 KB. One object per tile, the obvious alternative, measured 2,240 KB and three ticks for the full map.
 
-After the initial load the orchestrator normally reads only dirty rectangles.
+IPC v16 omits the internal scenery score from patch 0004. The ride report uses the published ratings, which can take time to update.
+
+The plugin checks an edit's `expectedDecoration` against the acting agent's park storage record and the current tile at both query and execution. A changed or shared tile fails the check. A restyle uses the game's single placement with the track design clearance flag to include removal costs in the quote.
+
+For small and large scenery, banners, walls and footpath additions, the patched game reports `availableToBuild` on each loaded object using the same research and restriction checks as the Scenery window. Older builds may omit the field.
+
+The lowest path uses `pathZ` and `pathBits`. Queue records link each path level to a station and its reported wait in minutes. Each furniture record in `additions` attaches to the path at its own base Z. Object index 0 is valid and -1 means unknown. The flags use `PATH_HAS_BIN` and `PATH_ADDITION_BROKEN`.
+
+After the initial load the orchestrator normally reads only dirty rectangles. Vandalism repair refreshes the map because guests can damage furniture without generating a game action.
 
 ---
 

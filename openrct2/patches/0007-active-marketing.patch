@@ -1,0 +1,47 @@
+diff --git a/src/openrct2/scripting/bindings/world/ScPark.cpp b/src/openrct2/scripting/bindings/world/ScPark.cpp
+index 97d9f6b..7837687 100644
+--- a/src/openrct2/scripting/bindings/world/ScPark.cpp
++++ b/src/openrct2/scripting/bindings/world/ScPark.cpp
+@@ -15,6 +15,7 @@
+     #include "../../../GameState.h"
+     #include "../../../core/EnumMap.hpp"
+     #include "../../../drawing/Drawing.Screen.h"
++    #include "../../../management/Marketing.h"
+     #include "../../../ui/WindowManager.h"
+     #include "../../../windows/Intent.h"
+     #include "../../../world/Park.h"
+@@ -501,6 +502,26 @@ namespace OpenRCT2::Scripting
+         return MakeWithOpaque(ctx, nullptr);
+     } // namespace OpenRCT2::Scripting
+ 
++    // Expose only the active rows and weekly rates visible in Finances.
++    static JSValue ActiveMarketingCampaigns(JSContext* ctx, JSValue)
++    {
++        auto result = JS_NewArray(ctx);
++        uint32_t index = 0;
++        for (const auto& campaign : getGameState().park.marketingCampaigns)
++        {
++            if (campaign.type >= ADVERTISING_CAMPAIGN_COUNT)
++                continue;
++            auto row = JS_NewObject(ctx);
++            JS_SetPropertyStr(ctx, row, "type", JS_NewInt32(ctx, campaign.type));
++            JS_SetPropertyStr(ctx, row, "weeksLeft", JS_NewInt32(ctx, campaign.weeksLeft));
++            JS_SetPropertyStr(ctx, row, "weeklyCost", JS_NewInt64(ctx, AdvertisingCampaignPricePerWeek[campaign.type]));
++            if (campaign.type == ADVERTISING_CAMPAIGN_RIDE_FREE || campaign.type == ADVERTISING_CAMPAIGN_RIDE)
++                JS_SetPropertyStr(ctx, row, "rideId", JS_NewUint32(ctx, campaign.rideId.ToUnderlying()));
++            JS_SetPropertyUint32(ctx, result, index++, row);
++        }
++        return result;
++    }
++
+     void ScPark::Register(JSContext* ctx)
+     {
+         static constexpr JSCFunctionListEntry funcs[] = {
+@@ -520,6 +541,7 @@ namespace OpenRCT2::Scripting
+             JS_CGETSET_DEF("value", ScPark::value_get, ScPark::value_set),
+             JS_CGETSET_DEF("companyValue", ScPark::companyValue_get, ScPark::companyValue_set),
+             JS_CGETSET_DEF("totalRideValueForMoney", ScPark::totalRideValueForMoney_get, nullptr),
++            JS_CGETSET_DEF("activeMarketingCampaigns", ActiveMarketingCampaigns, nullptr),
+             JS_CGETSET_DEF("totalAdmissions", ScPark::totalAdmissions_get, ScPark::totalAdmissions_set),
+             JS_CGETSET_DEF(
+                 "totalIncomeFromAdmissions", ScPark::totalIncomeFromAdmissions_get, ScPark::totalIncomeFromAdmissions_set),

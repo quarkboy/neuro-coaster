@@ -8,9 +8,15 @@
 export type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions, DraftResult } from "../coaster/session.ts";
 export { COLOR_THEMES, type ColorTheme } from "../solver/color-themes.ts";
 export {
+  CREATIVITY,
+  type CreativeOptions,
   DECORATE_DENSITIES,
+  DECORATE_LAYOUTS,
+  DECORATE_MODES,
   DECORATE_TARGET_TYPES,
   type DecorateDensity,
+  type DecorateLayout,
+  type DecorateMode,
   type DecorateTargetType,
 } from "../solver/scenery.ts";
 export {
@@ -19,4 +25,16 @@ export {
   type GroundStyle,
   type TerraformOperation,
 } from "../solver/terraform.ts";
-export { FURNISH_ITEMS, FURNISH_TARGET_TYPES, type FurnishItemKind, type FurnishTargetType } from "../solver/upkeep.ts";
+export {
+  FURNISH_MODES,
+  FURNISH_STYLES,
+  FURNISH_ITEMS,
+  FURNISH_PRIORITIES,
+  FURNISH_TARGET_TYPES,
+  type FurnishOptions,
+  type FurnishItemKind,
+  type FurnishPriority,
+  type FurnishTargetType,
+} from "../solver/upkeep.ts";
+
+export { DECORATE_PLACEMENTS, type DecoratePlacement } from "../solver/scenery-space.ts";

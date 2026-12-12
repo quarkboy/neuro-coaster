@@ -39,7 +39,7 @@ export class NeuroClient {
   private wantsShutdown = false;
   private actionHandlers = new Set<ActionHandler>();
   private reconnectListeners = new Set<() => void>();
-  private queuedContexts: Array<{ message: string; silent: boolean }> = [];
+  private queuedContexts: Array<{ message: string | (() => string); silent: boolean }> = [];
   private hasConnectedOnce = false;
   private connectResolve: (() => void) | null = null;
 
@@ -108,7 +108,7 @@ export class NeuroClient {
       }
       if (this.queuedContexts.length > 0) {
         for (const queued of this.queuedContexts.splice(0)) {
-          this.sendRaw("context", queued);
+          this.sendContext(queued.message, queued.silent);
         }
       }
       if (this.activeForce) {
@@ -262,7 +262,8 @@ export class NeuroClient {
     }
   }
 
-  sendContext(message: string, silent = true): void {
+  /** A deferred message can respect the current disclosure setting on reconnect. */
+  sendContext(message: string | (() => string), silent = true): void {
     if (this.closed) return;
     if (!this.isConnected()) {
       this.queuedContexts.push({ message, silent });
@@ -271,7 +272,7 @@ export class NeuroClient {
       }
       return;
     }
-    this.sendRaw("context", { message, silent });
+    this.sendRaw("context", { message: typeof message === "string" ? message : message(), silent });
   }
 
   sendActionResult(id: string, success: boolean, message: string): void {

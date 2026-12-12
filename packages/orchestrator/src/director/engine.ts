@@ -11,10 +11,13 @@ import type {
   CoasterTuneOptions,
   ColorTheme,
   DecorateDensity,
+  CreativeOptions,
+  DecorateLayout,
+  DecorateMode,
+  DecoratePlacement,
   DecorateTargetType,
   DraftResult,
-  FurnishItemKind,
-  FurnishTargetType,
+  FurnishOptions,
   GroundStyle,
   TerraformOperation,
 } from "./options.ts";
@@ -52,6 +55,7 @@ export interface CrisisEvent {
   eventId: number;
   kind:
     | "rain"
+    | "rain_ended"
     | "ride_breakdown"
     | "vehicle_crash"
     | "low_rating"
@@ -60,6 +64,8 @@ export interface CrisisEvent {
   summary: string;
   options: CrisisOption[];
   defaultChoice: number;
+  previousUmbrellaPrices?: ReadonlyMap<string, number>;
+  umbrellaPriceTenths?: number;
   rideId?: number;
 }
 
@@ -69,6 +75,7 @@ export interface ActionExecutionFeedback {
 }
 
 export interface CommitSiteFeedback extends ActionExecutionFeedback {
+  rideDraft?: import("./live/ride-draft.ts").RideDraftView;
   /** Built ride ID when a ride/attraction/station was created. */
   rideId?: number;
   /** Present when choosing a `custom_coaster` station enters `COASTER_BUILDER` mode. */
@@ -84,6 +91,8 @@ export const STAFF_ACTIONS = [
   "hire_security",
   "hire_entertainer",
   "fire",
+  "clean_litter", "hire_cleanup", "rebalance_cleaners", "preview_patrol",
+  "assign_patrol", "expand_patrol", "clear_patrol", "auto_patrol",
 ] as const;
 export type StaffAction = (typeof STAFF_ACTIONS)[number];
 
@@ -110,6 +119,9 @@ export interface CommitSiteOptions {
  * The live implementation is `LiveDirectorEngine`; tests substitute stubs.
  */
 export interface DirectorEngine {
+  listPaths?(): Promise<ReturnType<typeof import("../world/path-access.ts").pathAccess>>;
+  managePaths?(action: "close" | "reopen", id: string): Promise<ActionExecutionFeedback>;
+  readonly work?: import("./live/work.ts").ParkWork;
   refreshWorld(): Promise<DirectorWorldView>;
   listBuildCatalog(category: BuildCategory, world: DirectorWorldView): Promise<BuildMenuOption[]>;
   /** Finds sites, and shows them on stage (camera + highlight). */
@@ -118,7 +130,7 @@ export interface DirectorEngine {
     option: BuildMenuOption | null,
     world: DirectorWorldView,
     opts?: { syncWithRideId?: number },
-  ): Promise<{ itemName: string; proposals: SiteProposal[] }>;
+  ): Promise<{ itemName: string; proposals: SiteProposal[]; feedback?: string }>;
   /** Moves the camera to one proposal of the open menu. */
   previewSite(proposal: SiteProposal): Promise<void>;
   /** Clears whatever `proposeSites` put on stage; called when a menu closes. */
@@ -129,6 +141,7 @@ export interface DirectorEngine {
     proposal: SiteProposal,
     opts: CommitSiteOptions,
   ): Promise<CommitSiteFeedback>;
+  editRideDraft?(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback>;
   addCoasterElement(choice: number): Promise<CoasterDraftFeedback>;
   undoCoasterElements(count: number): Promise<CoasterDraftFeedback>;
   tuneCoaster(opts: CoasterTuneOptions): Promise<CoasterDraftFeedback>;
@@ -162,18 +175,21 @@ export interface DirectorEngine {
     adCampaign?: AdCampaign;
     rideId?: number;
   }): Promise<ActionExecutionFeedback>;
-  furnishArea(opts: {
-    targetType: FurnishTargetType;
-    targetId?: number;
-    item: FurnishItemKind;
+  furnishArea(opts: FurnishOptions & {
     budgetCapTenths?: number;
     world: DirectorWorldView;
   }): Promise<ActionExecutionFeedback>;
-  decorateArea(opts: {
+  listScenery?(style?: string): Promise<string[]>;
+  decorateArea(opts: CreativeOptions & {
     targetType: DecorateTargetType;
     targetId?: number;
     style: string;
     density: DecorateDensity;
+    layout?: DecorateLayout;
+    placement?: DecoratePlacement;
+    signText?: string;
+    mode?: DecorateMode;
+    colorTheme?: ColorTheme;
     budgetCapTenths?: number;
     world: DirectorWorldView;
   }): Promise<ActionExecutionFeedback>;

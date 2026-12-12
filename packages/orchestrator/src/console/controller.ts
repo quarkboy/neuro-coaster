@@ -1,3 +1,4 @@
+import { presentDraft } from "../coaster/guidance.ts";
 import { isGameSpeed, type GameSpeed } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { ActionExecutionFeedback, PlacementMenu } from "../director/engine.ts";
@@ -38,13 +39,10 @@ export type AgentCoasterDraftSnapshot = Pick<
   | "rideTypeName"
   | "sectionCount"
   | "isClosed"
-  | "headSpeedMph"
   | "headHeightFt"
-  | "sim"
-  | "diagnostics"
   | "fixes"
   | "options"
->;
+> & { diagnostics: ReturnType<typeof presentDraft>["diagnostics"] } & Partial<Pick<CoasterBuilderView, "headSpeedMph" | "sim">>;
 
 export interface AgentCrisisSnapshot {
   eventId: number;
@@ -66,6 +64,7 @@ export interface AgentConsoleState {
   totalProfitTenths: number;
   totalProfitFormatted: string;
   activeMenu: AgentActiveMenuSnapshot | null;
+  activeRideDraft?: import("../director/live/ride-draft.ts").RideDraftView | null;
   activeCoasterDraft: AgentCoasterDraftSnapshot | null;
   activeCrisis: AgentCrisisSnapshot | null;
 }
@@ -95,6 +94,8 @@ export interface StreamLaunchConfig {
   hudVisible: boolean;
   autoCamera: boolean;
   autoPauseOnModal: boolean;
+  slowMaintenance: boolean;
+  coasterMode: SessionSettings["coasterMode"];
   motorSpeed: number;
   gameSpeed: GameSpeed;
 }
@@ -149,6 +150,7 @@ export interface ConsoleStateSnapshot {
     ownerId?: string;
   }>;
   activeMenu: AgentActiveMenuSnapshot | null;
+  activeRideDraft?: import("../director/live/ride-draft.ts").RideDraftView | null;
   activeCoasterDraft: AgentCoasterDraftSnapshot | null;
   activeCrisis: AgentCrisisSnapshot | null;
   activity: ActivityEntry[];
@@ -156,6 +158,7 @@ export interface ConsoleStateSnapshot {
 
 export type OverrideCommand =
   | { type: "cancel_build"; agentId?: string }
+  | { type: "scrap_ride"; agentId?: string }
   | { type: "scrap_coaster"; agentId?: string }
   | { type: "choose_site"; choice: number; agentId?: string }
   | { type: "focus_ride"; rideId: number; agentId?: string }
@@ -218,8 +221,9 @@ const DEFAULT_ACCENTS = ["#ff5ca8", "#a855f7", "#38bdf8", "#f59e0b"];
 /** How often the motor is looked at for a change of state worth pushing to the console. */
 const MOTOR_WATCH_MS = 300;
 
-function toDraftSnapshot(coasterDraft: CoasterBuilderView | null): AgentCoasterDraftSnapshot | null {
-  if (!coasterDraft) return null;
+function toDraftSnapshot(raw: CoasterBuilderView | null, mode: SessionSettings["coasterMode"]): AgentCoasterDraftSnapshot | null {
+  if (!raw) return null;
+  const coasterDraft = presentDraft(raw, mode);
   return {
     stepId: coasterDraft.stepId,
     rideId: coasterDraft.rideId,
@@ -227,9 +231,8 @@ function toDraftSnapshot(coasterDraft: CoasterBuilderView | null): AgentCoasterD
     rideTypeName: coasterDraft.rideTypeName,
     sectionCount: coasterDraft.sectionCount,
     isClosed: coasterDraft.isClosed,
-    headSpeedMph: coasterDraft.headSpeedMph,
+    ...("sim" in coasterDraft ? { sim: coasterDraft.sim, headSpeedMph: coasterDraft.headSpeedMph } : {}),
     headHeightFt: coasterDraft.headHeightFt,
-    sim: coasterDraft.sim,
     diagnostics: coasterDraft.diagnostics,
     fixes: coasterDraft.fixes,
     options: coasterDraft.options,
@@ -393,7 +396,7 @@ export class SessionController implements ConsoleBackend {
     const agentStates: AgentConsoleState[] = this.agents.map((agent) => {
       const agentSettings = agent.settings.get();
       const menu = toMenuSnapshot(agent.director.getActiveMenu());
-      const draft = toDraftSnapshot(agent.director.getActiveCoasterDraft());
+      const draft = toDraftSnapshot(agent.director.getActiveCoasterDraft(), agent.settings.get().coasterMode);
       const crisis = agent.director.getActiveCrisis();
       const ownedRides = rideRows.filter((r) => r.ownerId === agent.id);
       const totalCustomers = ownedRides.reduce((sum, r) => sum + r.customers, 0);
@@ -412,6 +415,7 @@ export class SessionController implements ConsoleBackend {
         totalProfitTenths,
         totalProfitFormatted: formatDollars(totalProfitTenths),
         activeMenu: menu,
+        activeRideDraft: agent.director.getActiveRideDraft(),
         activeCoasterDraft: draft,
         activeCrisis: crisis
           ? { eventId: crisis.eventId, summary: crisis.summary, options: crisis.options }
@@ -456,6 +460,7 @@ export class SessionController implements ConsoleBackend {
         : null,
       rides: rideRows.map(({ profitTenths: _pt, ...rest }) => rest),
       activeMenu: primaryState.activeMenu,
+      activeRideDraft: primaryState.activeRideDraft,
       activeCoasterDraft: primaryState.activeCoasterDraft,
       activeCrisis: primaryState.activeCrisis,
       activity: mergedActivity,
@@ -491,11 +496,12 @@ export class SessionController implements ConsoleBackend {
     }
 
     const clean: Partial<SessionSettings> = {};
-    for (const key of ["chaosEnabled", "autoCamera", "hudVisible", "autoPauseOnModal"] as const) {
+    for (const key of ["chaosEnabled", "autoCamera", "hudVisible", "autoPauseOnModal", "slowMaintenance"] as const) {
       const value = patch[key];
       if (typeof value === "boolean") clean[key] = value;
     }
     if (isGameSpeed(patch.gameSpeed)) clean.gameSpeed = patch.gameSpeed;
+    if (patch.coasterMode === "engineering" || patch.coasterMode === "assisted") clean.coasterMode = patch.coasterMode;
     const motorSpeed = parseMotorSpeed(patch.motorSpeed);
     if (motorSpeed !== undefined) clean.motorSpeed = motorSpeed;
 
@@ -503,6 +509,8 @@ export class SessionController implements ConsoleBackend {
     if (this.agents.length > 1) {
       const agentPatch: Partial<SessionSettings> = {};
       if (clean.chaosEnabled !== undefined) agentPatch.chaosEnabled = clean.chaosEnabled;
+      if (clean.coasterMode) agentPatch.coasterMode = clean.coasterMode;
+      if (clean.slowMaintenance !== undefined) agentPatch.slowMaintenance = clean.slowMaintenance;
       if (clean.autoPauseOnModal !== undefined) agentPatch.autoPauseOnModal = clean.autoPauseOnModal;
       if (Object.keys(agentPatch).length > 0) {
         await Promise.all(this.agents.map((a) => a.settings.update(agentPatch)));
@@ -555,7 +563,7 @@ export class SessionController implements ConsoleBackend {
         return { ok: false, message: `Unknown agent "${cmd.agentId}".` };
       }
       this.cameraFocusControl.set(target.id);
-      const draftRideId = target.director.getActiveCoasterDraft()?.rideId;
+      const draftRideId = target.director.getActiveRideDraft()?.rideId ?? target.director.getActiveCoasterDraft()?.rideId;
       const worldRides = target.director.getWorldView()?.rides ?? [];
       const owned = target.director.getOwnedRideIds();
       const latestOwnedWorldRideId = worldRides
@@ -575,6 +583,8 @@ export class SessionController implements ConsoleBackend {
     switch (cmd.type) {
       case "cancel_build":
         return director.forceCancelPlacement();
+      case "scrap_ride":
+        return director.forceScrapRide();
       case "scrap_coaster":
         return director.forceScrapCoaster();
       case "choose_site":

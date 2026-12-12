@@ -17,6 +17,7 @@ import {
 
 /** Actions whose effect on the map cannot be bounded from their arguments. */
 const UNBOUNDED_ACTIONS = new Set([
+  "bannersetstyle",
   "ridedemolish",
   "trackdesign",
   "mapchangesize",

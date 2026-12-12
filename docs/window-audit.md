@@ -68,9 +68,10 @@ by the orchestrator automatically, so Neuro has no say in them.
 - **Staff list**
   - Uniform colour of this kind of staff — `uniform_colour`
   - Quick fire (a row click fires) — `quick_fire`
+- **Patrol area**
+  - Patrol brush size *(we use it)* — `size`
 - **Staff member**
   - Pick up and put down somewhere else (Overview) — `pickup`
-  - Set or clear the patrol area (Overview) *(we use it)* — `patrol`
   - Rename (Overview) — `rename`
   - Order 1: sweep footpaths (handyman) / inspect rides (mechanic) (Orders) *(we use it)* — `checkbox_1`
   - Order 2: water gardens (handyman) / fix rides (mechanic) (Orders) *(we use it)* — `checkbox_2`
@@ -134,14 +135,13 @@ Partly exposed: Neuro can reach these, but not every value.
 - Research: one priority category at a time, always at Normal funding.
 - Marketing: five campaigns including ride vouchers (ride ads remain unused), always two weeks.
 - Loan: a change in dollars, clamped to the scenario's limit.
-- Staff: hire one of each kind and fire by id; orders, costume, name and patrol area are ours or nobody's.
+- Staff: hire one of each kind and fire by id; assign, expand, clear or automate handyman patrols. Orders, costume and name are managed by the game or the director.
 
 ## Not in the motor yet
 
 Parts of keyed windows that have no key or no playbook:
 
 - **Rides list:** Typing into the search box (the motor types into the text prompt only).
-- **Staff member:** Painting a patrol area with the patrol tool (a drag in the park); zones are set by direct action.
 - **Guests list:** Finding a guest's row (the list has no locator yet; a guest window is opened by a click in the park).
 - **New ride:** The Research page's funding controls (the same ones are keyed in the Research and Finances windows).
 - **Track designs:** The filter box.
@@ -184,7 +184,7 @@ Opened by: Always on screen.
 | `land` | Land tool |  | button | tool |  | terraform_zone |  |  |
 | `water` | Water tool |  | button | tool |  | terraform_zone.operation=dig_lake\|fill_water |  |  |
 | `scenery` | Scenery |  | button | tool |  | furnish_area / decorate_area |  |  |
-| `clear_scenery` | Clear scenery |  | button | tool |  | terraform_zone.operation=clear_trees |  |  |
+| `clear_scenery` | Clear scenery |  | button | tool | `footpathadditionremove` | terraform_zone.operation=clear_trees / furnish_area.mode=remove |  |  |
 | `path` | Footpaths |  | button | tool |  |  | Builds open it for paths and queues. |  |
 | `construct_ride` | New ride |  | button | nav |  | start_build / choose_site |  |  |
 | `rides` | Rides list |  | button | nav |  | update_ride / demolish_ride |  |  |
@@ -361,8 +361,19 @@ Opened by: Staff button on the toolbar.
 | `hire` | Hire |  | button | setting | `staffhire` | manage_staff.action=hire_* |  |  |
 | `uniform_colour` | Uniform colour of this kind of staff |  | colour | setting | `staffsetcolour` |  |  |  |
 | `quick_fire` | Quick fire (a row click fires) |  | toggle | setting | `stafffire` |  |  |  |
-| `show_patrol_area` | Show patrol areas |  | toggle | view |  |  | Shown for a moment after patrol zones are reassigned. |  |
+| `show_patrol_area` | Show patrol areas |  | toggle | view |  |  | Fallback overview after direct patrol changes. |  |
 | `map` | Show these staff on the map |  | button | nav |  |  |  |  |
+
+### Patrol area (`patrol_area`)
+
+Opened by: Set patrol area in the staff member's patrol dropdown.
+
+| Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `close` | Close box |  | button | nav |  |  |  |  |
+| `size` | Patrol brush size |  | spinner | setting |  |  | Fits the changed patrol tiles. |  |
+| `size_increase` | Patrol brush size + |  | button | setting |  |  | Fits the changed patrol tiles. |  |
+| `size_decrease` | Patrol brush size - |  | button | setting |  |  | Fits the changed patrol tiles. |  |
 
 ### Staff member (`staff`)
 
@@ -375,7 +386,7 @@ Opened by: A row of the staff list, or a click on the person in the park. The ga
 | `tab_2` | Orders tab |  | tab | nav |  |  |  |  |
 | `tab_3` | Statistics tab |  | tab | nav |  |  |  |  |
 | `pickup` | Pick up and put down somewhere else | Overview | button | tool | `peeppickup` |  |  |  |
-| `patrol` | Set or clear the patrol area | Overview | dropdown | tool | `staffsetpatrolarea` |  | Zones are divided between handymen and mechanics after every hire and fire, by direct action. |  |
+| `patrol` | Set or clear the patrol area | Overview | dropdown | tool | `staffsetpatrolarea` | manage_staff.action=assign_patrol, expand_patrol, clear_patrol, auto_patrol | Paints and erases with square brushes and narrow connecting strokes. |  |
 | `rename` | Rename | Overview | button | setting | `staffsetname` |  |  |  |
 | `locate` | Locate | Overview | button | view |  |  |  |  |
 | `fire` | Fire | Overview | button | setting | `stafffire` | manage_staff.action=fire |  |  |
@@ -578,6 +589,15 @@ Opened by: Creating a ride, or Construction in its window.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
+| `open_track` | Open slide |  | button | setting | `trackplace` | start_build.design |  |  |
+| `covered_track` | Enclosed slide |  | button | setting | `trackplace` | start_build.design |  |  |
+| `maze_build` | Build maze passages |  | button | setting | `mazesettrack` | start_build.design |  |  |
+| `maze_move` | Move maze cursor |  | button | setting | `mazesettrack` | start_build.design |  |  |
+| `maze_fill` | Fill maze passages |  | button | setting | `mazesettrack` | start_build.design |  |  |
+| `maze_0` | Maze step NE |  | button | setting | `mazesettrack` | start_build.design |  |  |
+| `maze_1` | Maze step SE |  | button | setting | `mazesettrack` | start_build.design |  |  |
+| `maze_2` | Maze step SW |  | button | setting | `mazesettrack` | start_build.design |  |  |
+| `maze_3` | Maze step NW |  | button | setting | `mazesettrack` | start_build.design |  |  |
 | `left_curve_very_small` | Sharp left turn |  | button | setting | `trackplace` | add_element |  |  |
 | `left_curve_small` | Small left turn |  | button | setting | `trackplace` | add_element |  |  |
 | `left_curve` | Medium left turn |  | button | setting | `trackplace` | add_element |  |  |
@@ -673,6 +693,17 @@ Opened by: Clear scenery button on the toolbar.
 | `footpath` | Clear footpaths |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
 | `walls` | Clear walls |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
 | `footpath_additions` | Clear path additions |  | toggle | setting | `clearscenery` | terraform_zone.operation=clear_trees |  |  |
+
+### Sign or banner (`sign`)
+
+Opened by: Right-click a sign or banner.
+
+| Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `close` | Close box |  | button | nav |  |  |  |  |
+| `rename` | Edit the lettering |  | button | setting | `signsetname / bannersetname` | decorate_area |  |  |
+| `remove_banner` | Remove a path banner |  | button | tool | `bannerremove` | decorate_area |  |  |
+| `remove_sign` | Remove a sign |  | button | tool | `wallremove / largesceneryremove` | decorate_area |  |  |
 
 ### Scenery (`scenery`)
 

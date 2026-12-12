@@ -15,11 +15,14 @@ import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
 import { configureStep, type BuildPlan, type BuildStep } from "./build-plan.ts";
 import { findCandidateSites, type CandidateSite, type RelativeTileOffset } from "./footprints.ts";
 import {
+  distancesToPaths,
   findPath,
+  findQueue,
   pathToSimulatedSteps,
   type FootpathStyleConfig,
   type PlannedPathTile,
 } from "./pathfinder.ts";
+import { queuePenalty, queueTarget, rankQueueSites } from "./queue-length.ts";
 import { hutDoorstep, hutStep, pathSteps } from "./track-steps.ts";
 
 export interface FlatRideSpec {
@@ -200,7 +203,18 @@ function findEntranceExitPairs(
       (dist >= 2 ? separated : adjacent).push({ entrance: spots[i], exit: spots[j] });
     }
   }
-  return [...separated, ...adjacent].slice(0, 24);
+  // Put the entrance back from the midway and the exit close to it.
+  const distances = distancesToPaths(grid);
+  function distance(spot: HutSpot): number {
+    const p = hutDoorstep({ ...spot, z: baseZ });
+    const d = distances[p.y * grid.width + p.x] ?? -1;
+    return d < 0 ? 100 : d;
+  }
+  function cost(pair: HutPair): number {
+    const d = distance(pair.entrance);
+    return (d < 2 ? 10 : d) + distance(pair.exit);
+  }
+  return [...separated, ...adjacent].sort((a, b) => cost(a) - cost(b)).slice(0, 24);
 }
 
 function blockedSet(...groups: TileXY[][]): Set<string> {
@@ -273,6 +287,10 @@ export function planFlatRideOrStallAtSite(
       continue;
     }
 
+    const target = queueTarget(item.rideType);
+    let best: FlatRidePlan | null = null;
+    let viable = 0;
+    let bestPenalty = Infinity;
     for (const pair of findEntranceExitPairs(grid, site.tiles, z, site, spec.hutSides)) {
       const qStart = hutDoorstep({ ...pair.entrance, z });
       const eStart = hutDoorstep({ ...pair.exit, z });
@@ -286,16 +304,21 @@ export function planFlatRideOrStallAtSite(
       if (!exitPath) continue;
 
       const gridAfterExit = grid.withSimulatedPaths(pathToSimulatedSteps(exitPath));
-      const queue = findPath(gridAfterExit, qStart, [], {
-        isQueue: true,
-        connectToAnyExistingPath: true,
+      const queue = findQueue(gridAfterExit, qStart, target, {
         blockedTiles: blockedSet(site.tiles, [pair.entrance, pair.exit]),
         maxIterations: 1500,
       });
       if (!queue) continue;
 
-      return { baseZ: z, stallDir: 0, chosenPair: pair, planExit: exitPath, planQueue: queue };
+      const penalty = queuePenalty(queue.length, target) + exitPath.length;
+      if (penalty < bestPenalty) {
+        bestPenalty = penalty;
+        best = { baseZ: z, stallDir: 0, chosenPair: pair, planExit: exitPath, planQueue: queue };
+      }
+      viable++;
+      if (queue.length >= target || viable >= 5) break;
     }
+    if (best) return best;
   }
 
   return null;
@@ -425,6 +448,17 @@ export interface PlannedFlatSite {
  * ground near paths, then sloped ground where the ride can stand on supports.
  */
 export function* planFlatRideSites(
+  grid: TileGrid,
+  item: InventedRideInfo,
+  pathStyle: FootpathStyleConfig,
+  ctx: SiteSearchContext = {},
+): Generator<PlannedFlatSite> {
+  const sites = unrankedFlatRideSites(grid, item, pathStyle, ctx);
+  if (!FLAT_RIDE_SPECS[item.rideType]?.needsEntranceExit) return yield* sites;
+  yield* rankQueueSites(sites, queueTarget(item.rideType));
+}
+
+function* unrankedFlatRideSites(
   grid: TileGrid,
   item: InventedRideInfo,
   pathStyle: FootpathStyleConfig,

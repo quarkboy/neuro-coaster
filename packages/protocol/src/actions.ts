@@ -3,6 +3,12 @@ import type { MapTilesWire } from "./map-codec.ts";
 import type { LoadedObjectSummary, RideTrackPieceInfo, TrackSegmentInfo } from "./state.ts";
 
 export interface EngineActionCall {
+  /** Requires exact height, rotation or quadrant selection. */
+  exactScenery?: boolean;
+  /** Optimistic guards for edits to a single agent-owned element. */
+  expectedFeature?: import("./state.ts").SceneryFeature;
+  expectedWall?: import("./state.ts").WallSummary;
+  expectedDecoration?: import("./state.ts").OwnedDecoration;
   action: string;
   args: Record<string, unknown>;
 }
@@ -75,7 +81,7 @@ export interface HudToastParams {
   durationMs?: number;
 }
 
-export type HudMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER" | "IDLE";
+export type HudMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER" | "RIDE_BUILDER" | "IDLE";
 
 export interface HudStateParams {
   mode: HudMode;
@@ -93,6 +99,8 @@ export type QueryObjectType =
   | "footpath_surface"
   | "footpath_railings"
   | "footpath_addition"
+  | "banner"
+  | "wall"
   | "small_scenery"
   | "large_scenery"
   | "scenery_group"

@@ -1,5 +1,6 @@
 import {
   CLEARANCE_Z,
+  TrackElemType,
   dirDelta,
   rotateXY,
   tileToWorld,
@@ -51,6 +52,10 @@ export function advanceHead(
   const placeDir = head.direction & 3;
   const placeZ = head.z - seg.beginZ;
 
+  // OpenRCT2 TrackData.cpp adds the full rise of a straight grade to
+  // the vehicle clearance, including the 8-unit transition to/from flat.
+  const rise = seg.type >= TrackElemType.UP_25 && seg.type <= TrackElemType.DOWN_25_TO_FLAT
+    ? Math.abs(seg.endZ - seg.beginZ) : 0;
   const tiles: PieceTile[] = seg.elements.map((el) => {
     const off = rotateXY(el.x, el.y, placeDir);
     const lowZ = placeZ + el.z;
@@ -58,7 +63,7 @@ export function advanceHead(
       x: worldToTile(head.x + off.x),
       y: worldToTile(head.y + off.y),
       lowZ,
-      highZ: lowZ + CLEARANCE_Z,
+      highZ: lowZ + rise + CLEARANCE_Z,
     };
   });
 

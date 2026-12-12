@@ -1,12 +1,19 @@
+import { COMPOSITIONS } from "../solver/scenery.ts";
 import type { AdCampaign, ResearchFocus } from "@neuro-coaster/protocol";
 import type {
   CoasterBuilderView,
   CoasterModeName,
   CoasterTuneOptions,
   ColorTheme,
+  CreativeOptions,
   DecorateDensity,
+  DecorateLayout,
+  DecorateMode,
+  DecoratePlacement,
   DecorateTargetType,
   FurnishItemKind,
+  FurnishOptions,
+  FurnishPriority,
   FurnishTargetType,
   GroundStyle,
   TerraformOperation,
@@ -28,6 +35,7 @@ import type {
 import { BUILD_CATALOG_PAGE_SIZE, formatBuildCatalog, formatInspectReport } from "./presenter.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import {
+  ACTION_EDIT_RIDE,
   ACTION_ADD_ELEMENT,
   ACTION_APPLY_FIX,
   ACTION_CANCEL_BUILD,
@@ -38,7 +46,7 @@ import {
   ACTION_FOCUS_CAMERA,
   ACTION_FURNISH_AREA,
   ACTION_GUEST_ACTION,
-  ACTION_INSPECT_PARK,
+  ACTION_INSPECT_PARK, ACTION_STOP_WORK, ACTION_MANAGE_PATHS,
   ACTION_MANAGE_FINANCES,
   ACTION_MANAGE_STAFF,
   ACTION_PREVIEW_SITE,
@@ -74,7 +82,8 @@ export interface DirectorOps {
   world(): Promise<DirectorWorldView>;
   refreshWorld(): Promise<DirectorWorldView>;
   menu(): PlacementMenu | null;
-  coasterDraft(): CoasterBuilderView | null;
+  editRide(stepId: number, piece: string, name?: string): PreparedAction;
+  coasterDraft(): Omit<CoasterBuilderView, "sim" | "headSpeedMph" | "diagnostics"> | null;
   crisis(): CrisisEvent | null;
   /** Records a line in the operator-facing activity log. */
   note(summary: string): void;
@@ -150,10 +159,29 @@ export const NO_COASTER_MESSAGE =
 
 export const ACTION_HANDLERS: readonly ActionHandler[] = [
   {
-    def: ACTION_INSPECT_PARK,
+    def: ACTION_MANAGE_PATHS,
     modes: MANAGE,
+    prepare(ops,args) {
+      if (!ops.engine.managePaths) return { ok: false, message: "Path management unavailable." };
+      return engineAction(ops, "Checking guest paths.", () =>
+        ops.engine.managePaths!(args.action as "close" | "reopen", args.id as string));
+    },
+  },
+  {
+    def: ACTION_STOP_WORK,
+    modes: ANY,
+    prepare: ops => ops.engine.work?.stop() ?? { ok: false, message: "No maintenance job." },
+  },
+  {
+    def: ACTION_INSPECT_PARK,
+    modes: [...ANY, "RIDE_BUILDER"],
     prepare(ops, args) {
       const topic = args.topic as InspectTopic;
+      const style = (args.style as string | undefined)?.trim().toLowerCase();
+      const search = (args.search as string | undefined)?.trim();
+      if (topic !== "scenery" && (args.style !== undefined || args.search !== undefined)) {
+        return { ok: false, message: "Style and search apply to the scenery catalog only." };
+      }
       const page = args.page as number | undefined;
       return {
         ok: true,
@@ -161,7 +189,10 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         run: async () => {
           const world = await ops.refreshWorld();
           ops.note(`Sent ${topic} report`);
-          ops.tell(formatInspectReport(topic, world, page));
+          const rows = topic === "scenery" ? await ops.engine.listScenery?.(style) : undefined;
+          const paths = topic === "paths" ? await ops.engine.listPaths?.() : undefined;
+          const progress = ops.engine.work?.status;
+          ops.tell((progress ? progress + "\n" : "") + formatInspectReport(topic, world, page, { rows, style, search, paths }));
         },
       };
     },
@@ -174,6 +205,10 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       const category = args.category as BuildCategory;
       const itemNumber = args.item_number as number | undefined;
       const page = args.page as number | undefined;
+      const design = args.design as string | undefined;
+      if (design !== undefined && (category !== "custom_ride" || args.item_number === undefined)) {
+        return { ok: false, message: "design needs a custom_ride item_number." };
+      }
       const syncWithRideId = args.sync_with_ride_id as number | undefined;
       const needsItem = category !== "path_expansion";
       const world = await ops.world();
@@ -234,9 +269,14 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
             return;
           }
           const latestWorld = await ops.refreshWorld();
-          const { itemName, proposals } = await ops.engine.proposeSites(category, option, latestWorld, {
+          const selection = option && design !== undefined ? { ...option, design } : option;
+          const { itemName, proposals, feedback } = await ops.engine.proposeSites(category, selection, latestWorld, {
             syncWithRideId,
           });
+          if (feedback) {
+            ops.tell(feedback);
+            return;
+          }
           if (proposals.length === 0) {
             await ops.report({ ok: false, message: `No valid build sites found for ${itemName}.` });
             return;
@@ -299,6 +339,11 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   },
 
   {
+    def: ACTION_EDIT_RIDE,
+    modes: ["RIDE_BUILDER"],
+    prepare: (ops, args) => ops.editRide(args.step_id as number, (args.piece as string).trim().toLowerCase(), args.name as string | undefined),
+  },
+  {
     def: ACTION_ADD_ELEMENT,
     modes: COASTER,
     prepare(ops, args) {
@@ -312,7 +357,9 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       if (draft.isClosed) {
         return {
           ok: false,
-          message: "Circuit is already closed. Call finish_coaster, tune_coaster, apply_fix, or undo_elements.",
+          message: draft.isShuttle
+            ? "Shuttle already complete. Call finish_coaster, tune_coaster, or undo_elements."
+            : "Circuit is already closed. Call finish_coaster, tune_coaster, apply_fix, or undo_elements.",
         };
       }
       const choice = args.choice as number;
@@ -473,10 +520,20 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       if (!crisis.options.some((o) => o.choice === choice)) {
         return { ok: false, message: "Invalid choice number for active event." };
       }
+      let event = crisis;
+      if (crisis.kind === "rain_ended" && choice === 3) {
+        const price = args.price_dollars;
+        if (typeof price !== "number" || !Number.isInteger(price * 10) || price < 0 || price > 20) {
+          return { ok: false, message: "Supply price_dollars from $0 to $20 in $0.10 increments." };
+        }
+        event = { ...crisis, umbrellaPriceTenths: price * 10 };
+      } else if (args.price_dollars !== undefined) {
+        return { ok: false, message: "Only supply price_dollars when choosing a new umbrella price." };
+      }
       return {
         ok: true,
         message: `Resolving event #${crisis.eventId} with option ${choice}.`,
-        run: ops.beginCrisisResolution(crisis, choice),
+        run: ops.beginCrisisResolution(event, choice),
       };
     },
   },
@@ -514,6 +571,14 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       const action = args.action as StaffAction;
       const staffId = args.staff_id as number | undefined;
       const zoneId = args.zone_id as number | undefined;
+      if (action === "hire_cleanup" && staffId !== undefined) {
+        return { ok: false, message: "Use clean_litter with staff_id to reuse a handyman." };
+      }
+      if (action.endsWith("_patrol")) {
+        if (staffId === undefined) return {ok:false,message:"Patrol changes require staff_id."};
+        const needsZone = action === "preview_patrol" || action === "assign_patrol" || action === "expand_patrol";
+        if (needsZone !== (zoneId !== undefined)) return {ok:false,message:"Supply zone_id for preview_patrol, assign_patrol and expand_patrol."};
+      }
       if (action === "fire" && staffId === undefined) {
         return { ok: false, message: "staff_id is required when firing staff." };
       }
@@ -569,12 +634,20 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       const targetType = args.target_type as FurnishTargetType;
       const targetId = args.target_id as number | undefined;
       const item = args.item as FurnishItemKind;
+      const priority = (args.priority ?? "auto") as FurnishPriority;
+      const mode = (args.mode ?? "add") as FurnishOptions["mode"];
+      const style = (args.style ?? "auto") as FurnishOptions["style"];
+      const density = (args.density ?? "medium") as FurnishOptions["density"];
+      if (item === "repair_vandalism" && mode !== "add") return { ok: false, message: "Use repair_vandalism by itself." };
+      if (mode === "restyle" && style === "auto") return { ok: false, message: "Choose a style to restyle furniture." };
       const budgetCapTenths = dollarsToTenths(args.budget_cap_dollars);
       if ((targetType === "ride" || targetType === "zone") && targetId === undefined) {
         return { ok: false, message: `target_id is required when target_type is "${targetType}".` };
       }
-      return engineAction(ops, `Furnishing ${targetType} with ${item}.`, async () =>
-        ops.engine.furnishArea({ targetType, targetId, item, budgetCapTenths, world: await ops.world() }),
+      const description = mode === "remove" ? `Removing ${item} from ${targetType}.`
+        : mode === "restyle" ? `Restyling ${item} in ${targetType} (${style}).` : `Furnishing ${targetType} with ${item}.`;
+      return engineAction(ops, description, async () =>
+        ops.engine.furnishArea({ targetType, targetId, item, priority, mode, style, density, budgetCapTenths, world: await ops.world() }),
       );
     },
   },
@@ -587,12 +660,35 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       const targetId = args.target_id as number | undefined;
       const style = args.style as string;
       const density = args.density as DecorateDensity;
+      const mode = (args.mode ?? "add") as DecorateMode;
+      const colorTheme = args.color_theme as ColorTheme | undefined;
+      if (mode === "recolor" && !colorTheme) return { ok: false, message: "Choose color_theme to recolor decorations." };
+      if (mode === "remove" && colorTheme) return { ok: false, message: "Omit color_theme when removing decorations." };
+      if (mode !== "add" && args.layout !== undefined) return { ok: false, message: "Layout applies to new decorations only." };
+      if (mode !== "add" && args.placement !== undefined) return { ok: false, message: "Placement applies to new decorations only." };
+      const objectId = args.object_id as string | undefined;
+      const quantity = args.quantity as number | undefined;
+      const creativity = args.creativity as CreativeOptions["creativity"];
+      const mixed = COMPOSITIONS.some(k => k === args.layout);
+      if (mode !== "add" && (objectId || quantity || creativity)) {
+        return { ok: false, message: "Use creativity, object_id and quantity only when adding scenery." };
+      }
+      if (quantity && !objectId) return { ok: false, message: "Quantity needs object_id." };
+      if (objectId && mixed) return { ok: false, message: "Omit the mixed layout for individual objects." };
+      const signText = (args.sign_text as string | undefined)?.trim();
+      if (args.sign_text !== undefined && (!signText || (!["signs", "banners"].includes(style) && !mixed && !objectId) ||
+        !["add", "restyle"].includes(mode) || /[\x00-\x1f\x7f]/.test(signText))) {
+        return { ok: false, message: "Use one line of sign_text when adding or restyling signs or banners." };
+      }
+      const placement = (args.placement ?? "auto") as DecoratePlacement;
+      const layout = (args.layout ?? "auto") as DecorateLayout;
       const budgetCapTenths = dollarsToTenths(args.budget_cap_dollars);
       if ((targetType === "ride" || targetType === "zone") && targetId === undefined) {
         return { ok: false, message: `target_id is required when target_type is "${targetType}".` };
       }
-      return engineAction(ops, `Decorating ${targetType} (${style}, ${density}).`, async () =>
-        ops.engine.decorateArea({ targetType, targetId, style, density, budgetCapTenths, world: await ops.world() }),
+      const verb = { add: "Decorating", restyle: "Restyling", recolor: "Recoloring", remove: "Removing decorations from" }[mode];
+      return engineAction(ops, `${verb} ${targetType} (${style}, ${density}).`, async () =>
+        ops.engine.decorateArea({ targetType, targetId, style, density, layout, placement, signText, mode, objectId, quantity, creativity, colorTheme, budgetCapTenths, world: await ops.world() }),
       );
     },
   },

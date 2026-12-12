@@ -3,7 +3,9 @@ import {
   LAND_STEP_Z,
   RideSetVehicleType,
   RideStatus,
+  RideType,
   TrackPlaceFlag,
+  dirDelta,
   reverseDir,
   rotateXY,
   tileKey,
@@ -13,22 +15,28 @@ import {
   type TileXY,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
-import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
+import { boatCanReturn, dockHeight, towerTypes, type CustomRideLayout } from "./custom-rides.ts";
+import { effectiveGroundZ, groundTopZ, type TileGrid } from "../world/tile-grid.ts";
 import { configureStep, type BuildPlan, type BuildStep } from "./build-plan.ts";
 import type { SiteSearchContext } from "./flat-rides.ts";
 import { findCandidateSites, type CandidateSite, type RelativeTileOffset } from "./footprints.ts";
 import {
+  DEFAULT_PATH_HEIGHT,
+  distancesToPaths,
   findPath,
+  findQueue,
   pathToSimulatedSteps,
   type FootpathStyleConfig,
   type PlannedPathTile,
   type ZInterval,
 } from "./pathfinder.ts";
-import type { ParsedTd6, Td6TrackElement } from "./td6.ts";
-import { hutDoorstep, pathSteps } from "./track-steps.ts";
+import { queueTarget, rankQueueSites } from "./queue-length.ts";
+import type { ParsedTd6 } from "./td6.ts";
+import { hutDoorstep, pathSteps, trackPlaceStep } from "./track-steps.ts";
 import { translatePiece, walkTrack, type WalkedPiece } from "./track-walker.ts";
 
-/** Tallest support allowed under an entrance/exit hut. */
+export type TrackDesign = ParsedTd6 | CustomRideLayout;
+
 /** Extra heights tried above the lowest fitting origin, to clear obstacles for paths. */
 const ORIGIN_Z_OFFSETS = [0, 16, 32];
 
@@ -51,19 +59,36 @@ export interface Td6Hut {
 export interface Td6Layout {
   rotation: number;
   pieces: WalkedPiece[];
-  elements: Td6TrackElement[];
+  generated?: boolean;
   huts: Td6Hut[];
   /** Distinct tiles the track covers, as offsets from the origin tile. */
   footprint: RelativeTileOffset[];
+  dock?: boolean;
+  guided?: boolean;
+  maze?: boolean;
+  targetQueueTiles?: number;
 }
 
 export function layoutTd6(
-  td6: ParsedTd6,
+  td6: TrackDesign,
   rotation: number,
   segmentsByType: Map<number, TrackSegmentInfo>,
+  partial = false,
 ): Td6Layout | null {
   const rot = rotation & 3;
-  const walked = walkTrack(
+  const maze = "kind" in td6 && td6.rideType === RideType.MAZE;
+  // The maze tool always starts in the NW quadrant. Rotating the doors
+  // without rotating the initial quadrant would leave a sealed entrance.
+  if (maze && rot !== 0) return null;
+  const walked = maze ? {
+    pieces: td6.trackElements.map(p => {
+      const x = p.mazeX! * 16, y = p.mazeY! * 16;
+      return { x, y, z: 0, direction: p.direction!, tiles: [
+        { x: Math.floor(x / 32), y: Math.floor(y / 32), lowZ: 0, highZ: 32 },
+      ] };
+    }),
+    end: { x: 0, y: 0, z: 0, direction: 0 },
+  } : walkTrack(
     td6.trackElements.map((el) => el.type),
     segmentsByType,
     { x: 0, y: 0, z: 0, direction: rot },
@@ -93,7 +118,14 @@ export function layoutTd6(
     };
   });
 
-  return { rotation: rot, pieces: walked.pieces, elements: td6.trackElements, huts, footprint };
+  const dock = "kind" in td6 && (td6.rideType === RideType.BOAT_HIRE || td6.rideType === RideType.SUBMARINE_RIDE);
+  const guided = dock && td6.trackElements.some(p => p.type !== 1 && p.type !== 2 && p.type !== 3);
+  const openEnded = towerTypes.has(td6.rideType) || td6.rideType === RideType.CHAIRLIFT || (dock && !guided);
+  if (!partial && "kind" in td6 && !openEnded && (walked.end.x || walked.end.y || walked.end.z || walked.end.direction !== rot)) {
+    return null;
+  }
+  const targetQueueTiles = queueTarget(td6.rideType, "kind" in td6 ? undefined : td6.numberOfCarsPerTrain);
+  return { targetQueueTiles, dock, guided, maze, generated: "kind" in td6, rotation: rot, pieces: walked.pieces, huts, footprint };
 }
 
 /** Per-tile Z ranges the track occupies once the layout is placed at `origin`/`originZ`. */
@@ -126,10 +158,21 @@ export interface Td6SitePlan {
   exit: Td6Hut;
   exitPath: PlannedPathTile[];
   queue: PlannedPathTile[];
+  extraHuts: Td6Hut[];
 }
 
 function placeHut(hut: Td6Hut, origin: TileXY, originZ: number): Td6Hut {
   return { ...hut, x: origin.x + hut.x, y: origin.y + hut.y, z: originZ + hut.z };
+}
+
+function waterLevel(grid: TileGrid, site: TileXY, layout: Td6Layout): number | null {
+  if (!layout.guided) return dockHeight(grid, site, layout.rotation, layout.pieces.length);
+  const z = grid.get(site.x, site.y)?.waterHeight;
+  return z && layout.footprint.every(({dx,dy}) => {
+    const t = grid.get(site.x + dx, site.y + dy);
+    return t?.owned && t.waterHeight === z && groundTopZ(t) <= z && !t.hasScenery && !t.hasPath &&
+      !t.hasEntrance && !t.hasTrack && !t.wallEdges;
+  }) ? z : null;
 }
 
 /**
@@ -137,52 +180,58 @@ function placeHut(hut: Td6Hut, origin: TileXY, originZ: number): Td6Hut {
  * height that clears the ground, then routes exit and queue paths (bridging
  * over or passing under the design's own track where needed).
  */
-export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY): Td6SitePlan | null {
+export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY, secondZ?: number, fixedZ?: number): Td6SitePlan | null {
+  const waterZ = layout.dock ? waterLevel(grid, site, layout) : null;
+  if (layout.dock && waterZ === null) return null;
   let requiredOriginZ = -Infinity;
   for (const piece of layout.pieces) {
     for (const pt of piece.tiles) {
       const t = grid.get(site.x + pt.x, site.y + pt.y);
       if (!t || !t.owned) return null;
-      const req = effectiveGroundZ(t) - pt.lowZ;
+      if (layout.generated && (t.hasScenery || t.hasTrack || t.hasEntrance || t.hasPath)) return null;
+      const req = (waterZ ?? effectiveGroundZ(t)) - pt.lowZ;
       if (req > requiredOriginZ) requiredOriginZ = req;
     }
   }
   if (!Number.isFinite(requiredOriginZ)) return null;
 
-  const relEntrance = layout.huts.find((h) => !h.isExit);
-  const relExit = layout.huts.find((h) => h.isExit);
+  const pair = secondZ === undefined ? layout.huts : layout.huts.slice(2);
+  const relEntrance = pair.find((h) => !h.isExit);
+  const relExit = pair.find((h) => h.isExit);
   if (!relEntrance || !relExit) return null;
 
   const entGround = grid.get(site.x + relEntrance.x, site.y + relEntrance.y);
   const exitGround = grid.get(site.x + relExit.x, site.y + relExit.y);
-  if (
-    !entGround ||
-    !exitGround ||
-    !grid.isClearForBuilding(entGround.x, entGround.y, true) ||
-    !grid.isClearForBuilding(exitGround.x, exitGround.y, true)
-  ) {
-    return null;
-  }
+  const clearHut = (tile: NonNullable<typeof entGround>) => waterZ === null
+    ? grid.isClearForBuilding(tile.x, tile.y, !layout.generated)
+    : tile.owned && !tile.hasScenery && !tile.hasTrack && !tile.hasEntrance && !tile.hasPath &&
+      tile.waterHeight <= waterZ && groundTopZ(tile) <= waterZ;
+  if (!entGround || !exitGround || !clearHut(entGround) || !clearHut(exitGround)) return null;
 
-  requiredOriginZ = Math.max(
-    requiredOriginZ,
-    effectiveGroundZ(entGround) - relEntrance.z,
-    effectiveGroundZ(exitGround) - relExit.z,
-  );
+  if (waterZ === null) {
+    requiredOriginZ = Math.max(
+      requiredOriginZ,
+      effectiveGroundZ(entGround) - relEntrance.z,
+      effectiveGroundZ(exitGround) - relExit.z,
+    );
+  }
 
   let minOriginZ = Math.ceil(requiredOriginZ / 8) * 8;
   // Footpaths sit on 16-unit steps: match the entrance height's parity to the ground so a queue can meet it.
   const mod = (v: number): number => ((v % LAND_STEP_Z) + LAND_STEP_Z) % LAND_STEP_Z;
-  if (mod(minOriginZ + relEntrance.z) !== mod(entGround.surfaceZ)) {
+  if (waterZ === null && mod(minOriginZ + relEntrance.z) !== mod(entGround.surfaceZ)) {
     minOriginZ += 8;
   }
 
-  for (const zOffset of ORIGIN_Z_OFFSETS) {
+  const requiredZ = secondZ ?? fixedZ;
+  if (requiredZ !== undefined && (requiredZ < minOriginZ || (waterZ !== null && waterZ !== requiredZ))) return null;
+  if (layout.maze) minOriginZ = Math.ceil(minOriginZ / 16) * 16;
+  for (const zOffset of requiredZ !== undefined ? [requiredZ - minOriginZ] : waterZ === null ? ORIGIN_Z_OFFSETS : [0]) {
     const originZ = minOriginZ + zOffset;
     const entrance = placeHut(relEntrance, site, originZ);
     const exit = placeHut(relExit, site, originZ);
 
-    if (entrance.z - entGround.surfaceZ > MAX_HUT_HEIGHT_Z || exit.z - exitGround.surfaceZ > MAX_HUT_HEIGHT_Z) {
+    if (secondZ === undefined && (entrance.z - entGround.surfaceZ > MAX_HUT_HEIGHT_Z || exit.z - exitGround.surfaceZ > MAX_HUT_HEIGHT_Z)) {
       continue;
     }
     if (
@@ -195,25 +244,45 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY): 
     const qStart = hutDoorstep(entrance);
     const eStart = hutDoorstep(exit);
     const trackZ = td6TrackZIntervals(layout, site, originZ);
-    const hutKeys = [tileKey(entrance.x, entrance.y), tileKey(exit.x, exit.y)];
+    const hutKeys = layout.huts.map(h => tileKey(site.x + h.x, site.y + h.y));
+    if (waterZ !== null && !layout.guided) {
+      if (!boatCanReturn(grid, site, layout.rotation, layout.pieces.length, waterZ, [entrance, exit])) return null;
+      // Leave both ends open for boats, even under elevated walkways.
+      const { dx, dy } = dirDelta(layout.rotation);
+      hutKeys.push(tileKey(site.x - dx, site.y - dy),
+        tileKey(site.x + dx * layout.pieces.length, site.y + dy * layout.pieces.length));
+    }
 
+    // A lift upper landing may begin well above normal path supports.
+    const maxHeightAboveSurface = secondZ === undefined ? undefined : Math.max(DEFAULT_PATH_HEIGHT, relEntrance.z + 48);
     const exitPath = findPath(grid, eStart, [], {
       isQueue: false,
       connectToAnyExistingPath: true,
+      dockStart: layout.dock,
       blockedTiles: new Set([...hutKeys, tileKey(qStart.x, qStart.y)]),
       blockedZIntervals: trackZ,
+      maxHeightAboveSurface,
       maxIterations: 2500,
     });
     if (!exitPath) continue;
 
-    const queue = findPath(grid.withSimulatedPaths(pathToSimulatedSteps(exitPath)), qStart, [], {
-      isQueue: true,
-      connectToAnyExistingPath: true,
+    const queue = findQueue(grid.withSimulatedPaths(pathToSimulatedSteps(exitPath)), qStart, layout.targetQueueTiles ?? 1, {
+      dockStart: layout.dock,
       blockedTiles: new Set(hutKeys),
       blockedZIntervals: trackZ,
+      maxHeightAboveSurface,
       maxIterations: 2500,
     });
     if (!queue) continue;
+    const extraHuts: Td6Hut[] = [];
+    if (layout.generated && layout.huts.length === 4 && secondZ === undefined) {
+      const next = grid.withSimulatedPaths(pathToSimulatedSteps([...exitPath, ...queue]));
+      const second = planTd6AtSite(next, layout, site, originZ);
+      if (!second) continue;
+      extraHuts.push(second.entrance, second.exit);
+      exitPath.push(...second.exitPath);
+      queue.push(...second.queue);
+    }
 
     return {
       originZ,
@@ -223,6 +292,7 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY): 
       exit,
       exitPath,
       queue,
+      extraHuts,
     };
   }
 
@@ -246,17 +316,24 @@ export function defaultTd6Price(td6: ParsedTd6): number {
   return Math.max(20, Math.round(td6.excitement / 15));
 }
 
-/** Turns a fitted design into the ordered actions that build, configure and open the coaster. */
-export function td6BuildPlan(
-  td6: ParsedTd6,
-  rideItem: InventedRideInfo,
-  layout: Td6Layout,
-  site: TileXY,
-  sitePlan: Td6SitePlan,
-  pathStyle: FootpathStyleConfig,
-): BuildPlan {
-  const steps: BuildStep[] = sitePlan.pieces.map((piece, i) => {
-    const el = layout.elements[i];
+export function designTrackSteps(
+  td6: TrackDesign, rideItem: InventedRideInfo, layout: Td6Layout, pieces: WalkedPiece[],
+): BuildStep[] {
+  const generated = "kind" in td6;
+  return pieces.map((piece, i) => {
+    if (generated) {
+      const type = td6.trackElements[i]!.type;
+      if (layout.maze) {
+        const { x, y, z, direction } = piece;
+        return { kind: "track", tile: { x: worldToTile(x), y: worldToTile(y) }, z, usesRide: true,
+          call: { action: "mazesettrack", args: { x, y, z, direction, mode: td6.trackElements[i]!.mode, isInitialPlacement: i === 0 } } };
+      }
+      return trackPlaceStep({ ...piece, type,
+        hasChain: td6.rideType === RideType.DINGHY_SLIDE && ((type >= 4 && type <= 9) || (type >= 69 && type <= 74)),
+        brakeSpeed: type === 99 ? 4 : 0,
+      }, rideItem.rideType);
+    }
+    const el = td6.trackElements[i]!;
     return {
       kind: "track",
       tile: { x: worldToTile(piece.x), y: worldToTile(piece.y) },
@@ -281,8 +358,21 @@ export function td6BuildPlan(
       usesRide: true,
     };
   });
+}
 
-  for (const hut of [sitePlan.entrance, sitePlan.exit]) {
+/** Turns a fitted design into the ordered actions that build, configure and open the coaster. */
+export function td6BuildPlan(
+  td6: TrackDesign,
+  rideItem: InventedRideInfo,
+  layout: Td6Layout,
+  site: TileXY,
+  sitePlan: Td6SitePlan,
+  pathStyle: FootpathStyleConfig,
+): BuildPlan {
+  const generated = "kind" in td6;
+  const steps = designTrackSteps(td6, rideItem, layout, sitePlan.pieces);
+
+  for (const [i, hut] of [sitePlan.entrance, sitePlan.exit, ...sitePlan.extraHuts].entries()) {
     steps.push({
       kind: hut.isExit ? "exit" : "entrance",
       tile: { x: hut.x, y: hut.y },
@@ -293,7 +383,7 @@ export function td6BuildPlan(
           x: tileToWorld(hut.x),
           y: tileToWorld(hut.y),
           direction: hut.direction,
-          station: 0,
+          station: Math.floor(i / 2),
           isExit: hut.isExit,
         },
       },
@@ -301,7 +391,7 @@ export function td6BuildPlan(
     });
   }
 
-  if (td6.numberOfTrains > 0 && td6.numberOfCarsPerTrain > 0) {
+  if (!generated && td6.numberOfTrains > 0 && td6.numberOfCarsPerTrain > 0) {
     steps.push(
       configureStep("ridesetvehicle", {
         type: RideSetVehicleType.NUM_TRAINS,
@@ -318,8 +408,8 @@ export function td6BuildPlan(
 
   steps.push(...pathSteps(sitePlan.exitPath, pathStyle), ...pathSteps(sitePlan.queue, pathStyle));
   steps.push(
-    configureStep("ridesetname", { name: td6.name }),
-    configureStep("ridesetprice", { price: defaultTd6Price(td6), isPrimaryPrice: true }),
+    ...(generated ? [] : [configureStep("ridesetname", { name: td6.name })]),
+    configureStep("ridesetprice", { price: generated ? 20 : defaultTd6Price(td6), isPrimaryPrice: true }),
     { kind: "open", call: { action: "ridesetstatus", args: { status: RideStatus.OPEN } }, usesRide: true },
   );
 
@@ -327,19 +417,20 @@ export function td6BuildPlan(
     ...layout.footprint.map((m) => ({ x: site.x + m.dx, y: site.y + m.dy })),
     { x: sitePlan.entrance.x, y: sitePlan.entrance.y },
     { x: sitePlan.exit.x, y: sitePlan.exit.y },
+    ...sitePlan.extraHuts.map(({x,y}) => ({x,y})),
     ...sitePlan.exitPath.map((p) => ({ x: p.x, y: p.y })),
     ...sitePlan.queue.map((p) => ({ x: p.x, y: p.y })),
   ];
 
   return {
-    kind: "td6_coaster",
+    kind: generated ? "custom_ride" : "td6_coaster",
     label: td6.name,
     site: { x: site.x, y: site.y },
     rotation: layout.rotation,
     baseZ: sitePlan.originZ,
     footprint,
     ride: { rideType: rideItem.rideType, rideObject: rideItem.objectIndex },
-    design: { name: td6.name },
+    ...(!generated ? { design: { name: td6.name } } : {}),
     steps,
     queueTiles: sitePlan.queue.length,
     exitTiles: sitePlan.exitPath.length,
@@ -349,7 +440,7 @@ export function td6BuildPlan(
 /** Plans one design at one site and rotation; null if it does not fit or cannot be connected. */
 export function planTd6At(
   grid: TileGrid,
-  td6: ParsedTd6,
+  td6: TrackDesign,
   rideItem: InventedRideInfo,
   segmentsByType: Map<number, TrackSegmentInfo>,
   pathStyle: FootpathStyleConfig,
@@ -358,7 +449,7 @@ export function planTd6At(
 ): BuildPlan | null {
   const layout = layoutTd6(td6, rotation, segmentsByType);
   if (!layout || layout.huts.length < 2) return null;
-  if (!layout.footprint.every((m) => grid.isClearForBuilding(site.x + m.dx, site.y + m.dy, true))) {
+  if (!layout.dock && !layout.footprint.every((m) => grid.isClearForBuilding(site.x + m.dx, site.y + m.dy, true))) {
     return null;
   }
   const sitePlan = planTd6AtSite(grid, layout, site);
@@ -380,7 +471,19 @@ export interface PlannedTd6Site {
  */
 export function* planTd6Sites(
   grid: TileGrid,
-  td6: ParsedTd6,
+  td6: TrackDesign,
+  rideItem: InventedRideInfo,
+  segmentsByType: Map<number, TrackSegmentInfo>,
+  pathStyle: FootpathStyleConfig,
+  ctx: SiteSearchContext = {},
+): Generator<PlannedTd6Site> {
+  const sites = unrankedTd6Sites(grid, td6, rideItem, segmentsByType, pathStyle, ctx);
+  yield* rankQueueSites(sites, queueTarget(td6.rideType, "kind" in td6 ? undefined : td6.numberOfCarsPerTrain));
+}
+
+function* unrankedTd6Sites(
+  grid: TileGrid,
+  td6: TrackDesign,
   rideItem: InventedRideInfo,
   segmentsByType: Map<number, TrackSegmentInfo>,
   pathStyle: FootpathStyleConfig,
@@ -390,14 +493,35 @@ export function* planTd6Sites(
   for (let rot = 0; rot < 4; rot++) {
     const layout = layoutTd6(td6, rot, segmentsByType);
     if (!layout || layout.huts.length < 2) continue;
+    const distances = layout.dock ? distancesToPaths(grid) : null;
+    const doors = layout.huts.map(hutDoorstep);
+    const door = hutDoorstep(layout.huts.find((hut) => hut.isExit)!);
     const sites = findCandidateSites(grid, {
+      accessDistance: distances ? ({ x, y }) =>
+        distances[(y + door.y) * grid.width + x + door.x] ?? -1 : undefined,
       tileMask: layout.footprint,
+      allowScenery: !layout.generated,
+      acceptsFootprint: layout.dock
+        ? (origin) => {
+            const water = waterLevel(grid, origin, layout);
+            if (water === null) return false;
+            // Avoid filling the shortlist with docks too deep for the first
+            // ramp, or too close to land for the huts at water level.
+            return layout.huts.every((hut, i) => {
+              const h = grid.get(origin.x + hut.x, origin.y + hut.y);
+              const d = grid.get(origin.x + doors[i]!.x, origin.y + doors[i]!.y);
+              return h?.owned && groundTopZ(h) <= water && water - h.surfaceZ <= MAX_HUT_HEIGHT_Z &&
+                d?.owned && !d.hasScenery && d.surfaceZ <= water && water - d.surfaceZ <= DEFAULT_PATH_HEIGHT - LAND_STEP_Z;
+            });
+          }
+        : undefined,
+      maxRelief: "kind" in td6 && !layout.dock ? 48 : undefined,
       existingRides: ctx.existingRides,
       rideType: rideItem.rideType,
       heatCells: ctx.heatCells,
-      maxPathDistance: 16,
-      limit: 12,
-      minSpacing: 6,
+      maxPathDistance: layout.dock ? 32 : 16,
+      limit: layout.dock ? 40 : 12,
+      minSpacing: layout.dock ? 1 : 6,
       requireFlat: false,
     });
     for (const site of sites) {

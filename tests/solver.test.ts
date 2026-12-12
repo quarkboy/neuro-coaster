@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import type { TileSummary, TrackSegmentInfo } from "@neuro-coaster/protocol";
+import { dirDelta, TrackElemType, type TileSummary, type TrackSegmentInfo } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { findCandidateSites } from "../packages/orchestrator/src/solver/footprints.ts";
-import { findPath, pathToSimulatedSteps, type PlannedPathTile, type ZInterval } from "../packages/orchestrator/src/solver/pathfinder.ts";
+import { findQueue, findPath, pathToSimulatedSteps, type PlannedPathTile, type ZInterval } from "../packages/orchestrator/src/solver/pathfinder.ts";
 import { withRideOptions } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { planFlatRideAt, planFlatRideOrStallAtSite, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
 import { planPathExpansions } from "../packages/orchestrator/src/solver/path-expansion.ts";
@@ -12,7 +12,9 @@ import { layoutTd6, td6TrackZIntervals } from "../packages/orchestrator/src/solv
 import { scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
-import { makeGrid } from "./helpers/offline-world.ts";
+import { advanceHead } from "../packages/orchestrator/src/solver/track-walker.ts";
+import { buildOccupiedSpans, isTrackFootprintClear } from "../packages/orchestrator/src/coaster/catalog.ts";
+import { makeGrid, makeOfflineSegments } from "./helpers/offline-world.ts";
 
 function setTile(grid: TileGrid, x: number, y: number, patch: Partial<TileSummary>): void {
   const t = grid.get(x, y);
@@ -63,6 +65,37 @@ test("findPath routes around obstacles and respects sloped terrain (+/-16 Z)", (
   assert.equal(planned[0]?.x, 10);
   assert.equal(planned[0]?.y, 5);
   assert.equal(planned[planned.length - 1]?.exitZ, 112);
+});
+
+test("a switchback meets a queue target with no shortcut, even beside blocked track", () => {
+  const grid = makeGrid(18, 18, 112);
+  for (let x = 1; x < 17; x++) setTile(grid, x, 12, { hasPath: true, pathZ: 112 });
+  const start = { x: 8, y: 9, z: 112 };
+  const blockedTiles = new Set(["8,8", "7,9"]);
+  const blockedZIntervals = new Map([["9,9", [{ lowZ: 112, highZ: 144 }]]]);
+  const queue = findQueue(grid, start, 10, { blockedTiles, blockedZIntervals });
+  assert.ok(queue && queue.length === 10);
+  assert.equal(queue.at(-1)!.y, 11);
+  for (const [i, tile] of queue.entries()) {
+    assert.ok(tile.isQueue);
+    const key = tile.x + "," + tile.y;
+    assert.ok(!blockedTiles.has(key) && !blockedZIntervals.has(key));
+    if (i < queue.length - 1) assert.ok(tile.y < 11);
+    for (let j = 0; j < i; j++) {
+      const d = Math.abs(tile.x - queue[j]!.x) + Math.abs(tile.y - queue[j]!.y);
+      assert.ok(j === i - 1 ? d === 1 : d > 1);
+    }
+  }
+});
+
+test("a narrow corridor keeps the shorter queue, and a sealed corridor remains impossible", () => {
+  const grid = makeGrid(12, 12, 112);
+  setTile(grid, 5, 9, { hasPath: true, pathZ: 112 });
+  const start = { x: 5, y: 6, z: 112 };
+  const blockedTiles = new Set(["5,5", "4,6", "6,6", "4,7", "6,7", "4,8", "6,8"]);
+  assert.equal(findQueue(grid, start, 10, { blockedTiles })?.length, 3);
+  blockedTiles.add("5,7");
+  assert.equal(findQueue(grid, start, 10, { blockedTiles }), null);
 });
 
 test("findPath plans separate non-overlapping queue and exit paths via withSimulatedPaths", () => {
@@ -408,6 +441,13 @@ test("flat ride build plans lay each path from the park's paths towards the hut"
     for (let i = 1; i < run.length; i++) {
       const dist = Math.abs(run[i].tile!.x - run[i - 1].tile!.x) + Math.abs(run[i].tile!.y - run[i - 1].tile!.y);
       assert.equal(dist, 1, "Each further piece continues from the one before");
+      if (kind === "queue") {
+        const direction = Number(run[i]!.call.args.direction);
+        assert.ok(direction >= 0 && direction < 4);
+        const { dx, dy } = dirDelta(direction);
+        assert.equal(run[i - 1]!.tile!.x + dx, run[i]!.tile!.x);
+        assert.equal(run[i - 1]!.tile!.y + dy, run[i]!.tile!.y);
+      }
     }
   }
 });
@@ -748,6 +788,7 @@ test("planFlatRideSites yields build plans as ordered, tagged steps and replans 
   const { plan, site } = first;
 
   assert.equal(plan.kind, "flat_ride");
+  assert.ok(plan.queueTiles >= 6);
   assert.deepEqual(plan.ride, { rideType: 33, rideObject: 7 });
   const kinds = plan.steps.map((s) => s.kind);
   assert.equal(kinds[0], "track");
@@ -805,4 +846,82 @@ test("planPathExpansions extends straight off the network without widening paths
     { x: 8, y: 5 },
     { x: 9, y: 5 },
   ]);
+});
+
+test("ordinary ride doorsteps can climb matching ground slopes in all four directions", () => {
+  // OpenRCT2 accepts these four raised-edge masks at surface height.
+  for (const [dir, slope, dx, dy] of [[0, 12, -1, 0], [1, 9, 0, 1], [2, 3, 1, 0], [3, 6, 0, -1]]) {
+    const grid = makeGrid(7, 7, 112);
+    setTile(grid, 3, 3, { slope });
+    setTile(grid, 3 + dx, 3 + dy, { surfaceZ: 128, hasPath: true, pathZ: 128 });
+    const start = { x: 3, y: 3, z: 112, fromDir: dir };
+    for (const isQueue of [false, true]) {
+      const options = { isQueue, connectToAnyExistingPath: true };
+      const path = findPath(grid, start, [], options);
+      assert.deepEqual(path, [{
+        x: 3, y: 3, baseZ: 112, exitZ: 128, slopeType: 1, slopeDirection: dir, isQueue,
+      }]);
+      assert.equal(findPath(grid, start, [], { ...options, requireFlatStart: true }), null);
+      assert.equal(findPath(grid, { ...start, fromDir: (dir + 2) & 3 }, [], options), null);
+    }
+    setTile(grid, 3, 3, { slope: 23 });
+    assert.equal(findPath(grid, start, [], { isQueue: false, connectToAnyExistingPath: true }), null);
+  }
+});
+
+test("an exit cannot gain height by doubling back through its own ramp", () => {
+  const grid = makeGrid(6, 5, 112);
+  // The only apparent route climbs east from the hut, doubles back west
+  // over the first ramp, then turns north onto the higher path.
+  setTile(grid, 2, 1, { hasPath: true, pathZ: 128 });
+  const blockedTiles = new Set<string>();
+  for (let y = 0; y < 5; y++) {
+    for (let x = 0; x < 6; x++) {
+      if ((y === 2 && x >= 2 && x <= 4) || (x === 2 && y === 1)) continue;
+      blockedTiles.add(`${x},${y}`);
+    }
+  }
+  const path = findPath(grid, { x: 2, y: 2, z: 112, fromDir: 2 }, [], {
+    isQueue: false, connectToAnyExistingPath: true, blockedTiles,
+  });
+  assert.equal(path, null);
+});
+
+test("queues climb over a midway and the ride's own track, then descend to a separate path", () => {
+  const grid = makeGrid(13, 11, 112);
+  for (const x of [4, 10]) setTile(grid, x, 5, { hasPath: true, pathZ: 112 });
+  const blockedTiles = new Set<string>(["1,5"]);
+  for (let x = 0; x < 13; x++) {
+    blockedTiles.add(x + ",4");
+    blockedTiles.add(x + ",6");
+  }
+  const blockedZIntervals = new Map([["5,5", [{ lowZ: 112, highZ: 144 }]]]);
+  const start = { x: 2, y: 5, z: 112, fromDir: 2 };
+  const queue = findQueue(grid, start, 8, { blockedTiles, blockedZIntervals });
+  assert.ok(queue);
+  assert.deepEqual(queue.map(p => p.x), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.equal(queue[0]!.slopeDirection, 2);
+  for (const p of queue.slice(2, 4)) assert.ok(p.baseZ >= 144);
+  assert.equal(queue.at(-1)!.exitZ, 112);
+  const overlay = grid.withSimulatedPaths(pathToSimulatedSteps(queue));
+  assert.equal(overlay.get(4, 5)!.pathIsQueue, false);
+  assert.equal(overlay.isZRangeFree(4, 5, 144, 176), false);
+
+  // A third deck or a high track blocks the bridge. Keep the two-tile connection.
+  setTile(grid, 4, 5, { spans: [{ kind: "path", baseZ: 144, clearanceZ: 176 }] });
+  assert.equal(findQueue(grid, start, 8, { blockedTiles, blockedZIntervals })?.length, 2);
+  setTile(grid, 4, 5, { spans: [] });
+  blockedZIntervals.set("5,5", [{ lowZ: 112, highZ: 208 }]);
+  assert.equal(findQueue(grid, start, 8, { blockedTiles, blockedZIntervals })?.length, 2);
+});
+
+test("Crazy Castle monorail cannot descend through the outbound track at tile 50,47", () => {
+  const grid = makeGrid(64,64);
+  const segments = makeOfflineSegments();
+  const head = {x:50*32,y:47*32,z:216,direction:3};
+  const lower = advanceHead(head,segments.get(TrackElemType.DOWN_25_TO_FLAT)!).piece;
+  assert.deepEqual(lower.tiles,[{x:50,y:47,lowZ:208,highZ:248}]);
+  const above = (z:number) => buildOccupiedSpans(advanceHead({...head,z},segments.get(TrackElemType.FLAT)!).piece.tiles);
+  assert.equal(isTrackFootprintClear(grid,lower.tiles,above(240)),false);
+  assert.equal(isTrackFootprintClear(grid,lower.tiles,above(248)),true);
 });
