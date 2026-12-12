@@ -253,7 +253,14 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
             r.excitement > 0
               ? ` | E=${(r.excitement / 100).toFixed(2)} I=${(r.intensity / 100).toFixed(2)} N=${(r.nausea / 100).toFixed(2)}`
               : "";
-          return `#${r.id} "${r.name}" [${r.classification}, ${r.status}] price=${price} profit=${formatDollars(r.totalProfit)} ${customerLabel}=${r.totalCustomers}${ein}`;
+          const maintenance = r.brokenDown ? " BROKEN DOWN" + r.stations.map(({exit}) => {
+            if (!exit) return " (no exit)";
+            const x = worldToTile(exit.x), y = worldToTile(exit.y);
+            const ids = staff.filter(s => s.staffType === "mechanic" && (s.orders & 2) &&
+              (!s.patrol?.length || s.patrol.some(t => t.x === x && t.y === y))).map(s => "#" + s.id);
+            return ` exit (${x},${y}) covered by ${ids.join(",") || "none"}`;
+          }).join("") : "";
+          return `#${r.id} "${r.name}" [${r.classification}, ${r.status}]${maintenance} price=${price} profit=${formatDollars(r.totalProfit)} ${customerLabel}=${r.totalCustomers}${ein}`;
         }),
       ];
       if (p.totalPages > 1) {
@@ -283,6 +290,7 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
           const tiles = s.patrol ?? [];
           const outside = tiles.length && !tiles.some(t=>t.x===x && t.y===y);
           const summary = `#${s.id} "${s.name}" (${s.staffType}) at tile (${x},${y})`;
+          if (s.staffType === "mechanic") return summary + (tiles.length ? " " + (s.patrolMode ?? "auto") + (outside ? " outside patrol" : "") : " roaming");
           if (s.staffType !== "handyman") return summary;
           const sectors = analysis.zones.filter(z=>tiles.some(t=>Math.floor(t.x/16)===Math.floor(z.centerX/16)
             && Math.floor(t.y/16)===Math.floor(z.centerY/16))).map(z=>z.id);

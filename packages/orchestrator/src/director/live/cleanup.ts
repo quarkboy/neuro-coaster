@@ -5,7 +5,7 @@ import {
 import { cleaningGraph, key, sameSector } from "../../world/handyman.ts";
 import type { ActionExecutionFeedback } from "../engine.ts";
 import type { LiveContext } from "./context.ts";
-import { moveHandyman } from "./patrols.ts";
+import { moveStaff } from "./patrols.ts";
 
 const identity = (p: LitterSummary) => p.observationId!;
 const sweeper = (s: StaffSummary) => s.staffType === "handyman" && (s.orders & 1) !== 0;
@@ -73,7 +73,7 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
       if (!(await read()).some(exists)) continue;
       if ((await ctx.client.getSnapshot()).paused) { note = "Game paused."; break; }
       attempts++;
-      if (!(await moveHandyman(ctx, member, target))) { note = "Some drops were blocked."; continue; }
+      if (!(await moveStaff(ctx, member, target))) { note = "Some drops were blocked."; continue; }
       drops++;
       // Wait for a real sweep. A successful drop alone proves nothing.
       const until = Math.min(end, Date.now() + 3500);

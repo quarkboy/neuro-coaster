@@ -925,3 +925,22 @@ test("Crazy Castle monorail cannot descend through the outbound track at tile 50
   assert.equal(isTrackFootprintClear(grid,lower.tiles,above(240)),false);
   assert.equal(isTrackFootprintClear(grid,lower.tiles,above(248)),true);
 });
+
+test("mechanics can leave the station area when the exit path doubles back outside the box", () => {
+  const grid = makeGrid(64, 64, 112);
+  // Two parallel runs connected only at x=58, outside the exit's five-tile margin.
+  for (let x = 45; x <= 58; x++) {
+    const edges = (x > 45 ? 1 : 0) | (x < 58 ? 4 : 0);
+    setTile(grid, x, 30, { hasPath: true, pathZ: 112, pathEdges: edges | (x === 58 ? 2 : 0) });
+    setTile(grid, x, 34, { hasPath: true, pathZ: 112, pathEdges: edges | (x === 58 ? 8 : 0) });
+  }
+  for (let y = 31; y < 34; y++) setTile(grid, 58, y, { hasPath: true, pathZ: 112, pathEdges: 10 });
+  const mechanic = { id: 55, name: "M", staffType: "mechanic" as const, orders: 3, x: 45*32, y: 30*32, z: 112 };
+  const ride = {
+    id: 8, name: "Whirligig", type: 1, classification: "ride", status: "open", price: [30],
+    excitement: 0, intensity: 0, nausea: 0, runningCost: 0, totalProfit: 0, totalCustomers: 446, downtime: 0,
+    stations: [{ x: 47*32, y: 32*32, z: 112, hasEntrance: true, hasExit: true, exit: { x: 47*32, y: 33*32 } }],
+  };
+  const plans = computeStaffPatrolAssignments(grid, [ride], [mechanic, { ...mechanic, id: 507, patrolMode: "roam" }]);
+  assert.deepEqual(plans, [{ staffId: 55, staffType: "mechanic", boxes: [] }]);
+});

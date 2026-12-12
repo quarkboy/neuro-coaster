@@ -1,8 +1,9 @@
 import { cleanLitter } from "./cleanup.ts";
-import { paint, rectangle, rebalanceStaffPatrolZones } from "./patrols.ts";
+import { moveStaff, paint, rectangle, rebalanceStaffPatrolZones } from "./patrols.ts";
 export { rebalanceStaffPatrolZones };
 import { planHandymen, cleaningCoverage, cleaningGraph, zonePaths, connect, key } from "../../world/handyman.ts";
 import {
+  DIR_DELTAS, LAND_STEP_Z, worldToTile,
   AdCampaignType,
   ENTERTAINER_COSTUMES,
   ParkParameter,
@@ -118,17 +119,49 @@ export async function demolishRide(ctx: LiveContext, rideId: number): Promise<Ac
 
 export function manageStaff(
   ctx: LiveContext,
-  opts: { action: StaffAction; staffId?: number; zoneId?: number; world?: DirectorWorldView },
+  opts: { action: StaffAction; staffId?: number; rideId?: number; zoneId?: number; world?: DirectorWorldView },
 ): Promise<ActionExecutionFeedback> {
   return ctx.scenes.scene("staff", () => changeStaff(ctx, opts));
 }
 
 async function changeStaff(
   ctx: LiveContext,
-  opts: { action: StaffAction; staffId?: number; zoneId?: number; world?: DirectorWorldView },
+  opts: { action: StaffAction; staffId?: number; rideId?: number; zoneId?: number; world?: DirectorWorldView },
 ): Promise<ActionExecutionFeedback> {
   const before = opts.action === "hire_cleanup" || opts.zoneId !== undefined || !opts.action.startsWith("hire_") ? await ctx.client.getStaff() : [];
   const member = before.find((s) => s.id === opts.staffId);
+  if (member?.staffType === "mechanic" && (opts.action === "clear_patrol" || opts.action === "auto_patrol")) {
+    if (opts.action === "clear_patrol") {
+      await paint(ctx, member, [], "roam");
+      return { ok: true, message: "Mechanic #" + member.id + " now roams." };
+    }
+    await ctx.client.setStaffPatrolMode(member.id, "auto");
+    return { ok: true, message: "Restored automatic mechanic patrol." + await rebalanceStaffPatrolZones(ctx, "mechanic") };
+  }
+  if (opts.action === "dispatch_mechanic") {
+    if (member?.staffType !== "mechanic" || !(member.orders & 2) || member.x < 0)
+      return { ok: false, message: "Select a placed mechanic with repair orders." };
+    const ride = (await ctx.client.getRides()).find(r => r.id === opts.rideId);
+    if (!ride?.brokenDown) return { ok: false, message: "No confirmed breakdown for this ride." };
+    const grid = await ctx.world.getGrid();
+    for (const st of ride.stations) {
+      if (!st.exit) continue;
+      const ex = worldToTile(st.exit.x), ey = worldToTile(st.exit.y);
+      if (member.patrol?.length && !member.patrol.some(p => p.x === ex && p.y === ey)) continue;
+      for (const { dx, dy, dir } of DIR_DELTAS) {
+        const x = ex - dx, y = ey - dy;
+        const tile = grid.get(x, y);
+        if (!tile?.hasPath) continue;
+        for (const layer of [tile, ...(tile.upperPaths ?? [])]) {
+          if (layer.pathIsQueue || !(layer.pathEdges & (1 << dir))) continue;
+          if (layer.pathZ + (layer.pathSlopeDir === dir ? LAND_STEP_Z : 0) !== st.z) continue;
+          if (await moveStaff(ctx, member, { x, y, z: layer.pathZ }))
+            return { ok: true, message: `Placed mechanic #${member.id} by ${ride.name} exit. Check rides for repair progress.` };
+        }
+      }
+    }
+    return { ok: false, message: "No usable exit path in coverage. Check patrol or clear_patrol." };
+  }
   if (opts.action === "fire") {
     if (opts.staffId === undefined) {
       return { ok: false, message: staffMessages.fireNeedsId() };

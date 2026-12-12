@@ -166,11 +166,12 @@ export const ACTION_DEMOLISH_RIDE: NeuroActionDef = {
 export const ACTION_MANAGE_STAFF: NeuroActionDef = {
   name: "manage_staff",
   description:
-    "Hire staff with optional zone_id or fire by staff_id. For a handyman use staff_id with assign_patrol or expand_patrol and zone_id (main connected paths), clear_patrol to roam or auto_patrol to rebalance. Use preview_patrol with staff_id and zone_id before assigning, or rebalance_cleaners to redistribute automatic routes. For visible litter, clean_litter reuses a sweeping handyman (optional staff_id), hire_cleanup hires one new roaming handyman. Both repeatedly drop the same worker on up to 6 visible litter targets, optionally within zone_id. Repeat clean_litter with the returned staff_id.",
+    "Hire staff with optional zone_id or fire by staff_id. For a handyman use staff_id with assign_patrol or expand_patrol and zone_id (main connected paths), clear_patrol to roam or auto_patrol to rebalance. Use preview_patrol with staff_id and zone_id before assigning, or rebalance_cleaners to redistribute automatic routes. For visible litter, clean_litter reuses a sweeping handyman (optional staff_id), hire_cleanup hires one new roaming handyman. Both repeatedly drop the same worker on up to 6 visible litter targets, optionally within zone_id. Mechanics support clear_patrol and auto_patrol. For a breakdown use dispatch_mechanic with ride_id and a covering staff_id to drop a mechanic by the exit. The game assigns the repair.",
   schema: {
     type: "object",
     properties: {
       action: { type: "string", enum: STAFF_ACTIONS },
+      ride_id: { type: "integer", minimum: 0 },
       staff_id: { type: "integer", minimum: 0 },
       zone_id: { type: "integer", minimum: 1 },
     },

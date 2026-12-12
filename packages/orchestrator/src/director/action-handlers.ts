@@ -571,6 +571,11 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       const action = args.action as StaffAction;
       const staffId = args.staff_id as number | undefined;
       const zoneId = args.zone_id as number | undefined;
+      const rideId = args.ride_id as number | undefined;
+      if (action === "dispatch_mechanic") {
+        if (rideId === undefined || staffId === undefined || zoneId !== undefined)
+          return { ok: false, message: "Supply ride_id and staff_id only for dispatch_mechanic." };
+      } else if (rideId !== undefined) return { ok: false, message: "Only dispatch_mechanic takes ride_id." };
       if (action === "hire_cleanup" && staffId !== undefined) {
         return { ok: false, message: "Use clean_litter with staff_id to reuse a handyman." };
       }
@@ -586,7 +591,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         return { ok: false, message: "zone_id can only be used when hiring staff." };
       }
       return engineAction(ops, `Executing staff action ${action}.`, async () =>
-        ops.engine.manageStaff({ action, staffId, zoneId, world: await ops.world() }),
+        ops.engine.manageStaff({ action, staffId, zoneId, ...(rideId !== undefined ? { rideId } : {}), world: await ops.world() }),
       );
     },
   },

@@ -973,6 +973,25 @@ export class CoasterDraftSession {
     };
   }
 
+  private async removeSuffix(pieces: CoasterSimPieceInput[]): Promise<string | undefined> {
+    const removed = await executeStagedSteps(
+      this.deps.client, this.deps.stage, [...pieces].reverse().map(trackRemoveStep), true,
+    );
+    if (removed.completedCount === pieces.length) return;
+    const reason = describeEngineError(removed.results);
+    // Stop at the first failure so we only need to rebuild a contiguous suffix.
+    if (removed.completedCount) {
+      const restore = pieces.slice(-removed.completedCount).map((p) =>
+        trackPlaceStep(withTrackVariant(this.spec, p), this.rideItem.rideType, this.rideId),
+      );
+      const rollback = await executeStagedSteps(this.deps.client, this.deps.stage, restore, true);
+      if (rollback.completedCount !== restore.length) {
+        return reason + ". Track restoration failed. Scrap this draft.";
+      }
+    }
+    return reason;
+  }
+
   async undoElements(
     count: number,
   ): Promise<DraftResult> {
@@ -991,9 +1010,9 @@ export class CoasterDraftSession {
     const firstRemovedIndex = removedSections[0]!.startIndex;
     const toRemove = this.pieces.slice(firstRemovedIndex);
 
-    const removeSteps = [...toRemove].reverse().map(trackRemoveStep);
-    if (removeSteps.length > 0) {
-      await executeStagedSteps(this.deps.client, this.deps.stage, removeSteps, false);
+    const failure = await this.removeSuffix(toRemove);
+    if (failure) {
+      return { ok: false, message: "Undo failed: " + failure, draft: await this.refreshState() };
     }
 
     this.sections.length = keepCount;
@@ -1190,18 +1209,12 @@ export class CoasterDraftSession {
 
       if (oldSuffix.length > 0) {
         // Shown like any other edit: the old track comes up piece by piece, then the new goes down.
-        const remRes = await executeStagedSteps(
-          this.deps.client,
-          this.deps.stage,
-          [...oldSuffix].reverse().map(trackRemoveStep),
-          false,
-        );
-        if (!remRes.results.every((r) => r.ok)) {
-          // Best-effort refresh if engine had partial mismatch
+        const failure = await this.removeSuffix(oldSuffix);
+        if (failure) {
           const view = await this.refreshState();
           return {
             ok: false,
-            message: draftMessages.fixRemoveFailed(fix.summary, describeEngineError(remRes.results)),
+            message: draftMessages.fixRemoveFailed(fix.summary, failure),
             draft: view,
           };
         }
@@ -1389,19 +1402,23 @@ export class CoasterDraftSession {
     const allPlaceSteps = [...hutSteps, ...exitSteps, ...queueSteps];
     const placeRes = await executeStagedSteps(this.deps.client, this.deps.stage, allPlaceSteps, true);
     if (placeRes.completedCount !== allPlaceSteps.length) {
-      // Clean up any footpaths that succeeded
-      const undoPaths: EngineActionCall[] = [];
-      for (let i = placeRes.completedCount - 1; i >= hutSteps.length; i--) {
+      // Undo paths before doors so a retry cannot collide with its own entrance.
+      const undoAccess: EngineActionCall[] = [];
+      for (let i = placeRes.completedCount - 1; i >= 0; i--) {
         const call = allPlaceSteps[i]?.call;
-        if (call?.action === "footpathplace" && placeRes.results[i]?.ok) {
-          undoPaths.push({
+        if (!placeRes.results[i]?.ok) continue;
+        if (call?.action === "rideentranceexitplace") {
+          const { x, y, ride, station, isExit } = call.args;
+          undoAccess.push({ action: "rideentranceexitremove", args: { x, y, ride, station, isExit } });
+        } else if (call?.action === "footpathplace") {
+          undoAccess.push({
             action: "footpathremove",
             args: { x: call.args.x, y: call.args.y, z: call.args.z },
           });
         }
       }
-      if (undoPaths.length > 0) {
-        await this.deps.client.executeBatch(undoPaths, false);
+      if (undoAccess.length > 0) {
+        await this.deps.client.executeBatch(undoAccess, false);
       }
       const view = await this.refreshState();
       return {
@@ -1411,7 +1428,18 @@ export class CoasterDraftSession {
       };
     }
 
-    await this.changeSettings(postCalls, false);
+    const post = await this.changeSettings(postCalls, false);
+    const status = post.results[postCalls.length - 1];
+    if (!status?.ok) {
+      // Access paths and huts are committed. Retire the draft without exporting a broken design.
+      await this.deps.stage.setHighlight([]);
+      const reason = status ? describeEngineError([status]) : "missing status result";
+      return {
+        ok: true,
+        rideId: this.rideId,
+        message: `Finished construction of "${finishName}" (#${this.rideId}), but status change failed: ${reason}. Check rides before using update_ride or demolish_ride.`,
+      };
+    }
 
     let td6: { savedAs: string } | { skipped: string } | undefined;
     if (opts.saveTd6 && opts.savedTracksDir) {

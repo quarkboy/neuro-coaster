@@ -126,6 +126,7 @@ export function readRideSummaries(): RideSummary[] {
       totalProfit: ride.totalProfit,
       totalCustomers: ride.totalCustomers,
       downtime: ride.downtime,
+      brokenDown: (ride.flags & RideFlag.BROKEN_DOWN) !== 0,
       ...((ride.flags & RideFlag.CRASHED) !== 0 ? { crashed: true } : {}),
       ...(owner ? { owner } : {}),
       ...(cs ? { colourScheme: { main: cs.main, additional: cs.additional, supports: cs.supports } } : {}),

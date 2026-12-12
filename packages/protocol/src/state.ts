@@ -122,6 +122,7 @@ export interface RideSummary {
   totalProfit: number;
   totalCustomers: number;
   downtime: number;
+  brokenDown?: boolean;
   crashed?: boolean;
   owner?: EditActor;
   colourScheme?: {

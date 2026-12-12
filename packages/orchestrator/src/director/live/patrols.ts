@@ -32,7 +32,7 @@ async function run(ctx: LiveContext, calls: EngineActionCall[]) {
 const inside = (s: StaffSummary, area: Set<string>) => area.has(key({ x: worldToTile(s.x), y: worldToTile(s.y) }));
 
 /** Keep the pickup and drop together so the motor can use the staff window. */
-export async function moveHandyman(ctx: LiveContext, member: StaffSummary, dest: TileXY & {z: number}) {
+export async function moveStaff(ctx: LiveContext, member: StaffSummary, dest: TileXY & {z: number}) {
   const id = member.id;
   const pickup = { id, x: member.x, y: 0, z: 0, playerId: 0 };
   const calls: EngineActionCall[] = [
@@ -127,7 +127,7 @@ export async function paint(
       b.weight - a.weight,
   );
   for (const dest of candidates.slice(0, 5)) {
-    await moveHandyman(ctx, member, dest);
+    await moveStaff(ctx, member, dest);
     const moved = (await ctx.client.getStaff()).find((s) => s.id === id);
     if (!moved) throw new Error("Handyman #" + id + " disappeared during placement.");
     if (inside(moved, next)) return;
@@ -180,7 +180,7 @@ async function applyPatrols(ctx: LiveContext, role?: StaffSummary["staffType"]) 
       const missing = [...graph.keys()].filter((k) => !covered.has(k)).length;
       if (plans.size && missing) warnings.push(missing + " path tiles have no assigned handyman.");
     }
-    const mechanics = staff.filter((s) => s.staffType === "mechanic" && s.patrolMode !== "manual");
+    const mechanics = staff.filter((s) => s.staffType === "mechanic" && (!s.patrolMode || s.patrolMode === "auto"));
     for (const a of computeStaffPatrolAssignments(grid, rides, mechanics)) {
       await paint(ctx, mechanics.find((s) => s.id === a.staffId)!, a.boxes.flatMap(rectangle));
     }

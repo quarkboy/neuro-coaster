@@ -91,7 +91,7 @@ export const STAFF_ACTIONS = [
   "hire_security",
   "hire_entertainer",
   "fire",
-  "clean_litter", "hire_cleanup", "rebalance_cleaners", "preview_patrol",
+  "dispatch_mechanic", "clean_litter", "hire_cleanup", "rebalance_cleaners", "preview_patrol",
   "assign_patrol", "expand_patrol", "clear_patrol", "auto_patrol",
 ] as const;
 export type StaffAction = (typeof STAFF_ACTIONS)[number];
@@ -165,6 +165,7 @@ export interface DirectorEngine {
   manageStaff(opts: {
     action: StaffAction;
     staffId?: number;
+    rideId?: number;
     zoneId?: number;
     world?: DirectorWorldView;
   }): Promise<ActionExecutionFeedback>;

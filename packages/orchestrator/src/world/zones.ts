@@ -1,5 +1,7 @@
 import { cleaningGraph, key as pathKey, patrolBoxes, planHandymen } from "./handyman.ts";
 import {
+  DIR_DELTAS,
+  type PathLayer,
   HEAT_CELL_TILES,
   tileToWorld,
   worldToTile,
@@ -8,7 +10,7 @@ import {
   type StaffSummary,
   type ZoneSummary,
 } from "@neuro-coaster/protocol";
-import type { TileGrid } from "./tile-grid.ts";
+import { pathEdgesMeet, type TileGrid } from "./tile-grid.ts";
 
 const SECTOR_SIZE = 16;
 
@@ -207,6 +209,39 @@ export function computeZonePatrolBox(grid: TileGrid, zone: ZoneSummary): StaffPa
   return boundingBoxForTiles(basis, 1, grid.width, grid.height);
 }
 
+// Dispatch checks the exit tile, but pathfinding cannot leave a patrol once inside.
+// Leave the mechanic unrestricted if the box cuts a path network into separate parts.
+// Compare actual path layers so an overpass cannot create a phantom junction.
+export function connectedMechanicBox(grid: TileGrid, box: StaffPatrolBox): boolean {
+  const paths = new Map<string, PathLayer[]>();
+  const firstX = worldToTile(box.x1), firstY = worldToTile(box.y1);
+  const lastX = worldToTile(box.x2), lastY = worldToTile(box.y2);
+  const todo: { x: number; y: number; layer: PathLayer }[] = [];
+  let total = 0;
+  for (let y = firstY; y <= lastY; y++) {
+    for (let x = firstX; x <= lastX; x++) {
+      const tile = grid.get(x, y);
+      if (!tile?.hasPath) continue;
+      const layers = [tile, ...(tile.upperPaths ?? [])];
+      paths.set(pathKey({ x, y }), layers);
+      total += layers.length;
+      if (!todo.length) todo.push({ x, y, layer: tile });
+    }
+  }
+  const seen = new Set<PathLayer>();
+  for (const { x, y, layer } of todo) {
+    if (seen.has(layer)) continue;
+    seen.add(layer);
+    for (const { dx, dy, dir } of DIR_DELTAS) {
+      const next = { x: x + dx, y: y + dy };
+      for (const other of paths.get(pathKey(next)) ?? []) {
+        if (!seen.has(other) && pathEdgesMeet(layer, other, dir)) todo.push({ ...next, layer: other });
+      }
+    }
+  }
+  return seen.size === total;
+}
+
 /**
  * Computes balanced, bounded OpenRCT2 patrol boxes for handymen (covering active
  * park paths without empty lawn sprawl) and mechanics (covering open/built rides).
@@ -225,13 +260,13 @@ export function computeStaffPatrolAssignments(
   }
 
   const mechanics = staff
-    .filter((s) => s.staffType === "mechanic")
+    .filter((s) => s.staffType === "mechanic" && (!s.patrolMode || s.patrolMode === "auto"))
     .sort((a, b) => a.id - b.id);
   const rideStations = rides
     .filter((r) => r.classification === "ride" && r.stations[0])
-    .map((r) => ({
-      x: worldToTile(r.stations[0].x),
-      y: worldToTile(r.stations[0].y),
+    .flatMap((r) => r.stations.map((station) => {
+      const target = station.exit ?? station;
+      return { x: worldToTile(target.x), y: worldToTile(target.y) };
     }));
 
   if (mechanics.length > 0) {
@@ -242,10 +277,11 @@ export function computeStaffPatrolAssignments(
       );
       for (let i = 0; i < mechanics.length; i++) {
         const grp = groups[i % groups.length];
+        const box = boundingBoxForTiles(grp, 5, grid.width, grid.height);
         assignments.push({
           staffId: mechanics[i].id,
           staffType: "mechanic",
-          boxes: [boundingBoxForTiles(grp, 5, grid.width, grid.height)],
+          boxes: connectedMechanicBox(grid, box) ? [box] : [],
         });
       }
     } else if (reachablePaths.length > 0) {
