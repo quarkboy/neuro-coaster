@@ -156,6 +156,7 @@ function connectWs() {
     try { render(JSON.parse(ev.data)); } catch {}
   };
   ws.onclose = (ev) => {
+    if (wsConn !== ws) return;
     if (ev.code === 1008) {
       showAuthBar(true);
       return;
@@ -164,6 +165,5 @@ function connectWs() {
   };
 }
 
-apiFetch('/api/state').then(r => r.json()).then(render).catch(() => {});
-connectWs();
+apiFetch('/api/state').then(r => r.json()).then(render).then(connectWs).catch(() => showAuthBar(true));
 `;

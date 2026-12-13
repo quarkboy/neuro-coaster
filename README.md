@@ -7,7 +7,7 @@ An independent integration. Bring your own licensed RCT2 files. The built-in moc
 - Start with the [overview](docs/overview.md) and [setup instructions](#prerequisites).
 - For development see the [development guide](docs/development-guide.md), [architecture](PLAN.md), [SDK actions](docs/neuro-integration.md) and [plugin protocol](docs/protocol.md).
 - For coverage see [coasters](docs/coaster-compatibility.md), [57 scenarios](docs/scenario-readiness.md), [UI sweep and motor gaps](docs/ui-sweep.md), [window controls](docs/window-audit.md), [information access](docs/information-access-audit.md) and the [Crazy Castle retrospective](docs/crazy-castle-retrospective.md).
-- Before contributing or publishing, read the [maintenance review](docs/maintenance-review.md).
+- See [contributing](CONTRIBUTING.md), [security and private reporting](SECURITY.md) and the [maintenance review](docs/maintenance-review.md).
 
 ## Prerequisites
 
@@ -88,7 +88,7 @@ npm run console
 npm run console -- --console-host=0.0.0.0
 ```
 
-Keep console and game IPC on loopback by default. A non-local console without a token lets anyone who can reach it control the game. Use a trusted network with encrypted transport for remote access. Treat OBS URLs containing tokens as secrets.
+Keep console and game IPC on loopback by default. Remote binds require a nonempty token. Browser requests and WebSocket connections must come from the console origin. Use a trusted network with encrypted transport for remote access. Treat OBS URLs containing tokens as secrets.
 
 ### 4. Headless Scenario Benchmark
 
@@ -110,7 +110,7 @@ Run `npm start -- help` for all options. Common flags:
 - `--coaster-demo`: Use `MockDirector`'s `coaster_demo` playbook (goes straight to building custom roller coasters; also selectable in the Stream Console UI under **Playbook -> Custom Coaster Demo**)
 - `--console-host=<ip>`: Streamer Web Console bind address (default `127.0.0.1`; set `0.0.0.0` or `CONSOLE_HOST` for remote access)
 - `--console-port=<port>`: Streamer Web Console port (default `4185`)
-- `--console-token=<tok>`: Optional bearer token (or `CONSOLE_TOKEN`) protecting `/api/*` and `/ws`
+- `--console-token=<tok>`: Bearer token (or `CONSOLE_TOKEN`), required off loopback, protecting `/api/*` and `/ws`
 - `--autostart` / `--headless`: For the `console` command, auto-launch on startup or default to headless mode
 - `--chaos`: Enable optional `guest_action`
 - `--no-hud`: Start with the in-window retro HUD hidden

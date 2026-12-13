@@ -57,6 +57,27 @@ function safeEqualToken(expected: string, actual: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const localHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** Browser requests must originate at this console. Native clients may omit Origin.
+ * For a tokenless console also pin Host to loopback, even when Origin matches it. */
+function trustedRequest(req: http.IncomingMessage, localOnly: boolean): boolean {
+  const { host, origin } = req.headers;
+  if (!host || /[^a-zA-Z0-9.:[\]_-]/.test(host)) return false;
+  try {
+    const authority = new URL("http://" + host);
+    if (localOnly && !localHosts.has(authority.hostname)) return false;
+    if (origin === undefined) return req.headers["sec-fetch-site"] !== "cross-site";
+    const source = new URL(origin);
+    if (source.origin !== origin || !["http:", "https:"].includes(source.protocol)) return false;
+    // TLS may terminate at a reverse proxy. Preserve Host and ignore forwarded headers.
+    if (source.protocol === "https:" && localOnly) return false;
+    return source.origin === new URL(source.protocol + "//" + host).origin;
+  } catch {
+    return false;
+  }
+}
+
 export class ConsoleServer {
   private readonly host: string;
   private readonly requestedPort: number;
@@ -69,11 +90,15 @@ export class ConsoleServer {
   private boundPort = 0;
 
   constructor(options: ConsoleServerOptions) {
-    this.host = options.host ?? "127.0.0.1";
+    const host = options.host ?? "127.0.0.1";
+    this.host = host === "localhost" ? "127.0.0.1" : host;
     this.requestedPort = options.port;
     this.controller = options.controller;
     const trimmed = options.authToken?.trim();
     this.authToken = trimmed || undefined;
+    if (!this.authToken && this.host !== "127.0.0.1" && this.host !== "::1") {
+      throw new Error("Remote console access requires CONSOLE_TOKEN or --console-token.");
+    }
   }
 
   private isAuthorized(req: http.IncomingMessage, url: URL): boolean {
@@ -91,7 +116,7 @@ export class ConsoleServer {
   }
 
   getUrl(): string {
-    return `http://${this.host}:${this.boundPort}/`;
+    return `http://${this.host.includes(":") ? "[" + this.host + "]" : this.host}:${this.boundPort}/`;
   }
 
   getPort(): number {
@@ -104,14 +129,18 @@ export class ConsoleServer {
     });
     this.httpServer = server;
 
-    const wss = new WebSocketServer({ server, path: "/ws" });
+    const wss = new WebSocketServer({
+      server,
+      path: "/ws",
+      maxPayload: 64 * 1024,
+      verifyClient: ({ req }, done) => {
+        if (!trustedRequest(req, !this.authToken)) return done(false, 403);
+        if (!this.isAuthorized(req, new URL(req.url!, "http://localhost"))) return done(false, 401);
+        done(true);
+      },
+    });
     this.wss = wss;
-    wss.on("connection", (ws, req) => {
-      const url = new URL(req.url ?? "/ws", `http://${this.host}`);
-      if (!this.isAuthorized(req, url)) {
-        ws.close(1008, "Unauthorized");
-        return;
-      }
+    wss.on("connection", (ws) => {
       this.wsClients.add(ws);
       ws.on("close", () => this.wsClients.delete(ws));
       ws.send(JSON.stringify(this.controller.getStateSnapshot()));
@@ -139,9 +168,15 @@ export class ConsoleServer {
   }
 
   private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? "/", `http://${this.host}`);
-
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Frame-Options", "DENY");
+    if (!trustedRequest(req, !this.authToken)) {
+      sendJson(res, 403, { error: "Untrusted console host or origin" });
+      return;
+    }
     try {
+      const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method === "GET" && url.pathname === "/") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderConsoleHtml());

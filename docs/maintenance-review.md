@@ -2,19 +2,19 @@
 
 Reviewed 13 December 2026 at commit `e2c3a99` against OpenRCT2 v0.5.7 and IPC v19. Recheck the final branch and publication settings before changing visibility.
 
-## Before making the repository public
+## Release checklist
 
 1. **Review attribution before distribution.** Neuro Coaster uses [GPLv3 or later](../README.md#license). Confirm the rights to all contributions. [OpenRCT2's licence statement](https://github.com/OpenRCT2/OpenRCT2/blob/v0.5.7/readme.md#6-licence) specifies GPLv3 or later. Preserve applicable notices and review obligations for the patches and any binary distribution, including corresponding source. Keep commercial game files out of releases.
 2. **Check contributor identities.** The author and committer fields now use the approved contributor address. Check privately with `git log --all --format='%an <%ae>%n%cn <%ce>' | sort -u`. Decide whether those identities should be public before publishing. Future Git settings leave old commits intact. Coordinate any history changes with collaborators.
 3. **Review the hosted repository.** Verify the intended default branch contains the reviewed work. Inspect remote-only branches and tags, release attachments, issues, pull requests, Actions logs and artifacts for private information or assets. The local review cannot cover these. Check repository permissions and enable available secret scanning and push protection.
-4. **Harden remote control.** The [console](../packages/orchestrator/src/console/server.ts) defaults to loopback but accepts remote binding without a token after a warning. Require authentication for non-loopback binds and validate browser origins on WebSocket upgrades and state-changing HTTP requests. Cover these boundaries with tests. Keep IPC local, use encrypted transport for remote access and protect token-bearing OBS URLs. The optional Gary helper copies a complete preferences database. Review `GARY_DIR` and `GARY_SEED_STORE` before use.
+4. **Harden remote control.** The [console](../packages/orchestrator/src/console/server.ts) defaults to loopback, requires a token for remote binds and checks browser origins on HTTP and WebSocket requests. Repeat the [console tests](../tests/console-camera.test.ts) after changing these boundaries. Keep IPC local, use encrypted transport for remote access and protect token-bearing OBS URLs. The optional Gary helper copies a complete preferences database. Review `GARY_DIR` and `GARY_SEED_STORE` before use.
 
 ## Publication checks performed
 
 - The reviewed tree contained 284 files. Across 16 commits reachable from local refs, a filename review found no commercial game data, saves, split uploads or local `.env`. Gitleaks 8.24.3 with `--log-opts="--all" --redact` reported no leaks. `npm audit` reported no known vulnerabilities. Repeat both checks on the release candidate.
 - A fresh local clone passed `npm ci`, the documentation and source audits, the main TypeScript check, the plugin build and five offline tests without game files. All seven patches applied in order to a temporary Git index based on the pinned upstream tag. The resulting sources matched the local patched tree.
 - After extraction of the checksum-verified cached AppImage and linking the existing local game assets, patched source and native build, the clone passed `npm run check`, `npm run audit:ui -- --check` and `npm run doctor` in Crazy Castle. This check reused the native binaries. Before packaging a binary, rebuild from clean sources and run the full suite and [graphical sweep](ui-sweep.md).
-- For public contributions, automate the offline checks below on a clean Linux runner. Keep asset-dependent tests on a trusted machine with a licensed installation. Add a short contribution guide and private security reporting instructions.
+- Use the offline checks below on a clean Linux runner. Keep asset-dependent tests on a trusted machine with a licensed installation. See [contribution guidelines](../CONTRIBUTING.md) and [private reporting](../SECURITY.md).
 
 ## What changed
 
@@ -93,5 +93,5 @@ npm run check:docs
 npm run audit:source
 node_modules/.bin/tsc -p tsconfig.json
 npm run build:plugin
-node --test tests/layering.test.ts tests/wording.test.ts
+npm run test:offline
 ```

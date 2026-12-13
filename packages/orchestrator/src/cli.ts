@@ -103,6 +103,7 @@ function intFlag(
 }
 
 function logConsoleUrls(host: string, port: number, token?: string): void {
+  const displayHost = host.includes(":") ? "[" + host + "]" : host;
   const tokenHint = token ? " (token auth enabled)" : "";
   if (host === "0.0.0.0" || host === "::") {
     console.log(`Stream console (local): http://127.0.0.1:${port}/${tokenHint}`);
@@ -113,17 +114,11 @@ function logConsoleUrls(host: string, port: number, token?: string): void {
         }
       }
     }
-    if (!token) {
-      console.log("Warning: console bound to all interfaces without --console-token / CONSOLE_TOKEN.");
-    }
   } else {
-    console.log(`Stream console: http://${host}:${port}/${tokenHint}`);
-    if (host !== "127.0.0.1" && host !== "localhost" && !token) {
-      console.log("Warning: console bound to non-loopback host without --console-token / CONSOLE_TOKEN.");
-    }
+    console.log(`Stream console: http://${displayHost}:${port}/${tokenHint}`);
   }
   const overlayQs = token ? "?token=<your-token>" : "";
-  const primaryHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  const primaryHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : displayHost;
   console.log(`Optional OBS overlay: http://${primaryHost}:${port}/overlay${overlayQs}`);
 }
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import http from "node:http";
 import WebSocket from "ws";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { SessionController } from "../packages/orchestrator/src/console/controller.ts";
@@ -177,6 +178,10 @@ test("ConsoleServer serves UI, pushes WS updates, toggles chaos/HUD/speed, nudge
   const settings = new SettingsStore({ chaosEnabled: false, hudVisible: true, autoPauseOnModal: false });
   const director = new ParkDirector(neuro, engine, { settings });
   const controller = new SessionController({ director, settings, neuro });
+  for (const host of ["0.0.0.0", "::", "example.org", "192.168.1.2"]) {
+    assert.throws(() => new ConsoleServer({ host, port: 0, controller, authToken: " " }), /CONSOLE_TOKEN/);
+    assert.doesNotThrow(() => new ConsoleServer({ host, port: 0, controller, authToken: "test" }));
+  }
   const server = new ConsoleServer({ host: "127.0.0.1", port: 0, controller });
 
   let wsClient: WebSocket | null = null;
@@ -185,6 +190,15 @@ test("ConsoleServer serves UI, pushes WS updates, toggles chaos/HUD/speed, nudge
     await server.start();
     const baseUrl = server.getUrl();
 
+    const forged = await new Promise<number | undefined>((resolve, reject) => {
+      http.get(baseUrl + "api/state", { headers: { Host: "other.example", Origin: "http://other.example" } }, res => {
+        res.resume();
+        resolve(res.statusCode);
+      }).on("error", reject);
+    });
+    assert.equal(forged, 403);
+    assert.equal((await fetch(baseUrl + "api/state", { headers: { Origin: baseUrl.slice(0, -1) } })).status, 200);
+    await assert.rejects(openSocket(baseUrl.replace("http:", "ws:") + "ws", "null"), /403/);
     // 1. HTML pages & initial /api/state
     const htmlRes = await fetch(baseUrl);
     assert.equal(htmlRes.status, 200);
@@ -373,11 +387,13 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
     const unauthStart = await fetch(`${baseUrl}api/game/start`, { method: "POST" });
     assert.equal(unauthStart.status, 401);
 
-    const wsCloseCode = await new Promise<number>((resolve) => {
-      const unauthWs = new WebSocket(`ws://127.0.0.1:${server.getPort()}/ws`);
-      unauthWs.on("close", (code) => resolve(code));
-    });
-    assert.equal(wsCloseCode, 1008);
+    const socketUrl = baseUrl.replace("http:", "ws:") + "ws";
+    await assert.rejects(openSocket(socketUrl), /401/);
+    await assert.rejects(openSocket(socketUrl + "?token=" + encodeURIComponent(token), "https://other.example"), /403/);
+    for (const origin of ["null", "https://other.example", baseUrl + "path"]) {
+      const denied = await fetch(baseUrl + "api/game/start", { method: "POST", headers: { ...authHeaders, Origin: origin } });
+      assert.equal(denied.status, 403);
+    }
 
     const standbyRes = await fetch(`${baseUrl}api/state`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(standbyRes.status, 200);
@@ -392,7 +408,7 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
     assert.equal(Array.isArray(standby.stream.scenarios), true);
 
     const wsStates: Array<{ stream?: { phase: string }; park?: { paused: boolean; gameSpeed: number } | null }> = [];
-    wsAuthed = new WebSocket(`ws://127.0.0.1:${server.getPort()}/ws?token=${encodeURIComponent(token)}`);
+    wsAuthed = new WebSocket(socketUrl + "?token=" + encodeURIComponent(token), { origin: baseUrl.slice(0, -1) });
     await new Promise<void>((resolve) => wsAuthed!.once("open", resolve));
     wsAuthed.on("message", (raw) => {
       wsStates.push(JSON.parse(raw.toString("utf8")));
@@ -482,3 +498,11 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
     await mockNeuro.close();
   }
 });
+
+function openSocket(url: string, origin?: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { origin, handshakeTimeout: 3000 });
+    ws.once("error", reject);
+    ws.once("open", () => { ws.close(); resolve(); });
+  });
+}

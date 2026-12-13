@@ -41,7 +41,7 @@ for (const action of actions) {
   }
 }
 
-const files = ["README.md", "PLAN.md", ...fs.readdirSync(path.join(root, "docs"))
+const files = ["README.md", "PLAN.md", "CONTRIBUTING.md", "SECURITY.md", ...fs.readdirSync(path.join(root, "docs"))
   .filter(file => file.endsWith(".md")).map(file => "docs/" + file)];
 for (const file of files) {
   const markdown = read(file).replace(/^```[^\n]*\n[\s\S]*?^```/gm, "");

@@ -9,6 +9,7 @@ function getToken() {
   const fromUrl = new URLSearchParams(location.search).get('token');
   if (fromUrl) {
     sessionStorage.setItem('neuroConsoleToken', fromUrl);
+    history.replaceState(null, '', location.pathname);
     return fromUrl;
   }
   return sessionStorage.getItem('neuroConsoleToken') || '';
