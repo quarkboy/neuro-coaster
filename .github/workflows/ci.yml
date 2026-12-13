@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: Offline checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan history for secrets
+        run: |
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --log-opts="--all" .
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - name: Fetch pinned plugin types
+        run: |
+          file=vendor/openrct2-app/usr/share/doc/openrct2/openrct2.d.ts
+          mkdir -p "$(dirname "$file")"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/OpenRCT2/OpenRCT2/$(cat openrct2/PIN.txt)/distribution/scripting/openrct2.d.ts" -o "$file"
+          echo "5a8cfef0808b4ca60e176d5809a25f35a41151c2ce4a9e837a6bc55013d9ff26  $file" | sha256sum -c -
+      - run: npm run check
+      - run: npm run check:docs
+      - run: npm run audit:source
+      - run: npm run build:plugin
+      - run: npm run test:offline
