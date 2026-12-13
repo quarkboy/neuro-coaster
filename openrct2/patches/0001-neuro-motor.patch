@@ -177,10 +177,10 @@ index 3756fab..588485a 100644
          auto coordsAtHeight = ScreenGetMapXYWithZ(screenCoords, stationBaseZ);
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.cpp b/src/openrct2-ui/scripting/NeuroMotor.cpp
 new file mode 100644
-index 0000000..c82b94f
+index 0000000..cfb3695
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.cpp
-@@ -0,0 +1,1965 @@
+@@ -0,0 +1,2014 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -204,6 +204,7 @@ index 0000000..c82b94f
 +#include <algorithm>
 +#include <chrono>
 +#include <cmath>
++#include <openrct2/world/Banner.h>
 +#include <openrct2/world/ScenerySelection.h>
 +#include <initializer_list>
 +#include <openrct2/Context.h>
@@ -230,6 +231,7 @@ index 0000000..c82b94f
 +#include <openrct2/ui/UiContext.h>
 +#include <openrct2/ui/WindowManager.h>
 +#include <openrct2/world/Footpath.h>
++#include <openrct2/world/MapSelection.h>
 +#include <openrct2/world/tile_element/EntranceElement.h>
 +#include <openrct2/world/tile_element/TrackElement.h>
 +#include <optional>
@@ -877,7 +879,7 @@ index 0000000..c82b94f
 +        // Sign.cpp and Banner.cpp share close and rename, but not demolish.
 +        static constexpr WidgetKey keys[] = {
 +            { "close", 2, kAnyPage }, { "rename", 4, kAnyPage },
-+            { "remove_sign", 5, kAnyPage }, { "remove_banner", 6, kAnyPage },
++            { "remove_sign", 5, kAnyPage }, { "no_entry", 5, kAnyPage }, { "remove_banner", 6, kAnyPage },
 +        };
 +        return keys;
 +    }
@@ -907,6 +909,7 @@ index 0000000..c82b94f
 +        { "text_input", WindowClass::textinput, Windows::NeuroMotorTextInputWidgets },
 +        { "ride_prompt", WindowClass::demolishRidePrompt, Windows::NeuroMotorRidePromptWidgets },
 +        { "staff_fire_prompt", WindowClass::firePrompt, Windows::NeuroMotorStaffFirePromptWidgets },
++        { "land_rights", WindowClass::landRights, Windows::NeuroMotorRightsWidgets },
 +        { "land", WindowClass::land, Windows::NeuroMotorLandWidgets },
 +        { "water", WindowClass::water, Windows::NeuroMotorWaterWidgets },
 +        { "clear_scenery", WindowClass::clearScenery, Windows::NeuroMotorClearSceneryWidgets },
@@ -985,6 +988,16 @@ index 0000000..c82b94f
 +
 +    static bool WidgetIsOnScreen(const WindowBase& w, const WidgetKey& key)
 +    {
++        if (w.classification == WindowClass::banner)
++        {
++            const auto* banner = GetBanner(BannerIndex::FromUnderlying(w.number));
++            if (banner == nullptr)
++                return false;
++            const bool sign = banner->flags.has(BannerFlag::isWall) || banner->flags.has(BannerFlag::isLargeScenery);
++            const std::string_view name = key.name;
++            if (sign ? (name == "no_entry" || name == "remove_banner") : name == "remove_sign")
++                return false;
++        }
 +        return key.index < w.widgets.size() && (key.page == kAnyPage || key.page == w.page);
 +    }
 +
@@ -1508,6 +1521,23 @@ index 0000000..c82b94f
 +            return JS_NULL;
 +
 +        JSValue obj = DescribeWindow(ctx, *kind, *w);
++        if (kind->cls == WindowClass::ride)
++        {
++            if (const auto* ride = GetRide(RideId::FromUnderlying(w->number)))
++            {
++                // Mirror the ordering of Ride.cpp ModeDropdown, which omits unsupported modes.
++                const auto modes = ride->getAvailableModes();
++                JSValue options = JS_NewArray(ctx);
++                uint32_t index = 0;
++                for (auto mode = RideMode::normal; mode < RideMode::count; mode++)
++                    if (modes.has(mode))
++                        JS_SetPropertyUint32(ctx, options, index++, JS_NewInt32(ctx, static_cast<int32_t>(mode)));
++                JS_SetPropertyStr(ctx, obj, "rideModes", options);
++                SetInt(ctx, obj, "operationOption", ride->operationOption);
++                SetInt(ctx, obj, "numTrains", ride->numTrains);
++                SetInt(ctx, obj, "carsPerTrain", ride->numCarsPerTrain);
++            }
++        }
 +        JSValue widgets = JS_NewObject(ctx);
 +        const auto describe = [ctx, w, &widgets](const WidgetKey& key) {
 +            JSValue entry = JS_NewObject(ctx);
@@ -1527,7 +1557,16 @@ index 0000000..c82b94f
 +                SetInt(ctx, entry, "right", w->windowPos.x + widget.right);
 +                SetInt(ctx, entry, "bottom", w->windowPos.y + widget.bottom);
 +                SetBool(ctx, entry, "isVisible", WidgetIsShown(widget));
-+                SetBool(ctx, entry, "isDisabled", widgetIsDisabled(*w, key.index));
++                bool disabled = widgetIsDisabled(*w, key.index);
++                if (w->classification == WindowClass::peep && std::string_view(key.name) == "pickup")
++                {
++                    // Hire and drop start a fall. Pickup briefly disables on landing, which can
++                    // happen between cursor travel and mouse-up. Wait for a stable target.
++                    if (const auto* staff = FindStaff(w->number))
++                        disabled |= staff->state == PeepState::falling || staff->state == PeepState::picked
++                            || !staff->canBePickedUp();
++                }
++                SetBool(ctx, entry, "isDisabled", disabled);
 +                SetBool(ctx, entry, "isPressed", widgetIsPressed(*w, key.index));
 +            }
 +            JS_SetPropertyStr(ctx, widgets, key.name, entry);
@@ -1691,6 +1730,9 @@ index 0000000..c82b94f
 +            for (int i = 0; i < 3; i++)
 +                JS_SetPropertyUint32(ctx, colours, i, JS_NewInt32(ctx, Windows::NeuroMotorScenerySetting(i + 1)));
 +            JS_SetPropertyStr(ctx, obj, "sceneryColours", colours);
++        }
++        if (windowMgr->FindByClass(WindowClass::scenery) || windowMgr->FindByClass(WindowClass::ride))
++        {
 +            JSValue order = JS_NewArray(ctx);
 +            for (int i = 0; i < kColourNumNormal; i++)
 +                JS_SetPropertyUint32(ctx, order, i, JS_NewInt32(ctx, Windows::NeuroMotorColourAt(i)));
@@ -1878,6 +1920,13 @@ index 0000000..c82b94f
 +        {
 +            JSValue land = JS_NewObject(ctx);
 +            SetInt(ctx, land, "size", gLandToolSize);
++            if (isToolActive(WindowClass::landRights) && gMapSelectFlags.has(MapSelectFlag::enable))
++            {
++                SetInt(ctx, land, "x1", gMapSelectPositionA.x);
++                SetInt(ctx, land, "y1", gMapSelectPositionA.y);
++                SetInt(ctx, land, "x2", gMapSelectPositionB.x);
++                SetInt(ctx, land, "y2", gMapSelectPositionB.y);
++            }
 +            SetInt(
 +                ctx, land, "surface",
 +                gLandToolTerrainSurface == kObjectEntryIndexNull ? -1 : static_cast<int32_t>(gLandToolTerrainSurface));
@@ -2148,10 +2197,10 @@ index 0000000..c82b94f
 +#endif
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.h b/src/openrct2-ui/scripting/NeuroMotor.h
 new file mode 100644
-index 0000000..0669805
+index 0000000..654e03d
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.h
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,269 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -2303,6 +2352,7 @@ index 0000000..0669805
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorStaffFirePromptWidgets();
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorRideListWidgets();
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorLandWidgets();
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRightsWidgets();
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorWaterWidgets();
 +    std::span<const NeuroMotor::WidgetKey> NeuroMotorClearSceneryWidgets();
 +    struct SceneryAim
@@ -4464,3 +4514,34 @@ index 8d6bf5d..324773f 100644
 +        return kKeys;
 +    }
  } // namespace OpenRCT2::Ui::Windows
+diff --git a/src/openrct2-ui/windows/LandRights.cpp b/src/openrct2-ui/windows/LandRights.cpp
+index 6a76758..187f272 100644
+--- a/src/openrct2-ui/windows/LandRights.cpp
++++ b/src/openrct2-ui/windows/LandRights.cpp
+@@ -12,6 +12,7 @@
+ #include <openrct2-ui/interface/Widget.h>
+ #include <openrct2-ui/interface/Window.h>
+ #include <openrct2-ui/windows/Windows.h>
++#include <openrct2-ui/scripting/NeuroMotor.h>
+ #include <openrct2/Context.h>
+ #include <openrct2/GameState.h>
+ #include <openrct2/OpenRCT2.h>
+@@ -591,6 +592,18 @@ namespace OpenRCT2::Ui::Windows
+         }
+     };
+
++    std::span<const NeuroMotor::WidgetKey> NeuroMotorRightsWidgets()
++    {
++        static constexpr NeuroMotor::WidgetKey kKeys[] = {
++            { "close", WIDX_CLOSE, NeuroMotor::kAnyPage },
++            { "land", WIDX_BUY_LAND_RIGHTS, NeuroMotor::kAnyPage },
++            { "rights", WIDX_BUY_CONSTRUCTION_RIGHTS, NeuroMotor::kAnyPage },
++            { "size_decrease", WIDX_DECREMENT, NeuroMotor::kAnyPage },
++            { "size_increase", WIDX_INCREMENT, NeuroMotor::kAnyPage },
++        };
++        return kKeys;
++    }
++
+     WindowBase* LandRightsOpen()
+     {
+         auto* windowMgr = GetWindowManager();

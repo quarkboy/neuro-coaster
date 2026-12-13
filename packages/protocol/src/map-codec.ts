@@ -9,7 +9,15 @@ import type { SceneryFeature, WallSummary, OwnedDecoration, PathLayer, TileSpan,
  * and stringify in a fraction of the time. All per-tile arrays are row-major
  * over the requested rectangle (`index = (y - y0) * width + (x - x0)`).
  */
+export interface ConstructionRules {
+  heightCap: boolean;
+  landscapeLocked: boolean;
+  landPrice: number;
+  rightsPrice: number;
+}
+
 export interface MapTilesWire {
+  construction?: ConstructionRules;
   mapWidth: number;
   mapHeight: number;
   x0: number;
@@ -54,6 +62,8 @@ export const TileFlag = {
   PATH_ADDITION_BROKEN: 512,
   HAS_SMALL_SCENERY: 1024,
   PATH_HAS_BIN: 2048,
+  LAND_FOR_SALE: 4096,
+  RIGHTS_FOR_SALE: 8192,
 } as const;
 
 const SPAN_KINDS: readonly TileSpanKind[] = [
@@ -71,6 +81,7 @@ export function spanKindCode(kind: TileSpanKind): number {
 }
 
 export interface MapTilesHeader {
+  construction?: ConstructionRules;
   mapWidth: number;
   mapHeight: number;
   x0: number;
@@ -189,6 +200,8 @@ export function encodeMapTiles(header: MapTilesHeader, tiles: TileSummary[]): Ma
     }
     const flags =
       (t.owned ? TileFlag.OWNED : 0) |
+      (t.landForSale ? TileFlag.LAND_FOR_SALE : 0) |
+      (t.rightsForSale ? TileFlag.RIGHTS_FOR_SALE : 0) |
       (t.hasRights ? TileFlag.CONSTRUCTION_RIGHTS : 0) |
       (t.hasPath ? TileFlag.HAS_PATH : 0) |
       (t.pathIsQueue ? TileFlag.PATH_IS_QUEUE : 0) |
@@ -230,6 +243,8 @@ export function decodeMapTiles(wire: MapTilesWire): TileSummary[] {
       slope: wire.slope[i] ?? 0,
       waterHeight: wire.waterHeight[i] ?? 0,
       owned: (flags & TileFlag.OWNED) !== 0,
+      ...(flags & TileFlag.LAND_FOR_SALE ? { landForSale: true } : {}),
+      ...(flags & TileFlag.RIGHTS_FOR_SALE ? { rightsForSale: true } : {}),
       hasRights: (flags & TileFlag.CONSTRUCTION_RIGHTS) !== 0,
       hasPath: (flags & TileFlag.HAS_PATH) !== 0,
       pathZ: wire.pathZ[i] ?? 0,

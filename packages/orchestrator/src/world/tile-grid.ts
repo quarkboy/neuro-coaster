@@ -42,6 +42,14 @@ export interface TileBounds {
 
 const SLOPE_DIAGONAL_FLAG = 0x10;
 
+/** Object collisions only. Callers check land, water and ownership separately. */
+export function volumeFree(tile: TileSummary, lowZ: number, highZ: number): boolean {
+  for (const span of tile.spans ?? []) {
+    if (span.kind !== "wall" && lowZ < span.clearanceZ && highZ > span.baseZ) return false;
+  }
+  return true;
+}
+
 /** Highest point of the land surface on a tile (accounts for single and double slopes). */
 export function groundTopZ(t: TileSummary): number {
   if ((t.slope & SLOPE_DIAGONAL_FLAG) !== 0) return t.surfaceZ + 2 * LAND_STEP_Z;
@@ -54,6 +62,17 @@ export function groundTopZ(t: TileSummary): number {
  */
 export function hasWater(t: TileSummary): boolean {
   return t.waterHeight > t.surfaceZ;
+}
+
+/**
+ * Classify one clearance envelope. Only the land base can provide a complete
+ * roof. Water and the raised corners of a slope never add usable cover.
+ * Surface ramps and docks can supply their own legal floor.
+ */
+export function terrainBand(tile: TileSummary, lowZ: number, highZ: number, floor = effectiveGroundZ(tile)) {
+  if (lowZ < 16 || highZ <= lowZ) return "blocked";
+  if (highZ <= tile.surfaceZ) return "underground";
+  return lowZ >= floor ? "surface" : "blocked";
 }
 
 /** Lowest Z something can be built at on a tile: above the land and one step above any water. */
@@ -79,7 +98,9 @@ export class TileGrid {
     height: number,
     tiles: TileSummary[],
     extraReachableKeys?: Set<string>,
+    construction?: import("@neuro-coaster/protocol").ConstructionRules,
   ) {
+    this.construction = construction;
     this.width = width;
     this.height = height;
     this.tiles = tiles;
@@ -92,7 +113,7 @@ export class TileGrid {
     if (!first) {
       throw new Error("TileGrid.fromMapResult needs at least one map rectangle");
     }
-    const grid = new TileGrid(first.mapWidth, first.mapHeight, new Array(first.mapWidth * first.mapHeight));
+    const grid = new TileGrid(first.mapWidth, first.mapHeight, new Array(first.mapWidth * first.mapHeight), undefined, first.construction);
     for (const part of parts) {
       grid.applyTiles(decodeMapTiles(part));
     }
@@ -134,12 +155,8 @@ export class TileGrid {
   isZRangeFree(tx: number, ty: number, lowZ: number, highZ: number): boolean {
     const t = this.get(tx, ty);
     if (!t) return false;
-    if (lowZ < t.surfaceZ || lowZ < t.waterHeight) return false;
-    for (const s of t.spans ?? []) {
-      if (s.kind === "wall") continue;
-      if (lowZ < s.clearanceZ && highZ > s.baseZ) return false;
-    }
-    return true;
+    if (!this.permits(t, lowZ, highZ) || lowZ < t.surfaceZ || lowZ < t.waterHeight) return false;
+    return volumeFree(t, lowZ, highZ);
   }
 
   inBounds(tx: number, ty: number): boolean {
@@ -149,6 +166,14 @@ export class TileGrid {
   get(tx: number, ty: number): TileSummary | undefined {
     if (!this.inBounds(tx, ty)) return undefined;
     return this.tiles[ty * this.width + tx];
+  }
+
+  readonly construction?: import("@neuro-coaster/protocol").ConstructionRules;
+
+  /** MapIsLocationOwned checks the base. ConstructionClearance checks the top against local land. */
+  permits(tile: TileSummary, baseZ: number, clearanceZ: number): boolean {
+    if (this.construction?.heightCap && clearanceZ > tile.surfaceZ + 18 * 8) return false;
+    return tile.owned || (tile.hasRights && (baseZ < tile.surfaceZ || baseZ >= tile.surfaceZ + 3 * 8));
   }
 
   isOwned(tx: number, ty: number): boolean {
@@ -168,20 +193,20 @@ export class TileGrid {
     return true;
   }
 
-  hasWallBetween(tx: number, ty: number, dir: number): boolean {
+  hasWallBetween(tx: number, ty: number, dir: number, edgeZ?: number): boolean {
     const d = dir & 3;
     const delta = DIR_DELTAS.find((x) => x.dir === d);
     if (!delta) return false;
-    const tileA = this.get(tx, ty);
-    if (tileA && ((tileA.wallEdges ?? 0) & (1 << d)) !== 0) {
-      return true;
-    }
-    const tileB = this.get(tx + delta.dx, ty + delta.dy);
-    const rev = (d + 2) & 3;
-    if (tileB && ((tileB.wallEdges ?? 0) & (1 << rev)) !== 0) {
-      return true;
-    }
-    return false;
+    // The compact edge mask describes the lowest path or the surface.
+    // When routing at another level, check the actual wall on this edge.
+    const blocks = (t: TileSummary | undefined, side: number) => {
+      if (!t) return false;
+      if (edgeZ === undefined || !t.walls?.length) return !!((t.wallEdges ?? 0) & (1 << side));
+      return t.walls.some(w => w.direction === side && w.z < edgeZ + CLEARANCE_Z &&
+        (w.z >= edgeZ || !t.spans || t.spans.some(s =>
+          s.kind === "wall" && s.baseZ === w.z && s.clearanceZ > edgeZ)));
+    };
+    return blocks(this.get(tx, ty), d) || blocks(this.get(tx + delta.dx, ty + delta.dy), d ^ 2);
   }
 
   getParkEntranceTile(): TileSummary | null {
@@ -247,6 +272,21 @@ export class TileGrid {
     };
   }
 
+  /** Continue the public approach through the middle of a three-tile gate. */
+  *gateStarts() {
+    for (const gate of this.tiles) {
+      if (!gate?.isParkEntrance) continue;
+      const { x, y } = gate;
+      const z = gate.spans?.find(s => s.kind === "entrance")?.baseZ ?? gate.surfaceZ;
+      for (const { dx, dy, dir } of DIR_DELTAS) {
+        if (!this.get(x + dy, y + dx)?.isParkEntrance || !this.get(x - dy, y - dx)?.isParkEntrance) continue;
+        const approach = this.get(x - dx, y - dy);
+        if (!approach?.hasPath || approach.pathIsQueue || !(approach.pathEdges & (1 << dir)) ||
+            approach.pathZ + (approach.pathSlopeDir === dir ? LAND_STEP_Z : 0) !== z) continue;
+        if (this.get(x + dx, y + dy)?.owned) yield { x, y, z, dx, dy, dir };
+      }
+    }
+  }
 
   getPathTiles(): TileSummary[] {
     const out: TileSummary[] = [];
@@ -266,76 +306,67 @@ export class TileGrid {
       return this.cachedReachablePaths;
     }
 
-    const parkEntrances: TileSummary[] = [];
+    // The lowest deck can now be a queue in a tunnel. Walk the actual
+    // connected decks so it cannot hide or falsely connect the midway above.
+    const entrances: TileSummary[] = [];
+    const levels = new Map<number, TileSummary[]>();
     const allRegular: TileSummary[] = [];
     for (const t of this.tiles) {
       if (!t) continue;
-      if (t.isParkEntrance) parkEntrances.push(t);
-      if (t.hasPath && !t.pathIsQueue) allRegular.push(t);
+      if (t.isParkEntrance) entrances.push(t);
+      if (!t.hasPath) continue;
+      const paths = t.pathIsQueue ? [] : [t];
+      for (const layer of t.upperPaths ?? []) {
+        if (!layer.pathIsQueue) paths.push({
+          ...t, queueRideId: undefined, queueStation: undefined, pathAdditionIndex: undefined,
+          pathHasBin: false, pathHasAddition: false, pathAdditionBroken: false, ...layer,
+        });
+      }
+      if (paths.length) {
+        levels.set(t.y * this.width + t.x, paths);
+        allRegular.push(...paths);
+      }
     }
-
-    if (parkEntrances.length === 0) {
+    if (!entrances.length) {
       this.cachedReachablePaths = allRegular;
       return allRegular;
     }
 
-    const visited = new Set<string>();
-    const queue: TileSummary[] = [];
-    const enqueue = (t: TileSummary): void => {
-      const k = `${t.x},${t.y}`;
-      if (!visited.has(k)) {
-        visited.add(k);
-        queue.push(t);
-      }
+    const at = (x: number, y: number) => this.inBounds(x, y) ? levels.get(y * this.width + x) ?? [] : [];
+    const visited = new Set<TileSummary>();
+    const reachable: TileSummary[] = [];
+    const enqueue = (t: TileSummary) => {
+      if (visited.has(t)) return;
+      visited.add(t);
+      reachable.push(t);
     };
-
-    for (const pe of parkEntrances) {
-      if (pe.hasPath && !pe.pathIsQueue) {
-        enqueue(pe);
-      }
+    for (const pe of entrances) {
+      if (pe.hasPath && !pe.pathIsQueue) enqueue(pe);
       for (const { dx, dy, dir } of DIR_DELTAS) {
         if (this.hasWallBetween(pe.x, pe.y, dir)) continue;
-        const nb = this.get(pe.x + dx, pe.y + dy);
-        if (!nb || !nb.hasPath || nb.pathIsQueue) continue;
-        const revDir = (dir + 2) & 3;
-        if (nb.pathEdges === 0 || (nb.pathEdges & (1 << revDir)) !== 0) {
-          enqueue(nb);
+        const revDir = dir ^ 2;
+        for (const nb of at(pe.x + dx, pe.y + dy)) {
+          const edgeZ = nb.pathZ + (nb.pathSlopeDir === revDir ? LAND_STEP_Z : 0);
+          if (edgeZ === (pe.hasPath ? pe.pathZ : pe.spans?.find(s => s.kind === "entrance")?.baseZ ?? pe.surfaceZ) &&
+              (nb.pathEdges === 0 || (nb.pathEdges & (1 << revDir)))) enqueue(nb);
         }
       }
     }
-
+    const extra = (t: TileSummary) => this.extraReachableKeys?.has(`${t.x},${t.y},${t.pathZ}`);
     if (this.extraReachableKeys) {
-      for (const t of allRegular) {
-        if (this.extraReachableKeys.has(`${t.x},${t.y}`)) {
-          enqueue(t);
-        }
-      }
+      for (const t of allRegular) if (extra(t)) enqueue(t);
     }
-
-    const reachable: TileSummary[] = [];
-    for (let head = 0; head < queue.length; head++) {
-      const cur = queue[head];
-      reachable.push(cur);
-      const curKey = `${cur.x},${cur.y}`;
-      const curIsExtra = Boolean(this.extraReachableKeys?.has(curKey));
-
+    for (let head = 0; head < reachable.length; head++) {
+      const cur = reachable[head]!;
       for (const { dx, dy, dir } of DIR_DELTAS) {
-        const nb = this.get(cur.x + dx, cur.y + dy);
-        if (!nb || !nb.hasPath || nb.pathIsQueue) continue;
-
-        const nbKey = `${nb.x},${nb.y}`;
-        if (visited.has(nbKey) || (!ignoreBanners && !guestEdgeOpen(cur, cur, dir))) continue;
-
-        const nbIsExtra = Boolean(this.extraReachableKeys?.has(nbKey));
-        if (curIsExtra || nbIsExtra) {
-          if (!this.hasWallBetween(cur.x, cur.y, dir)) {
-            enqueue(nb);
-          }
-          continue;
-        }
-        // Trust reciprocal OpenRCT2 pathEdges on existing paths (already accounts for walls & archways).
-        if (pathEdgesMeet(cur, nb, dir)) {
-          enqueue(nb);
+        if (!ignoreBanners && !guestEdgeOpen(this.get(cur.x, cur.y)!, cur, dir)) continue;
+        for (const nb of at(cur.x + dx, cur.y + dy)) {
+          if (visited.has(nb)) continue;
+          if (extra(cur) || extra(nb)) {
+            if (!this.hasWallBetween(cur.x, cur.y, dir, cur.pathZ + (cur.pathSlopeDir === dir ? LAND_STEP_Z : 0)) &&
+                cur.pathZ + (cur.pathSlopeDir === dir ? LAND_STEP_Z : 0) ===
+                nb.pathZ + (nb.pathSlopeDir === (dir ^ 2) ? LAND_STEP_Z : 0)) enqueue(nb);
+          } else if (pathEdgesMeet(cur, nb, dir)) enqueue(nb);
         }
       }
     }
@@ -375,11 +406,9 @@ export class TileGrid {
           const cy = ty + oy + dy;
           if (cx === tx && cy === ty) continue;
           const t = this.get(cx, cy);
-          if (t && t.hasPath && !t.pathIsQueue) {
-            if (z === undefined || Math.abs(t.pathZ - z) <= LAND_STEP_Z) {
-              regularNeighbors++;
-            }
-          }
+          if (!t?.hasPath) continue;
+          const regular = (p: PathLayer) => !p.pathIsQueue && (z === undefined || Math.abs(p.pathZ - z) <= LAND_STEP_Z);
+          if (regular(t) || t.upperPaths?.some(regular)) regularNeighbors++;
         }
       }
       if (regularNeighbors === 3) {
@@ -420,9 +449,9 @@ export class TileGrid {
         cloned[idx] = { ...prev, ...layer, spans, hasPath: true };
       }
       if (!s.isQueue) {
-        nextExtra.add(`${s.x},${s.y}`);
+        nextExtra.add(`${s.x},${s.y},${s.z}`);
       }
     }
-    return new TileGrid(this.width, this.height, cloned, nextExtra);
+    return new TileGrid(this.width, this.height, cloned, nextExtra, this.construction);
   }
 }

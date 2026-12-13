@@ -71,8 +71,8 @@ test("a plateau needs several comparable observations, sustained declines appear
 test("retention separates value, affordability and item IDs and counts each guest once per issue", () => {
   const feedback = new GuestFeedback();
   feedback.add(255, 0, ["bad_value","bad_value","cant_afford_item","drink_much","go_home"]
-    .map(type => ({ type, item: 1 })));
-  feedback.add(0, 49, [{ type: "queuing_ages", item: 1 }, { type: "good_value", item: 1 }]);
+    .map(type => ({ type, item: 1 })), {hungry:false,thirsty:false});
+  feedback.add(0, 49, [{ type: "queuing_ages", item: 1 }, { type: "good_value", item: 1 }], {hungry:true,thirsty:false});
   const f = feedback.result();
   assert.equal(f.priceObjections, 1);
   assert.equal(f.cannotAfford, 1);
@@ -97,4 +97,25 @@ test("the October recovery pattern calls for investigation before expansion", ()
   assert.match(report, /Previous month \$700/);
   assert.match(report, /Rating down 56.*retention and staff/);
   assert.doesNotMatch(report + formatParkBrief(world), /plateau/);
+});
+
+test("navigation thoughts overlap and count each destination once per guest", () => {
+  const feedback = new GuestFeedback();
+  feedback.add(10, 120, [
+    {type:"lost", item:255}, {type:"cant_find_exit",item:255}, {type:"cant_find_exit",item:255},
+    {type:"cant_find",item:1}, {type:"cant_find",item:1}, {type:"go_home",item:255}
+  ], {hungry:true,thirsty:false});
+  feedback.add(255, 120, [{type:"cant_find",item:1}], {hungry:false,thirsty:true});
+  feedback.add(10, 120, [{type:"go_home",item:255}], {hungry:true,thirsty:true});
+  const world = sampleWorld();
+  world.guests.totalInPark = 3;
+  world.guests.lostCount = 2;
+  world.guests.retention = feedback.result();
+  assert.deepEqual(world.guests.retention.navigation, {
+    lost:1, exit:1, destination:2, targets:[{id:1,count:2}], unhappy:1, hungry:1,
+    thirsty:1, wantHome:1, unhappyHungry:2, unhappyHome:2,
+  });
+  const report = formatInspectReport("retention",world);
+  assert.match(report,/cannot find exit 1, cannot find destination 2/);
+  assert.match(report,/Merry-Go-Round 1 \(2\)/);
 });

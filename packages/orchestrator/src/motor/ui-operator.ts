@@ -13,10 +13,9 @@ import {
 import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
-import { UiFlowError, WorldSight, type WorldSightOptions } from "./world-sight.ts";
+import { centre, clickItem, hasRect, REACT_MS, UiFlowError } from "./ui-gestures.ts";
+import { WorldSight, type WorldSightOptions } from "./world-sight.ts";
 
-/** Real milliseconds the game is given to react to a click (open a window, show a dropdown). */
-const REACT_MS = 2500;
 /** A click that runs a game action shows up in the action log within this, or did nothing. */
 const ACTION_MS = 1500;
 /** Pause between two key strokes at speed 1. */
@@ -44,18 +43,6 @@ export interface OpenWindow {
 /** `value` when it is a finite number. */
 export function num(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-type Rect = { left: number; top: number; right: number; bottom: number };
-
-function hasRect<T extends Partial<Rect>>(value: T): value is T & Rect {
-  return (
-    value.left !== undefined && value.top !== undefined && value.right !== undefined && value.bottom !== undefined
-  );
-}
-
-function centre(rect: Rect): ScreenXY {
-  return { x: Math.round((rect.left + rect.right) / 2), y: Math.round((rect.top + rect.bottom) / 2) };
 }
 
 export function resultOf(entry: MotorActionEntry): EngineActionResult {
@@ -91,6 +78,7 @@ export class UiOperator {
   readonly sight: WorldSight;
   /** Windows opened by flows and not closed yet, oldest first. */
   private readonly opened: OpenWindow[] = [];
+  private prepared = false;
 
   constructor(engine: MotorEngine, choreographer: Choreographer) {
     this.engine = engine;
@@ -101,6 +89,11 @@ export class UiOperator {
   /** Whether the game can be operated this way right now. */
   get usable(): boolean {
     return this.engine.canOperate && this.engine.animating;
+  }
+
+  /** A flow can take the pointer and fall back before opening its first window. */
+  get needsCleanup(): boolean {
+    return this.prepared || this.hasOpenWindows;
   }
 
   /** Whether any flow left a window open or changed a view option. */
@@ -127,6 +120,7 @@ export class UiOperator {
   async prepare(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     if (!(await this.engine.capture(true))) throw new UiFlowError("pointer capture refused");
+    this.prepared = true;
     await this.engine.setPlacement(null);
     for (const kind of OPERATOR_WINDOWS) {
       if (!this.opened.some((w) => w.kind === kind) && (await this.engine.inspectWindow(kind))) {
@@ -379,11 +373,7 @@ export class UiOperator {
       },
       signal,
     );
-    if (!hasRect(shown)) throw new UiFlowError("list entry is not on screen");
-    await engine.moveCursor(centre(shown), { targetWidth: shown.bottom - shown.top + 1 }, signal);
-    await engine.wait(MOTOR_TIMING.readPauseMs / 4, signal);
-    await engine.cursorAction("click", { holdMs: MOTOR_TIMING.pressMs }, signal);
-    await engine.wait(MOTOR_TIMING.pressMs + MOTOR_TIMING.releaseMs, signal);
+    await clickItem(engine, shown, signal, "row");
     return shown;
   }
 
@@ -465,6 +455,7 @@ export class UiOperator {
 
   /** Closes what is left without ceremony. Safe at any time, including after an abort. */
   async dropEverything(): Promise<void> {
+    this.prepared = false;
     const left = this.opened.splice(0).reverse();
     this.sight.resetBudget();
     try {

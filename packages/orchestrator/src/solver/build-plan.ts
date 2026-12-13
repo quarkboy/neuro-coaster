@@ -54,6 +54,8 @@ export interface BuildPlan {
   baseZ: number;
   /** Every tile the build occupies, including entrance/exit huts and new paths. */
   footprint: TileXY[];
+  /** Track heights for preserving vegetation beneath saved designs. */
+  trackIntervals?: Map<string, Array<{ lowZ: number; highZ: number }>>;
   /** Present when the build creates a ride; the executor creates it first. */
   ride?: { rideType: number; rideObject: number };
   /** Present when the ride is a saved track design, under the name the game lists it by. */

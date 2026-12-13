@@ -17,13 +17,10 @@ import { advanceHead, walkTrack, type PieceTile, type TrackHead } from "../solve
 import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
 import {
   addOccupiedSpans,
-  buildOccupiedSpans,
   isTrackFootprintClear,
-  maxTrackHeightZ,
   type OccupiedTrackSpans,
   type TrackClearanceOptions,
 } from "./catalog.ts";
-import { canCloseCircuit } from "./router.ts";
 import {
   CUSTOM_STATION_TYPES,
   clearStationGround,
@@ -34,6 +31,7 @@ import {
   plannedPathTilesToSpans,
   routeStationPaths,
   stationPiecesAt,
+  starterFootprint,
   stationRunwayKeys,
   type CustomCoasterStationSite,
 } from "./station-sites.ts";
@@ -380,7 +378,7 @@ export function planSyncedParallelStationSites(
       const tx = stationTiles[3]!.x + fwd.dx * k;
       const ty = stationTiles[3]!.y + fwd.dy * k;
       const c = grid.get(tx, ty);
-      if (c && c.owned && !c.isParkEntrance && effectiveGroundZ(c) <= z && grid.isZRangeFree(tx, ty, z, z + CLEARANCE_Z)) {
+      if (c && !c.isParkEntrance && effectiveGroundZ(c) <= z && grid.isZRangeFree(tx, ty, z, z + CLEARANCE_Z)) {
         aheadClear++;
       }
     }
@@ -389,7 +387,7 @@ export function planSyncedParallelStationSites(
       const tx = stationTiles[0]!.x - fwd.dx * k;
       const ty = stationTiles[0]!.y - fwd.dy * k;
       const c = grid.get(tx, ty);
-      if (c && c.owned && !c.isParkEntrance && effectiveGroundZ(c) <= z && grid.isZRangeFree(tx, ty, z, z + CLEARANCE_Z)) {
+      if (c && !c.isParkEntrance && effectiveGroundZ(c) <= z && grid.isZRangeFree(tx, ty, z, z + CLEARANCE_Z)) {
         behindClear++;
       }
     }
@@ -423,37 +421,8 @@ export function planSyncedParallelStationSites(
         });
       if (!paths) continue;
 
-      // Verify starter lift fits clear of partner/park tracks and can return to station cleanly
-      const starterWalk = walkTrack(
-        [...CUSTOM_STATION_TYPES, TrackElemType.FLAT_TO_UP_25, TrackElemType.UP_25, TrackElemType.UP_25_TO_FLAT],
-        segmentsByType,
-        origin,
-      );
-      if (!starterWalk) continue;
-      const maxHeightAboveGroundZ = maxTrackHeightZ(spec);
-      const starterLiftTiles = starterWalk.pieces.slice(4).flatMap((wp) => wp.tiles);
-      const stationAndPathSpans = buildOccupiedSpans([
-        ...starterWalk.pieces.slice(0, 4).flatMap((wp) => wp.tiles),
-        ...hutClearanceSpans(entrance, exit),
-        ...plannedPathTilesToSpans(paths),
-      ]);
-      if (!isTrackFootprintClear(grid, starterLiftTiles, stationAndPathSpans, { maxHeightAboveGroundZ })) {
-        continue;
-      }
-      const occTiles: PieceTile[] = [
-        ...starterWalk.pieces.flatMap((wp) => wp.tiles),
-        ...hutClearanceSpans(entrance, exit),
-        ...plannedPathTilesToSpans(paths),
-      ];
-      if (
-        !canCloseCircuit(grid, starterWalk.end, origin, spec, segmentsByType, buildOccupiedSpans(occTiles), {
-          maxNodes: 4000,
-          allowChainClimb: true,
-          maxHeightAboveGroundZ,
-        })
-      ) {
-        continue;
-      }
+      const reserved = [...hutClearanceSpans(entrance, exit), ...plannedPathTilesToSpans(paths)];
+      if (!starterFootprint(grid, origin, spec, segmentsByType, reserved, 4000)) continue;
 
       proposals.push({
         origin,

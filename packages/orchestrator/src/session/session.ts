@@ -1,5 +1,5 @@
 import path from "node:path";
-import { PROTOCOL_VERSION, type PingResult } from "@neuro-coaster/protocol";
+import { type PingResult } from "@neuro-coaster/protocol";
 import { IpcClient } from "../bridge/ipc-client.ts";
 import { OpenRct2Launcher, type LaunchOptions } from "../bridge/launcher.ts";
 import type { AppConfig } from "../config.ts";
@@ -10,9 +10,9 @@ import { PresenceDirector } from "../director/presence-director.ts";
 import { LiveDirectorEngine } from "../director/live-engine.ts";
 import { ParkDirector, type ParkDirectorOptions } from "../director/park-director.ts";
 import { MotorEngine } from "../motor/engine.ts";
-import { MotorStage } from "../motor/motor-stage.ts";
+import { connectAgent, createGameClient, createPresentation } from "./runtime.ts";
 import { NeuroClient } from "../neuro/client.ts";
-import { HeadlessStage, type Stage } from "../stage/stage.ts";
+import { type Stage } from "../stage/stage.ts";
 import { WorldModel } from "../world/world-model.ts";
 import { SettingsStore, type SessionSettings } from "../settings.ts";
 
@@ -75,20 +75,11 @@ export function createSession(options: SessionOptions): Session {
 
   const settings = new SettingsStore(options.settings);
   const launcher = new OpenRct2Launcher(config);
-  const ipc = new IpcClient({
-    host: config.ipcHost,
-    port: options.launch?.ipcPort ?? config.ipcPort,
-    ...(options.ipcRequestTimeoutMs ? { requestTimeoutMs: options.ipcRequestTimeoutMs } : {}),
-  });
+  const ipc = createGameClient(options);
   const world = new WorldModel(ipc);
-  const motor = new MotorEngine({ client: ipc, getSpeed: () => settings.get().motorSpeed });
-  // MotorStage behaves like the viewport stage until `connect()` finds a motor.
-  const stage: Stage = headless
-    ? new HeadlessStage()
-    : new MotorStage(ipc, motor, {
-        getParkBounds: () => world.peekGrid()?.getOwnedBounds() ?? null,
-        onNote: (m) => log("session", m),
-      });
+  const { motor, stage, getMotorStatus, initMotor } = createPresentation(
+    ipc, headless, settings, () => world, m => log("session", m),
+  );
   const engine = new LiveDirectorEngine({
     client: ipc,
     world,
@@ -131,12 +122,7 @@ export function createSession(options: SessionOptions): Session {
     settings,
     neuro,
     getPlayers: () => players,
-    getMotorStatus: () => {
-      if (!motor.available) return { state: "off", reason: motor.unavailableReason ?? "unknown" };
-      const detail = { version: motor.version, management: motor.canOperate };
-      if (motor.speed === 0) return { state: "instant", ...detail };
-      return { state: motor.busy ? "working" : "ready", ...detail };
-    },
+    getMotorStatus,
   });
   const camera = new CameraDirector({
     stage,
@@ -174,25 +160,9 @@ export function createSession(options: SessionOptions): Session {
       if (!attachOnly) {
         launcher.start({ ...options.launch, headless });
       }
-      await ipc.connect();
-      const ping = await ipc.ping();
-      if (ping.protocolVersion !== PROTOCOL_VERSION) {
-        throw new Error(
-          `Plugin speaks IPC protocol v${ping.protocolVersion}, orchestrator expects v${PROTOCOL_VERSION}. Run "npm run build:plugin".`,
-        );
-      }
+      const ping = await connectAgent(ipc, world, agentId, agentName);
       players = ping.players ?? [];
-      await ipc.registerAgent({ agentId, agentName });
-      world.attach();
-      if (!headless) {
-        const capabilities = await motor.init();
-        log(
-          "session",
-          capabilities.available
-            ? `Motor available (neuroMotor v${capabilities.version})`
-            : `No motor (${capabilities.reason ?? "unknown"}); using the plain viewport stage`,
-        );
-      }
+      await initMotor();
       return ping;
     },
 

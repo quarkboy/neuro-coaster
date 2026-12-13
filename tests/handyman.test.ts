@@ -206,6 +206,7 @@ function emergency(items: LitterSummary[], paused = false) {
       const x = calls[1].args.x / 32;
       drops.push(x);
       const target = items.find(p => p.x === x)!;
+      if (!target) return { results: [{ ok: true }, { ok: true }] };
       // An unrelated entity reuses the ID before the sweep counter updates.
       target.observationId! += 100;
       target.observedTicks = 0;
@@ -265,4 +266,14 @@ test("a temporarily unavailable worker moves once the same pickup becomes valid"
   await paint(ctx,member,paths);
   assert.equal(attempts,2);
   assert.equal(queries,2);
+});
+
+test("emergency cleanup can reach an isolated path then returns the handyman to the main walk", async () => {
+  const { ctx,staff,drops } = emergency([rubbish(20)]);
+  const grid = await ctx.world.getGrid();
+  grid.applyTiles([{...grid.get(15,8)!,hasPath:false}]);
+  staff.push(worker(77));
+  const result = await cleanLitter(ctx, staff,false,77);
+  assert.match(result.message,/Returned to connected/);
+  assert.deepEqual(drops,[20,2]);
 });

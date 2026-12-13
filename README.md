@@ -2,47 +2,57 @@
 
 OpenRCT2 (`v0.5.7`) + Neuro SDK v1 integration allowing Neuro-sama (or Gary / built-in `MockDirector`) to build, finance, staff, and manage a *RollerCoaster Tycoon 2* park live on stream.
 
-**Status:** Phases 1, 1.5, 2, and 3 are complete and verified. Phase 4 is underway, adding deeper native-window cursor flows (`ride_voucher` campaigns, guest pickup/placement, and native `clear_scenery`/`land`/`water`/`scenery` landscaping windows).
+An independent integration. Bring your own licensed RCT2 files. The built-in mock runs without an AI account. Custom coaster simulation and the native cursor require the patched game.
 
-New here? [docs/overview.md](docs/overview.md) explains the project in plain language.
-
-See [PLAN.md](PLAN.md) for the architecture and design, the per-phase plans in [docs/](docs/) for what each milestone built ([phase 3](docs/phase-3-plan.md)), [docs/development-guide.md](docs/development-guide.md) for the code map and how to extend it, [docs/neuro-integration.md](docs/neuro-integration.md) for the actions, prompts and replies on the Neuro side, [docs/coaster-compatibility.md](docs/coaster-compatibility.md) for the 44-coaster builder compatibility matrix, and [docs/protocol.md](docs/protocol.md) for the plugin IPC protocol.
+- Start with the [overview](docs/overview.md) and [setup instructions](#prerequisites).
+- For development see the [development guide](docs/development-guide.md), [architecture](PLAN.md), [SDK actions](docs/neuro-integration.md) and [plugin protocol](docs/protocol.md).
+- For coverage see [coasters](docs/coaster-compatibility.md), [57 scenarios](docs/scenario-readiness.md), [UI sweep and motor gaps](docs/ui-sweep.md), [window controls](docs/window-audit.md), [information access](docs/information-access-audit.md) and the [Crazy Castle retrospective](docs/crazy-castle-retrospective.md).
+- Before contributing or publishing, read the [maintenance review](docs/maintenance-review.md).
 
 ## Prerequisites
 
+- Linux x86-64 with Bash, Git and curl for the supplied scripts. Run commands from the checkout root.
 - **Node.js** `>=22.18.0`
 - **OpenRCT2 `v0.5.7`** (pinned in `openrct2/PIN.txt`) and **RCT2 data files** (`Data`, `ObjData`, `Scenarios`, `Tracks`)
 - Copy `.env.example` to `.env` if you need custom paths or ports (`RCT2_DATA_PATH`, `OPENRCT2_BIN`, `NEURO_SDK_WS_URL`, `IPC_PORT`, `CONSOLE_PORT`, `MOTOR_SPEED`).
 
+Place the four original directories under `vendor/rct2/` or set `RCT2_DATA_PATH` to their parent directory. Some live tests and surveys also use Wacky Worlds and Time Twister. Keep the AppImage installation for the runtime data and TypeScript declarations even with a source build.
+
 You can fetch and extract the pinned OpenRCT2 `v0.5.7` AppImage into `./vendor/openrct2-app` via:
 
 ```bash
+npm ci
 ./scripts/setup-openrct2.sh
+npm run build:plugin
 ```
 
 ### Patched OpenRCT2 build
 
-The virtual cursor needs a patch to OpenRCT2's UI, so the game is built from source. On the patched build the director's cursor is the game's pointer while it builds: it opens New Ride, picks the ride or design, rotates and places it, places the entrance and exit, and lays paths with the Footpaths tool. Management and landscaping go the same way: prices, renames, opening and closing, demolishing, hiring and firing staff, the loan, research, marketing (including ride vouchers), guest pickup/placement, and native Clear Scenery / Land / Water / Scenery tools operate the game's own windows. [docs/window-audit.md](docs/window-audit.md) lists every control the cursor can operate and which of them Neuro cannot reach yet. On a stock build the same plans are carried out as direct game actions. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
+The virtual cursor needs a patch to OpenRCT2's UI, so the game is built from source. On the patched build the director's cursor is the game's pointer while it builds: it opens New Ride, picks the ride or design, rotates and places it, places the entrance and exit, and lays paths with the Footpaths tool. Management and landscaping go the same way: prices, renames, opening and closing, demolishing, hiring and firing staff, the loan, research, marketing (including ride vouchers), guest pickup/placement, and native Clear Scenery / Land / Water / Scenery tools operate the game's own windows. [docs/window-audit.md](docs/window-audit.md) describes the named controls. The [native inventory](docs/ui-inventory.md) includes windows without motor bindings. Stock builds use direct actions for supported operations. Custom coaster drafting requires the simulator patch. This needs `git`, `cmake`, `ninja`, a C++20 compiler and OpenRCT2's usual development libraries (SDL2, OpenGL, FreeType, Fontconfig, libzip, libpng, libcurl, OpenSSL, ICU, zstd, FLAC, Vorbis).
 
 ```bash
 ./scripts/build-openrct2.sh     # clones v0.5.7, applies openrct2/patches/*.patch, builds into vendor/openrct2-build/
 ./scripts/motor-selftest.sh     # opens the patched game and runs the neuroMotor self-test on screen
 ```
 
-Once `vendor/openrct2-build/openrct2` exists, `watch` runs it by itself; nothing needs configuring. Set `OPENRCT2_BIN` only to run some other binary (it wins over the patched build). `headless` and `bench` prefer the patched `openrct2-cli` when available. Set `OPENRCT2_CLI_BIN` to override it. `npm run doctor` says which binary `watch` will run and whether the patched build is older than the patch. Game data still comes from the AppImage fetched by `setup-openrct2.sh`. To change the patch, edit `vendor/openrct2-src`, rebuild, and re-export it with `git -C vendor/openrct2-src add -N src && git -C vendor/openrct2-src diff > openrct2/patches/0001-neuro-motor.patch`.
+Once `vendor/openrct2-build/openrct2` exists, `watch` runs it by itself; nothing needs configuring. Set `OPENRCT2_BIN` only to run some other binary (it wins over the patched build). `headless` and `bench` prefer the patched `openrct2-cli` when available. Set `OPENRCT2_CLI_BIN` to override it. `npm run doctor` says which binary `watch` will run and whether the patched build is older than the patch. Game data still comes from the AppImage fetched by `setup-openrct2.sh`. See [patch maintenance](docs/development-guide.md#58-change-the-c-patch).
 
 ## Setup & Verification
 
+After the patched build, run these checks. The full suite starts multiple game processes. For a first local run, try `npm start -- watch --mock`.
+
 ```bash
-npm install
-npm run build:plugin
+npm run check
+npm run check:docs
 npm run doctor
-npm run check && npm test
+npm test
 ```
 
 ## Running Modes
 
 ### 1. Live GUI with Gary
+
+Gary is optional and installed separately. Set `GARY_DIR` to a checkout with an executable `gary-instance.sh` and release binary. On first launch the helper copies a local Gary preferences database, which can include provider credentials. Set `GARY_SEED_STORE` to choose the file or use the main profile. Keep that copy and its logs private. Paid provider usage may apply.
 
 Launch the dedicated `neuro-coaster` Gary instance (defaults to OpenRouter `z-ai/glm-5.3` on port `8000` with `auto_act` enabled), then start OpenRCT2 + the orchestrator:
 
@@ -74,8 +84,11 @@ Start the web console on its own so you can remotely configure, **Start / Stop /
 npm run console
 
 # Remote LAN / VPN access with bearer token protection:
-npm run console -- --console-host=0.0.0.0 --console-token=your-secret-token
+# First set CONSOLE_TOKEN in your ignored .env file.
+npm run console -- --console-host=0.0.0.0
 ```
+
+Keep console and game IPC on loopback by default. A non-local console without a token lets anyone who can reach it control the game. Use a trusted network with encrypted transport for remote access. Treat OBS URLs containing tokens as secrets.
 
 ### 4. Headless Scenario Benchmark
 
@@ -119,7 +132,7 @@ When running `console`, `watch`, or `headless`:
 - `packages/plugin`: OpenRCT2 plugin (world reader, game-action executor, dirty-tile tracker, retro HUD, camera/highlight, socket transport)
 - `packages/orchestrator`: Node.js orchestrator
   - `config.ts`, `settings.ts`, `errors.ts`: paths and ports, operator settings (`SettingsStore`), and `errorText`
-  - `session/`: `createSession()` wires everything
+  - `session/` connects single and versus sessions to the game and SDK
   - `bridge/`: IPC client and OpenRCT2 launcher
   - `world/`: incremental map cache (`WorldModel`), `TileGrid`, zones, park analysis
   - `solver/`: pure planners that turn a grid into `BuildPlan`s (sites, A\* paths, flat rides, `.td6` coasters, path extensions, furnishing, scenery, terraforming, colour themes)
@@ -129,6 +142,6 @@ When running `console`, `watch`, or `headless`:
   - `director/`: `ParkDirector` (modes, action queue, events), action handlers, live engine (`live-engine.ts` facade over `live/`), build executor, auto-camera, `MockDirector`
   - `neuro/`, `console/`, `bench/`: Neuro SDK client, streamer console, benchmark runner
 - `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
-- `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator, scenery availability and ratings), and the `neuroMotor` self-test plugin
+- `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator, scenery availability, ratings, wall and sign metadata, active campaigns), and the `neuroMotor` self-test plugin
 - `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests; shared fixtures in `tests/helpers/`
 - `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the custom coaster compatibility guide, the IPC protocol, per-phase plans, and the generated window audit

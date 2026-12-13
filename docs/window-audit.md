@@ -2,17 +2,17 @@
 
 <!-- Generated from packages/orchestrator/src/motor/controls.ts by `npm run audit:windows`. Edit that file, not this one. -->
 
-Every control listed here has a widget key in the game patch, so the motor can find it, read whether it is
-pressed or disabled, and click it with a real click. The **Neuro** column says which Neuro SDK action reaches
-it today; **Used by us** marks controls the orchestrator operates on its own account (as part of a build, or
-as a house rule). A setting with neither is coded in the motor and waiting for an action to use it.
+This registry describes named widget bindings. See the [UI sweep](ui-sweep.md) for the workflows,
+direct actions and remaining gaps, and the [native inventory](ui-inventory.md) for unbound widgets.
+The **Neuro** column identifies associated SDK actions. **Used by us** describes automatic gestures.
+A binding alone does not guarantee a working gesture or a visible control on every page.
 
 Roles: **setting** changes the park, **tool** arms something that is then used in the park, **view** changes
 only what is shown, **nav** gets around.
 
-## Not available to Neuro yet
+## Settings and tools without a dedicated SDK mapping
 
-Settings and tools the motor can operate that no SDK action exposes. Entries marked *(we use it)* are operated
+Named controls without an SDK mapping. Entries marked *(we use it)* are operated
 by the orchestrator automatically, so Neuro has no say in them.
 
 - **Top toolbar**
@@ -23,36 +23,17 @@ by the orchestrator automatically, so Neuro has no say in them.
   - Simulate (grey light) (Main) — `simulate_light`
   - Vehicle type (Vehicle) — `vehicle_type_dropdown`
   - Reversed trains (Vehicle) — `reversed_trains`
-  - Number of trains (Vehicle) — `trains`
-  - Cars per train (Vehicle) — `cars_per_train`
-  - Operating mode (Operating) — `mode_dropdown`
-  - Mode setting (launch speed, laps, swings, time limit) (Operating) — `mode_tweak`
-  - Lift hill speed (Operating) — `lift_hill_speed`
   - Circuits per ride (Operating) — `circuits`
-  - Wait for load (Operating) — `load_checkbox`
-  - Load to wait for (quarter, half, three quarters, full, any) (Operating) — `load_dropdown`
   - Leave if another train arrives (Operating) — `leave_when_another_arrives`
-  - Minimum waiting time on/off (Operating) — `minimum_length_checkbox`
-  - Minimum waiting time (Operating) — `minimum_length`
-  - Maximum waiting time on/off (Operating) — `maximum_length_checkbox`
-  - Maximum waiting time (Operating) — `maximum_length`
-  - Synchronise with adjacent stations (Operating) — `synchronise`
+  - Synchronise with adjacent stations (Operating) *(we use it)* — `synchronise`
   - Ride type (cheat) (Operating) — `ride_type_dropdown`
-  - Inspection interval (Maintenance) — `inspection_interval_dropdown`
-  - Refurbish (Maintenance) — `refurbish`
   - Force a breakdown (debug) (Maintenance) — `force_breakdown`
-  - Track main colour (Colour) — `main_colour`
-  - Track additional colour (Colour) — `additional_colour`
-  - Supports colour (Colour) — `support_colour`
   - Paint an individual area with the scheme (Colour) — `paint_individual_area`
   - Random colour for the item sold (Colour) — `random_item_colour`
   - Maze wall style (Colour) — `maze_style_dropdown`
   - Ride visibility (Colour) — `visibility_dropdown`
   - Entrance and exit style (Colour) — `entrance_style_dropdown`
   - Vehicle colours: all the same, per train, per car (Colour) — `vehicle_colour_scheme_dropdown`
-  - Vehicle body colour (Colour) — `vehicle_body_colour`
-  - Vehicle trim colour (Colour) — `vehicle_trim_colour`
-  - Vehicle third colour (Colour) — `vehicle_tertiary_colour`
   - Randomise vehicle colours (Colour) — `randomise_vehicle_colours`
   - Play music (Music) — `play_music`
   - Music style (Music) — `music_dropdown`
@@ -71,24 +52,16 @@ by the orchestrator automatically, so Neuro has no say in them.
 - **Patrol area**
   - Patrol brush size *(we use it)* — `size`
 - **Staff member**
-  - Pick up and put down somewhere else (Overview) — `pickup`
   - Rename (Overview) — `rename`
   - Order 1: sweep footpaths (handyman) / inspect rides (mechanic) (Orders) *(we use it)* — `checkbox_1`
   - Order 2: water gardens (handyman) / fix rides (mechanic) (Orders) *(we use it)* — `checkbox_2`
   - Order 3: empty litter bins (handyman) (Orders) *(we use it)* — `checkbox_3`
   - Order 4: mow grass (handyman) (Orders) *(we use it)* — `checkbox_4`
   - Entertainer costume (Orders) — `costume_dropdown`
-- **Finances**
-  - Research funding level (Research) — `research_funding_dropdown`
-- **New marketing campaign**
-  - Length in weeks (2 to 12) — `weeks`
-- **Research**
-  - Research funding level (Funding) — `research_funding_dropdown`
 - **Park information**
   - Open or close the park (Entrance) — `open_or_close`
   - Close the park (Entrance) — `close_light`
   - Open the park (Entrance) — `open_light`
-  - Buy land or construction rights (Entrance) — `buy_land_rights`
   - Rename the park (Entrance) — `rename`
 - **Guest**
   - Report this guest's actions in the messages (Overview) — `track`
@@ -101,8 +74,8 @@ by the orchestrator automatically, so Neuro has no say in them.
   - Place the entrance *(we use it)* — `entrance`
   - Place the exit *(we use it)* — `exit`
   - Rotate *(we use it)* — `rotate`
-  - Increase brake or booster target speed — `speed_up`
-  - Decrease brake or booster target speed — `speed_down`
+  - Increase brake or booster target speed *(we use it)* — `speed_up`
+  - Decrease brake or booster target speed *(we use it)* — `speed_down`
 - **Footpaths**
   - Path surface *(we use it)* — `footpath_type`
   - Queue surface *(we use it)* — `queue_type`
@@ -118,24 +91,22 @@ by the orchestrator automatically, so Neuro has no say in them.
   - Slope up *(we use it)* — `slope_up`
   - Build this piece *(we use it)* — `construct`
   - Remove the last piece — `remove`
+- **Land rights**
+  - Increase parcel size — `size_increase`
+  - Decrease parcel size — `size_decrease`
 - **Land**
   - Cliff edge to paint — `wall`
 - **Scenery**
-  - Rotate the object — `rotate`
-  - Repaint scenery already placed — `repaint`
-  - First colour — `primary_colour`
-  - Second colour — `secondary_colour`
-  - Third colour — `tertiary_colour`
   - Pick an object from the park — `eyedropper`
   - Scatter a cluster — `build_cluster`
 
-Partly exposed: Neuro can reach these, but not every value.
+Neuro has partial control over the following settings.
 
-- Ride status: open, close and test, not simulate.
-- Research: one priority category at a time, always at Normal funding.
-- Marketing: five campaigns including ride vouchers (ride ads remain unused), always two weeks.
-- Loan: a change in dollars, clamped to the scenario's limit.
-- Staff: hire one of each kind and fire by id; assign, expand, clear or automate handyman patrols. Orders, costume and name are managed by the game or the director.
+- Ride status supports open, close and test. Simulation mode has no SDK choice.
+- Research accepts one focus category at a time. Changing only the funding level preserves mixed priorities.
+- Six campaign types run for two to six weeks.
+- Loan changes use dollars and respect the scenario limit.
+- Neuro can hire and fire staff, manage patrols and dispatch a handyman to litter. The game or director handles orders, costumes and names.
 
 ## Not in the motor yet
 
@@ -150,14 +121,12 @@ Parts of keyed windows that have no key or no playbook:
 - **Map:** The scenario editor's map size, land rights and entrance tools.
 - **Recent messages:** The notification checkboxes of the Options page, and the buttons on each message.
 
-Windows with no keys at all:
+Examples of windows with no dedicated keys
 
 - **Options:** Display, audio, controls and gameplay settings of the game itself (not of the park).
 - **Cheats:** Money, guest, ride and park cheats.
 - **Scenario options / objective:** Scenario editor settings.
 - **Tile inspector, object selection, inventions list:** Editing tools.
-- **Banner and sign:** Banner text, colour and no-entry flag; sign text and colours.
-- **Land rights:** The buy land / buy construction rights tool and its size.
 - **Scatter scenery:** Cluster size and density.
 - **View clipping, transparency:** Cut-away view settings.
 - **Save, load and track design management prompts:** File dialogs.
@@ -179,11 +148,11 @@ Opened by: Always on screen.
 | `zoom_in` | Zoom in |  | button | view |  |  |  |  |
 | `rotate_anti_clockwise` | Rotate view anticlockwise |  | button | view |  |  | Builds turn the view to see a spot. |  |
 | `rotate_clockwise` | Rotate view clockwise |  | button | view |  |  | Builds turn the view to see a spot. |  |
-| `view_menu` | View options (see-through, heights, underground) |  | dropdown | view |  |  | Builds tick the see-through options to click behind things. |  |
+| `view_menu` | View options (see-through, heights, underground) |  | dropdown | view |  |  | Builds use see-through options for obstructions and underground view for buried track, paths and queues. |  |
 | `map` | Map |  | button | nav |  |  |  |  |
 | `land` | Land tool |  | button | tool |  | terraform_zone |  |  |
 | `water` | Water tool |  | button | tool |  | terraform_zone.operation=dig_lake\|fill_water |  |  |
-| `scenery` | Scenery |  | button | tool |  | furnish_area / decorate_area |  |  |
+| `scenery` | Scenery |  | button | tool |  | furnish_area / decorate_area / manage_paths |  |  |
 | `clear_scenery` | Clear scenery |  | button | tool | `footpathadditionremove` | terraform_zone.operation=clear_trees / furnish_area.mode=remove |  |  |
 | `path` | Footpaths |  | button | tool |  |  | Builds open it for paths and queues. |  |
 | `construct_ride` | New ride |  | button | nav |  | start_build / choose_site |  |  |
@@ -230,48 +199,48 @@ Opened by: Click the ride in the park, or its row in the Rides list.
 | `vehicle_type` | Vehicle type (current choice) | Vehicle | dropdown | view |  |  |  |  |
 | `vehicle_type_dropdown` | Vehicle type | Vehicle | dropdown | setting | `ridesetvehicle` |  |  |  |
 | `reversed_trains` | Reversed trains | Vehicle | checkbox | setting | `ridesetvehicle` |  |  |  |
-| `trains` | Number of trains | Vehicle | spinner | setting | `ridesetvehicle` |  |  |  |
-| `trains_increase` | Number of trains + | Vehicle | button | setting | `ridesetvehicle` |  |  |  |
-| `trains_decrease` | Number of trains - | Vehicle | button | setting | `ridesetvehicle` |  |  |  |
-| `cars_per_train` | Cars per train | Vehicle | spinner | setting | `ridesetvehicle` |  |  |  |
-| `cars_per_train_increase` | Cars per train + | Vehicle | button | setting | `ridesetvehicle` |  |  |  |
-| `cars_per_train_decrease` | Cars per train - | Vehicle | button | setting | `ridesetvehicle` |  |  |  |
+| `trains` | Number of trains | Vehicle | spinner | setting | `ridesetvehicle` | service_ride / tune_coaster |  |  |
+| `trains_increase` | Number of trains + | Vehicle | button | setting | `ridesetvehicle` | service_ride / tune_coaster |  |  |
+| `trains_decrease` | Number of trains - | Vehicle | button | setting | `ridesetvehicle` | service_ride / tune_coaster |  |  |
+| `cars_per_train` | Cars per train | Vehicle | spinner | setting | `ridesetvehicle` | service_ride / tune_coaster |  |  |
+| `cars_per_train_increase` | Cars per train + | Vehicle | button | setting | `ridesetvehicle` | service_ride / tune_coaster |  |  |
+| `cars_per_train_decrease` | Cars per train - | Vehicle | button | setting | `ridesetvehicle` | service_ride / tune_coaster |  |  |
 | `mode` | Operating mode (current choice) | Operating | dropdown | view |  |  |  |  |
-| `mode_dropdown` | Operating mode | Operating | dropdown | setting | `ridesetsetting` |  |  |  |
-| `mode_tweak` | Mode setting (launch speed, laps, swings, time limit) | Operating | spinner | setting | `ridesetsetting` |  |  |  |
-| `mode_tweak_increase` | Mode setting (launch speed, laps, swings, time limit) + | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `mode_tweak_decrease` | Mode setting (launch speed, laps, swings, time limit) - | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `lift_hill_speed` | Lift hill speed | Operating | spinner | setting | `ridesetsetting` |  |  |  |
-| `lift_hill_speed_increase` | Lift hill speed + | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `lift_hill_speed_decrease` | Lift hill speed - | Operating | button | setting | `ridesetsetting` |  |  |  |
+| `mode_dropdown` | Operating mode | Operating | dropdown | setting | `ridesetsetting` | tune_coaster.mode |  |  |
+| `mode_tweak` | Mode setting (launch speed, laps, swings, time limit) | Operating | spinner | setting | `ridesetsetting` | tune_coaster.launch_speed_mph |  |  |
+| `mode_tweak_increase` | Mode setting (launch speed, laps, swings, time limit) + | Operating | button | setting | `ridesetsetting` | tune_coaster.launch_speed_mph |  |  |
+| `mode_tweak_decrease` | Mode setting (launch speed, laps, swings, time limit) - | Operating | button | setting | `ridesetsetting` | tune_coaster.launch_speed_mph |  |  |
+| `lift_hill_speed` | Lift hill speed | Operating | spinner | setting | `ridesetsetting` | tune_coaster.lift_speed_mph |  |  |
+| `lift_hill_speed_increase` | Lift hill speed + | Operating | button | setting | `ridesetsetting` | tune_coaster.lift_speed_mph |  |  |
+| `lift_hill_speed_decrease` | Lift hill speed - | Operating | button | setting | `ridesetsetting` | tune_coaster.lift_speed_mph |  |  |
 | `circuits` | Circuits per ride | Operating | spinner | setting | `ridesetsetting` |  |  |  |
 | `circuits_increase` | Circuits per ride + | Operating | button | setting | `ridesetsetting` |  |  |  |
 | `circuits_decrease` | Circuits per ride - | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `load_checkbox` | Wait for load | Operating | checkbox | setting | `ridesetsetting` |  |  |  |
+| `load_checkbox` | Wait for load | Operating | checkbox | setting | `ridesetsetting` | service_ride |  |  |
 | `load` | Load to wait for (quarter, half, three quarters, full, any) (current choice) | Operating | dropdown | view |  |  |  |  |
-| `load_dropdown` | Load to wait for (quarter, half, three quarters, full, any) | Operating | dropdown | setting | `ridesetsetting` |  |  |  |
+| `load_dropdown` | Load to wait for (quarter, half, three quarters, full, any) | Operating | dropdown | setting | `ridesetsetting` | service_ride |  |  |
 | `leave_when_another_arrives` | Leave if another train arrives | Operating | checkbox | setting | `ridesetsetting` |  |  |  |
-| `minimum_length_checkbox` | Minimum waiting time on/off | Operating | checkbox | setting | `ridesetsetting` |  |  |  |
-| `minimum_length` | Minimum waiting time | Operating | spinner | setting | `ridesetsetting` |  |  |  |
-| `minimum_length_increase` | Minimum waiting time + | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `minimum_length_decrease` | Minimum waiting time - | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `maximum_length_checkbox` | Maximum waiting time on/off | Operating | checkbox | setting | `ridesetsetting` |  |  |  |
-| `maximum_length` | Maximum waiting time | Operating | spinner | setting | `ridesetsetting` |  |  |  |
-| `maximum_length_increase` | Maximum waiting time + | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `maximum_length_decrease` | Maximum waiting time - | Operating | button | setting | `ridesetsetting` |  |  |  |
-| `synchronise` | Synchronise with adjacent stations | Operating | checkbox | setting | `ridesetsetting` |  |  |  |
+| `minimum_length_checkbox` | Minimum waiting time on/off | Operating | checkbox | setting | `ridesetsetting` | service_ride |  |  |
+| `minimum_length` | Minimum waiting time | Operating | spinner | setting | `ridesetsetting` | service_ride |  |  |
+| `minimum_length_increase` | Minimum waiting time + | Operating | button | setting | `ridesetsetting` | service_ride |  |  |
+| `minimum_length_decrease` | Minimum waiting time - | Operating | button | setting | `ridesetsetting` | service_ride |  |  |
+| `maximum_length_checkbox` | Maximum waiting time on/off | Operating | checkbox | setting | `ridesetsetting` | service_ride |  |  |
+| `maximum_length` | Maximum waiting time | Operating | spinner | setting | `ridesetsetting` | service_ride |  |  |
+| `maximum_length_increase` | Maximum waiting time + | Operating | button | setting | `ridesetsetting` | service_ride |  |  |
+| `maximum_length_decrease` | Maximum waiting time - | Operating | button | setting | `ridesetsetting` | service_ride |  |  |
+| `synchronise` | Synchronise with adjacent stations | Operating | checkbox | setting | `ridesetsetting` |  | Synchronised coaster openings. |  |
 | `ride_type` | Ride type (cheat) (current choice) | Operating | dropdown | view |  |  |  |  |
 | `ride_type_dropdown` | Ride type (cheat) | Operating | dropdown | setting | `ridesetsetting` |  |  |  |
 | `inspection_interval` | Inspection interval (current choice) | Maintenance | dropdown | view |  |  |  |  |
-| `inspection_interval_dropdown` | Inspection interval | Maintenance | dropdown | setting | `ridesetsetting` |  |  |  |
+| `inspection_interval_dropdown` | Inspection interval | Maintenance | dropdown | setting | `ridesetsetting` | service_ride |  |  |
 | `locate_mechanic` | Locate the nearest mechanic | Maintenance | button | view |  |  |  |  |
-| `refurbish` | Refurbish | Maintenance | button | setting | `ridedemolish` |  |  | Confirmed in the same prompt as Demolish. |
+| `refurbish` | Refurbish | Maintenance | button | setting | `ridedemolish` | service_ride |  | Confirmed in the same prompt as Demolish. |
 | `force_breakdown` | Force a breakdown (debug) | Maintenance | dropdown | setting |  |  |  |  |
 | `colour_scheme` | Track colour scheme to edit (current choice) | Colour | dropdown | view |  |  |  |  |
 | `colour_scheme_dropdown` | Track colour scheme to edit | Colour | dropdown | view |  |  |  |  |
-| `main_colour` | Track main colour | Colour | colour | setting | `ridesetappearance` |  |  |  |
-| `additional_colour` | Track additional colour | Colour | colour | setting | `ridesetappearance` |  |  |  |
-| `support_colour` | Supports colour | Colour | colour | setting | `ridesetappearance` |  |  |  |
+| `main_colour` | Track main colour | Colour | colour | setting | `ridesetappearance` | choose_site / finish_coaster (ride colour theme) |  |  |
+| `additional_colour` | Track additional colour | Colour | colour | setting | `ridesetappearance` | choose_site / finish_coaster (ride colour theme) |  |  |
+| `support_colour` | Supports colour | Colour | colour | setting | `ridesetappearance` | choose_site / finish_coaster (ride colour theme) |  |  |
 | `paint_individual_area` | Paint an individual area with the scheme | Colour | toggle | tool | `ridesetcolourscheme` |  |  |  |
 | `random_item_colour` | Random colour for the item sold | Colour | checkbox | setting | `ridesetappearance` |  |  |  |
 | `maze_style` | Maze wall style (current choice) | Colour | dropdown | view |  |  |  |  |
@@ -283,9 +252,9 @@ Opened by: Click the ride in the park, or its row in the Rides list.
 | `vehicle_colour_scheme_dropdown` | Vehicle colours: all the same, per train, per car | Colour | dropdown | setting | `ridesetappearance` |  |  |  |
 | `vehicle_colour_index` | Which train or car to colour (current choice) | Colour | dropdown | view |  |  |  |  |
 | `vehicle_colour_index_dropdown` | Which train or car to colour | Colour | dropdown | view |  |  |  |  |
-| `vehicle_body_colour` | Vehicle body colour | Colour | colour | setting | `ridesetappearance` |  |  |  |
-| `vehicle_trim_colour` | Vehicle trim colour | Colour | colour | setting | `ridesetappearance` |  |  |  |
-| `vehicle_tertiary_colour` | Vehicle third colour | Colour | colour | setting | `ridesetappearance` |  |  |  |
+| `vehicle_body_colour` | Vehicle body colour | Colour | colour | setting | `ridesetappearance` | choose_site / finish_coaster (ride colour theme) |  |  |
+| `vehicle_trim_colour` | Vehicle trim colour | Colour | colour | setting | `ridesetappearance` | choose_site / finish_coaster (ride colour theme) |  |  |
+| `vehicle_tertiary_colour` | Vehicle third colour | Colour | colour | setting | `ridesetappearance` | choose_site / finish_coaster (ride colour theme) |  |  |
 | `randomise_vehicle_colours` | Randomise vehicle colours | Colour | button | setting | `ridesetappearance` |  |  |  |
 | `play_music` | Play music | Music | checkbox | setting | `ridesetsetting` |  |  |  |
 | `music` | Music style (current choice) | Music | dropdown | view |  |  |  |  |
@@ -339,7 +308,7 @@ Opened by: Demolish or Refurbish in a ride window.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
-| `confirm` | Demolish / Refurbish |  | button | setting | `ridedemolish` | demolish_ride |  |  |
+| `confirm` | Demolish / Refurbish |  | button | setting | `ridedemolish` | demolish_ride / service_ride.action=refurbish |  |  |
 | `cancel` | Cancel |  | button | nav |  |  |  |  |
 
 ### Staff list (`staff_list`)
@@ -385,7 +354,7 @@ Opened by: A row of the staff list, or a click on the person in the park. The ga
 | `tab_1` | Overview tab |  | tab | nav |  |  |  |  |
 | `tab_2` | Orders tab |  | tab | nav |  |  |  |  |
 | `tab_3` | Statistics tab |  | tab | nav |  |  |  |  |
-| `pickup` | Pick up and put down somewhere else | Overview | button | tool | `peeppickup` |  |  |  |
+| `pickup` | Pick up and put down somewhere else | Overview | button | tool | `peeppickup` | manage_staff.action=clean_litter\|hire_cleanup |  |  |
 | `patrol` | Set or clear the patrol area | Overview | dropdown | tool | `staffsetpatrolarea` | manage_staff.action=assign_patrol, expand_patrol, clear_patrol, auto_patrol | Paints and erases with square brushes and narrow connecting strokes. |  |
 | `rename` | Rename | Overview | button | setting | `staffsetname` |  |  |  |
 | `locate` | Locate | Overview | button | view |  |  |  |  |
@@ -428,9 +397,9 @@ Opened by: Finances button on the toolbar.
 | `campaign_3` | Start campaign: vouchers for half-price park entry | Marketing | button | nav |  | manage_finances.ad_campaign=half_price |  |  |
 | `campaign_4` | Start campaign: vouchers for free food or drink | Marketing | button | nav |  | manage_finances.ad_campaign=food_voucher |  |  |
 | `campaign_5` | Start campaign: advertise the park | Marketing | button | nav |  | manage_finances.ad_campaign=park_ads |  |  |
-| `campaign_6` | Start campaign: advertise a ride | Marketing | button | nav |  |  |  |  |
+| `campaign_6` | Start campaign: advertise a ride | Marketing | button | nav |  | manage_finances.ad_campaign=ride_ads |  |  |
 | `research_funding` | Research funding level (current choice) | Research | dropdown | view |  |  |  |  |
-| `research_funding_dropdown` | Research funding level | Research | dropdown | setting | `parksetresearchfunding` |  |  | Neuro's research_focus always sets funding to Normal; the level itself is not hers to choose. |
+| `research_funding_dropdown` | Research funding level | Research | dropdown | setting | `parksetresearchfunding` | manage_finances.research_funding |  |  |
 | `priority_transport` | Research priority: Transport rides | Research | checkbox | setting | `parksetresearchfunding` | manage_finances.research_focus |  | research_focus ticks exactly one category; any other combination is out of reach. |
 | `priority_gentle` | Research priority: Gentle rides | Research | checkbox | setting | `parksetresearchfunding` | manage_finances.research_focus |  | research_focus ticks exactly one category; any other combination is out of reach. |
 | `priority_roller_coasters` | Research priority: Roller coasters | Research | checkbox | setting | `parksetresearchfunding` | manage_finances.research_focus |  | research_focus ticks exactly one category; any other combination is out of reach. |
@@ -447,10 +416,10 @@ Opened by: A campaign button on the Marketing page of Finances.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
 | `ride` | Which ride or which item the campaign is for (current choice) |  | dropdown | view |  |  |  |  |
-| `ride_dropdown` | Which ride or which item the campaign is for |  | dropdown | setting | `parkmarketing` | manage_finances.ad_campaign=ride_voucher (ride_id) |  |  |
-| `weeks` | Length in weeks (2 to 12) |  | spinner | setting | `parkmarketing` |  |  | Neuro's campaigns always run two weeks. |
-| `weeks_increase` | Length in weeks (2 to 12) + |  | button | setting | `parkmarketing` |  |  | Neuro's campaigns always run two weeks. |
-| `weeks_decrease` | Length in weeks (2 to 12) - |  | button | setting | `parkmarketing` |  |  | Neuro's campaigns always run two weeks. |
+| `ride_dropdown` | Which ride or which item the campaign is for |  | dropdown | setting | `parkmarketing` | manage_finances.ad_campaign=ride_voucher or ride_ads (ride_id) |  |  |
+| `weeks` | Length in weeks (2 to 12) |  | spinner | setting | `parkmarketing` | manage_finances.campaign_weeks (2 to 6) |  |  |
+| `weeks_increase` | Length in weeks (2 to 12) + |  | button | setting | `parkmarketing` | manage_finances.campaign_weeks (2 to 6) |  |  |
+| `weeks_decrease` | Length in weeks (2 to 12) - |  | button | setting | `parkmarketing` | manage_finances.campaign_weeks (2 to 6) |  |  |
 | `start` | Start this campaign |  | button | setting | `parkmarketing` | manage_finances.ad_campaign |  |  |
 
 ### Research (`research`)
@@ -464,7 +433,7 @@ Opened by: Research button on the toolbar.
 | `tab_2` | Funding tab |  | tab | nav |  |  |  |  |
 | `last_development` | Show the last invention | Development | button | nav |  |  |  |  |
 | `research_funding` | Research funding level (current choice) | Funding | dropdown | view |  |  |  |  |
-| `research_funding_dropdown` | Research funding level | Funding | dropdown | setting | `parksetresearchfunding` |  |  | Neuro's research_focus always sets funding to Normal; the level itself is not hers to choose. |
+| `research_funding_dropdown` | Research funding level | Funding | dropdown | setting | `parksetresearchfunding` | manage_finances.research_funding |  |  |
 | `priority_transport` | Research priority: Transport rides | Funding | checkbox | setting | `parksetresearchfunding` | manage_finances.research_focus |  | research_focus ticks exactly one category; any other combination is out of reach. |
 | `priority_gentle` | Research priority: Gentle rides | Funding | checkbox | setting | `parksetresearchfunding` | manage_finances.research_focus |  | research_focus ticks exactly one category; any other combination is out of reach. |
 | `priority_roller_coasters` | Research priority: Roller coasters | Funding | checkbox | setting | `parksetresearchfunding` | manage_finances.research_focus |  | research_focus ticks exactly one category; any other combination is out of reach. |
@@ -490,7 +459,7 @@ Opened by: Park button on the toolbar, or a click on the park entrance.
 | `open_or_close` | Open or close the park | Entrance | dropdown | setting | `parksetparameter` |  |  | Streamer console only. |
 | `close_light` | Close the park | Entrance | light | setting | `parksetparameter` |  |  | Streamer console only. |
 | `open_light` | Open the park | Entrance | light | setting | `parksetparameter` |  |  | Streamer console only. |
-| `buy_land_rights` | Buy land or construction rights | Entrance | button | tool | `landbuyrights` |  |  |  |
+| `buy_land_rights` | Buy land or construction rights | Entrance | button | tool | `landbuyrights` | manage_land |  |  |
 | `locate` | Locate the entrance | Entrance | button | view |  |  |  |  |
 | `rename` | Rename the park | Entrance | button | setting | `parksetname` |  |  |  |
 | `price` | Park entrance fee | Admission price | spinner | setting | `parksetentrancefee` | manage_finances.park_entry_fee_dollars |  |  |
@@ -626,8 +595,8 @@ Opened by: Creating a ride, or Construction in its window.
 | `entrance` | Place the entrance |  | button | tool | `rideentranceexitplace` |  | Builds place the planned entrance with it. |  |
 | `exit` | Place the exit |  | button | tool | `rideentranceexitplace` |  | Builds place the planned exit with it. |  |
 | `rotate` | Rotate |  | button | setting |  |  | Flat rides and initial stations are turned to the planned direction. |  |
-| `speed_up` | Increase brake or booster target speed |  | button | setting | `trackplace` |  |  |  |
-| `speed_down` | Decrease brake or booster target speed |  | button | setting | `trackplace` |  |  |  |
+| `speed_up` | Increase brake or booster target speed |  | button | setting | `trackplace` |  | Matches the brake speed requested by the track step. |  |
+| `speed_down` | Decrease brake or booster target speed |  | button | setting | `trackplace` |  | Matches the brake speed requested by the track step. |  |
 
 ### Footpaths (`footpath`)
 
@@ -651,6 +620,18 @@ Opened by: Footpaths button on the toolbar.
 | `slope_up` | Slope up |  | button | setting |  |  | Piece-by-piece building. |  |
 | `construct` | Build this piece |  | button | setting | `footpathplace` |  | Piece-by-piece building. |  |
 | `remove` | Remove the last piece |  | button | setting | `footpathremove` |  |  |  |
+
+### Land rights (`land_rights`)
+
+Opened by: Buy land rights on the park entrance tab.
+
+| Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `close` | Close box |  | button | nav |  |  |  |  |
+| `land` | Buy land |  | toggle | tool | `landbuyrights` | manage_land |  |  |
+| `rights` | Buy construction rights |  | toggle | tool | `landbuyrights` | manage_land |  |  |
+| `size_increase` | Increase parcel size |  | button | setting |  |  |  |  |
+| `size_decrease` | Decrease parcel size |  | button | setting |  |  |  |  |
 
 ### Land (`land`)
 
@@ -702,7 +683,8 @@ Opened by: Right-click a sign or banner.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
 | `rename` | Edit the lettering |  | button | setting | `signsetname / bannersetname` | decorate_area |  |  |
-| `remove_banner` | Remove a path banner |  | button | tool | `bannerremove` | decorate_area |  |  |
+| `remove_banner` | Remove a path banner |  | button | tool | `bannerremove` | decorate_area / manage_paths |  |  |
+| `no_entry` | Block entry through a path banner |  | toggle | setting | `bannersetstyle` | manage_paths |  |  |
 | `remove_sign` | Remove a sign |  | button | tool | `wallremove / largesceneryremove` | decorate_area |  |  |
 
 ### Scenery (`scenery`)
@@ -712,12 +694,12 @@ Opened by: Scenery button on the toolbar.
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
-| `list` | The scenery of the open tab; a click arms the placement tool |  | list | tool | `smallsceneryplace / largesceneryplace / wallplace / footpathadditionplace / bannerplace` | furnish_area / decorate_area |  |  |
-| `rotate` | Rotate the object |  | button | setting |  |  |  |  |
-| `repaint` | Repaint scenery already placed |  | toggle | tool |  |  |  |  |
-| `primary_colour` | First colour |  | colour | setting |  |  |  |  |
-| `secondary_colour` | Second colour |  | colour | setting |  |  |  |  |
-| `tertiary_colour` | Third colour |  | colour | setting |  |  |  |  |
+| `list` | The scenery of the open tab; a click arms the placement tool |  | list | tool | `smallsceneryplace / largesceneryplace / wallplace / footpathadditionplace / bannerplace` | furnish_area / decorate_area / manage_paths |  |  |
+| `rotate` | Rotate the object |  | button | setting |  | decorate_area |  |  |
+| `repaint` | Repaint scenery already placed |  | toggle | tool |  | decorate_area |  |  |
+| `primary_colour` | First colour |  | colour | setting |  | decorate_area |  |  |
+| `secondary_colour` | Second colour |  | colour | setting |  | decorate_area |  |  |
+| `tertiary_colour` | Third colour |  | colour | setting |  | decorate_area |  |  |
 | `eyedropper` | Pick an object from the park |  | toggle | tool |  |  |  |  |
 | `build_cluster` | Scatter a cluster |  | toggle | tool |  |  |  |  |
 | `filter` | Filter box |  | text | view |  |  |  |  |

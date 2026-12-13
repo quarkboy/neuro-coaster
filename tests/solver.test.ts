@@ -8,7 +8,7 @@ import { findQueue, findPath, pathToSimulatedSteps, type PlannedPathTile, type Z
 import { withRideOptions } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { planFlatRideAt, planFlatRideOrStallAtSite, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
 import { planPathExpansions } from "../packages/orchestrator/src/solver/path-expansion.ts";
-import { layoutTd6, td6TrackZIntervals } from "../packages/orchestrator/src/solver/td6-placement.ts";
+import { aboveScenery, layoutTd6, td6TrackZIntervals } from "../packages/orchestrator/src/solver/td6-placement.ts";
 import { scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
@@ -487,11 +487,25 @@ test("findCandidateSites prefers near-path high-traffic clear sites and penalize
   assert.equal(sites[0]!.x > 10, true);
 });
 
+test("saved track retains trees only when every crossing clears their canopy", () => {
+  const grid = makeGrid(8, 8, 112);
+  const high = { lowZ: 208, highZ: 240 };
+  const low = { lowZ: 152, highZ: 184 };
+  setTile(grid, 3, 3, { hasScenery: true, spans: [] });
+  assert.equal(aboveScenery(grid, 3, 3, [high]), false);
+  setTile(grid, 3, 3, { spans: [{ kind: "large_scenery", baseZ: 112, clearanceZ: 208 }] });
+  assert.equal(aboveScenery(grid, 3, 3, [high]), true);
+  assert.equal(aboveScenery(grid, 3, 3, [high, low]), false);
+});
+
 test("scanTd6Directory parses real RCT2 .td6 coaster designs cleanly", () => {
   const config = loadConfig();
   const tracksDir = path.join(config.rct2DataPath, "Tracks");
   const designs = scanTd6Directory(tracksDir);
   assert.equal(designs.length > 50, true);
+  const neptune = designs.find(d => d.name === "Neptune's Knot");
+  if (neptune) assert.equal(neptune.lengthMetres, 976);
+  assert.ok(designs.some(d => (d.lengthMetres ?? 0) > 1000));
 
   const sample = designs.find((d) => d.trackElements.length > 10 && d.entranceElements.length >= 2);
   assert.ok(sample);

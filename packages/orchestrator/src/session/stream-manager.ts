@@ -102,6 +102,7 @@ function defaultLaunchConfig(config: AppConfig, overrides: Partial<StreamLaunchC
     autoCamera: overrides.autoCamera ?? true,
     autoPauseOnModal: overrides.autoPauseOnModal ?? false,
     coasterMode: overrides.coasterMode ?? "engineering",
+    allowParkOpening: overrides.allowParkOpening ?? true,
     slowMaintenance: overrides.slowMaintenance ?? false,
     motorSpeed: overrides.motorSpeed ?? config.motorSpeed,
     gameSpeed: overrides.gameSpeed ?? 1,
@@ -211,6 +212,7 @@ export class StreamManager implements ConsoleBackend {
         hudVisible: this.launchConfig.hudVisible,
         autoPauseOnModal: this.launchConfig.autoPauseOnModal,
         coasterMode: this.launchConfig.coasterMode,
+        allowParkOpening: this.launchConfig.allowParkOpening,
         slowMaintenance: this.launchConfig.slowMaintenance,
         motorSpeed: this.launchConfig.motorSpeed,
         gameSpeed: this.launchConfig.gameSpeed,
@@ -257,6 +259,7 @@ export class StreamManager implements ConsoleBackend {
       "hudVisible",
       "autoCamera",
       "autoPauseOnModal",
+      "allowParkOpening",
       "slowMaintenance",
     ] as const) {
       if (typeof patch[key] === "boolean") next[key] = patch[key];
@@ -410,6 +413,7 @@ export class StreamManager implements ConsoleBackend {
       if (typeof patch.hudVisible === "boolean") this.launchConfig.hudVisible = patch.hudVisible;
       if (typeof patch.autoPauseOnModal === "boolean") this.launchConfig.autoPauseOnModal = patch.autoPauseOnModal;
       if (patch.coasterMode === "engineering" || patch.coasterMode === "assisted") this.launchConfig.coasterMode = patch.coasterMode;
+      if (typeof patch.allowParkOpening === "boolean") this.launchConfig.allowParkOpening = patch.allowParkOpening;
       if (typeof patch.slowMaintenance === "boolean") this.launchConfig.slowMaintenance = patch.slowMaintenance;
       if (isGameSpeed(patch.gameSpeed)) this.launchConfig.gameSpeed = patch.gameSpeed;
       if (typeof patch.motorSpeed === "number" && Number.isFinite(patch.motorSpeed) && patch.motorSpeed >= 0) {
@@ -502,6 +506,7 @@ export class StreamManager implements ConsoleBackend {
         autoCamera: launchCfg.autoCamera,
         autoPauseOnModal: launchCfg.autoPauseOnModal,
         coasterMode: launchCfg.coasterMode,
+        allowParkOpening: launchCfg.allowParkOpening,
         slowMaintenance: launchCfg.slowMaintenance,
         motorSpeed: launchCfg.motorSpeed,
         gameSpeed: launchCfg.gameSpeed,

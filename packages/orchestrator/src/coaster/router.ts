@@ -19,6 +19,8 @@ import {
 export type SlopeState = -1 | 0 | 1;
 
 export interface ReturnRouteOptions {
+  /** Surface fallback if the native simulator rejects a tunnel. */
+  surfaceOnly?: boolean;
   /** Maximum A* node expansions before giving up (default `6000`). */
   maxNodes?: number;
   /** Weighted A* inflation factor (default `1.25`). */
@@ -86,6 +88,46 @@ const TRANSITIONS: readonly TransitionSpec[] = [
   { fromSlope: -1, toSlope: 0, type: E.DOWN_25_TO_FLAT, cost: 1.2 },
 ];
 
+
+function finishRoute(cur: RouteNode, nodesExpanded: number, brakeRunTiles: number,
+  spec: CoasterRideSpec, segmentsByType: Map<number, TrackSegmentInfo>): ReturnRouteResult {
+  const pieces: CoasterSimPieceInput[] = [];
+  const tiles: PieceTile[] = [];
+  let hasChainClimb = false;
+
+  const chainNodes: RouteNode[] = [];
+  for (let n: RouteNode | null = cur; n !== null && n.piece !== null; n = n.parent) {
+    chainNodes.push(n);
+  }
+  chainNodes.reverse();
+
+  for (const n of chainNodes) {
+    const piece = n.piece!;
+    if (piece.hasChain) hasChainClimb = true;
+    pieces.push(piece);
+    tiles.push(...n.tiles);
+  }
+
+  const hasBrakeRun = applyBrakeRun(pieces, brakeRunTiles, spec, segmentsByType);
+  return {
+    found: true,
+    pieces,
+    tiles,
+    nodesExpanded,
+    hasBrakeRun,
+    hasChainClimb,
+  };
+}
+
+function routeCost(grid: TileGrid, cost: number, tiles: readonly PieceTile[], ignoreTerrain = false) {
+  // Charge each covered tile separately to preserve tie-breaking on multi-tile pieces.
+  if (!ignoreTerrain) {
+    for (const t of tiles) {
+      if (t.highZ <= (grid.get(t.x, t.y)?.surfaceZ ?? 0)) cost += 0.35;
+    }
+  }
+  return cost;
+}
 
 function stateKey(tx: number, ty: number, z: number, dir: number, slope: SlopeState): string {
   return `${tx},${ty},${z},${dir},${slope}`;
@@ -222,6 +264,8 @@ export function findReturnToStationPath(
   }
 
   const clearanceOpts: TrackClearanceOptions = {
+    surfaceOnly: opts.surfaceOnly,
+    clearanceHeight: spec.clearanceHeight,
     ignoreTerrain: opts.ignoreTerrain,
     maxAbsZ: opts.maxAbsZ,
     maxHeightAboveGroundZ: opts.maxHeightAboveGroundZ ?? maxTrackHeightZ(spec),
@@ -266,32 +310,7 @@ export function findReturnToStationPath(
       (cur.head.direction & 3) === goalDir &&
       cur.slope === 0
     ) {
-      const pieces: CoasterSimPieceInput[] = [];
-      const tiles: PieceTile[] = [];
-      let hasChainClimb = false;
-
-      const chainNodes: RouteNode[] = [];
-      for (let n: RouteNode | null = cur; n !== null && n.piece !== null; n = n.parent) {
-        chainNodes.push(n);
-      }
-      chainNodes.reverse();
-
-      for (const n of chainNodes) {
-        const piece = n.piece!;
-        if (piece.hasChain) hasChainClimb = true;
-        pieces.push(piece);
-        tiles.push(...n.tiles);
-      }
-
-      const hasBrakeRun = applyBrakeRun(pieces, brakeRunTiles, spec, segmentsByType);
-      return {
-        found: true,
-        pieces,
-        tiles,
-        nodesExpanded,
-        hasBrakeRun,
-        hasChainClimb,
-      };
+      return finishRoute(cur, nodesExpanded, brakeRunTiles, spec, segmentsByType);
     }
 
     nodesExpanded++;
@@ -311,7 +330,9 @@ export function findReturnToStationPath(
 
       const nextDir = stepped.next.direction & 3;
       const nextKey = stateKey(nextTx, nextTy, stepped.next.z, nextDir, tr.toSlope);
-      const nextG = cur.g + tr.cost;
+      // Prefer an equally short surface route, but allow a ridge crossing
+      // to beat a long detour or a chain climb over the hill.
+      const nextG = routeCost(grid, cur.g + tr.cost, stepped.piece.tiles, opts.ignoreTerrain);
       if (nextG >= (bestG.get(nextKey) ?? Infinity)) {
         continue;
       }

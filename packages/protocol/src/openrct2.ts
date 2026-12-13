@@ -308,6 +308,7 @@ export const AdCampaignType = {
   half_price: 2,
   food_voucher: 3,
   park_ads: 4,
+  ride_ads: 5,
 } as const;
 export type AdCampaign = keyof typeof AdCampaignType;
 
@@ -429,3 +430,10 @@ export const RctColour = {
   BRIGHT_PINK: 30,
   LIGHT_PINK: 31,
 } as const;
+
+// Stock large scenery marked isTree in OpenRCT2's object definitions.
+// Older scripting APIs omit LargeSceneryFlag, so never infer this from the display name.
+export function isLargeTree(identifier: string): boolean {
+  return /^rct2ww\.scenery_large\.(redwood|largeju1|ovrgrwnt|3x3altre|3x3mantr|3x3atre[123]|3x3eucal)$/.test(identifier) ||
+    /^rct2tt\.scenery_large\.(melmtree|majoroak|4x4gmant|forbidft|ashnymph)$/.test(identifier);
+}

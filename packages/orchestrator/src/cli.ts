@@ -122,7 +122,7 @@ function logConsoleUrls(host: string, port: number, token?: string): void {
       console.log("Warning: console bound to non-loopback host without --console-token / CONSOLE_TOKEN.");
     }
   }
-  const overlayQs = token ? `?token=${encodeURIComponent(token)}` : "";
+  const overlayQs = token ? "?token=<your-token>" : "";
   const primaryHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   console.log(`Optional OBS overlay: http://${primaryHost}:${port}/overlay${overlayQs}`);
 }

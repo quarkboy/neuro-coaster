@@ -366,6 +366,10 @@ export class MotorEngine {
     await this.client.request("motor_placement", z === null ? { z } : { z, pathSlope });
   }
 
+  async resetConstructionView(underground: boolean): Promise<void> {
+    if (this.canCapture) await this.client.request("motor_placement", { z: null, underground });
+  }
+
   async uiState(): Promise<MotorUiState | null> {
     if (!this.canCapture) return null;
     return (await this.client.request("motor_ui_state", {})).state;

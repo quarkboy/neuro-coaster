@@ -1,5 +1,7 @@
 # Crazy Castle retrospective
 
+This is a record of the failed run and subsequent experiments. The [scenario survey](scenario-readiness.md) counts successful replays separately from this analysis. See [current actions](neuro-integration.md#42-park-management-park_director) for cleanup, service and path controls.
+
 ## What happened
 
 The park met both winning conditions for 73 consecutive weekly samples, from week 29 through 101. It failed both at the deadline. The earliest actionable signal in Year 4 was a falling rating while attendance was still rising. I missed it. A plugin startup error disabled the daily event stream, and I treated the guest count as the primary measure of safety.

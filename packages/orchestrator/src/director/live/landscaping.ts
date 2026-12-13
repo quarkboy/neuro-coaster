@@ -1,12 +1,14 @@
+import { validateDecorations } from "./decoration-budget.ts";
+export { validateDecorations } from "./decoration-budget.ts";
 import { signNameCall, featurePaint } from "../../solver/features.ts";
 import { wallPaint } from "../../solver/walls.ts";
 import type { DecoratePlacement } from "../../solver/scenery-space.ts";
 import { sceneryContext } from "../../solver/scenery-context.ts";
 import type { ColorTheme } from "../../solver/color-themes.ts";
-import { DIR_DELTAS, SmallSceneryFlag, describeEngineError, rotateXY, tileKey, worldToTile, type EngineActionCall, type EngineActionResult, type TileXY } from "@neuro-coaster/protocol";
+import { DIR_DELTAS, SmallSceneryFlag, describeEngineError, rotateXY, tileKey, worldToTile, type TileXY } from "@neuro-coaster/protocol";
 import type { AreaPlan } from "../../solver/area-plan.ts";
 import type { BuildStep } from "../../solver/build-plan.ts";
-import { planDecorateArea, type CreativeOptions, type DecoratePlan, type DecorateDensity, type DecorateLayout, type DecorateMode, type DecorateTargetType } from "../../solver/scenery.ts";
+import { planDecorateArea, type CreativeOptions, type DecorateDensity, type DecorateLayout, type DecorateMode, type DecorateTargetType } from "../../solver/scenery.ts";
 import {
   countZoneBuildableTiles,
   planTerraformZone,
@@ -56,7 +58,8 @@ async function runAreaPlan(
   lettering?: { name: string; steps: Set<BuildStep> },
 ): Promise<AreaRunResult> {
   const apply = () => ctx.scenes.scene(reason, async () => {
-    const { cash } = await ctx.client.getSnapshot();
+    const current = await ctx.client.getSnapshot();
+    const cash = current.attendance?.noMoney ? Infinity : current.cash;
     const budget = Math.min(cash, budgetCapTenths ?? cash);
     await ctx.stage.focus(plan.focus);
     await ctx.stage.setHighlight(plan.tiles.slice(0, MAX_HIGHLIGHT_TILES));
@@ -197,51 +200,6 @@ export async function furnishArea(
   };
 }
 
-/** Replan after dry runs so invalid sites and unaffordable picks don't crowd out alternatives. */
-export async function validateDecorations(
-  client: Pick<LiveContext["client"], "queryBatch">,
-  budget: number,
-  propose: (accept: (call: EngineActionCall, base?: EngineActionCall) => boolean) => DecoratePlan,
-): Promise<DecoratePlan> {
-  const checked = new Map<string, EngineActionResult>();
-  const key = (call: EngineActionCall) => JSON.stringify(call);
-  // Bound IPC on heavily obstructed maps. The last pass uses only confirmed placements.
-  for (let round = 0; ; round++) {
-    let remaining = budget;
-    const pending: EngineActionCall[] = [];
-    let failure: string | undefined;
-    const plan = propose((call, base) => {
-      const group = base ? [base, call] : [call];
-      let price = 0;
-      const missing: EngineActionCall[] = [];
-      for (const action of group) {
-        const result = checked.get(key(action));
-        if (!result) missing.push(action);
-        else if (!result.ok) {
-          failure ??= describeEngineError([result]);
-          return false;
-        } else price += result.cost;
-      }
-      if (price > remaining) {
-        failure = landscapeMessages.budgetTooLow(budget, price);
-        return false;
-      }
-      if (missing.length) {
-        if (round >= 8) return false;
-        pending.push(...missing);
-      }
-      remaining -= price;
-      return true;
-    });
-    if (!pending.length) {
-      if (!plan.steps.length && failure) plan.missingReason = failure;
-      return plan;
-    }
-    const { results } = await client.queryBatch(pending);
-    results.forEach((result, i) => checked.set(key(pending[i]!), result));
-  }
-}
-
 export async function decorateArea(
   ctx: LiveContext,
   opts: CreativeOptions & {
@@ -285,7 +243,7 @@ export async function decorateArea(
   const reserved = new Set(reservations.reservations.flatMap(r => r.tiles.map(t => tileKey(t.x, t.y))));
   const world = { ...opts.world, rides, staff };
   const context = sceneryContext(grid, world, reserved);
-  const budget = Math.min(snapshot.cash, opts.budgetCapTenths ?? snapshot.cash);
+  const budget = Math.min(snapshot.attendance?.noMoney ? Infinity : snapshot.cash, opts.budgetCapTenths ?? Infinity);
   const plan = await validateDecorations(ctx.client, budget, (accept) =>
     planDecorateArea(grid, catalog.smallScenery, catalog.sceneryGroups, world, { ...opts, walls: catalog.walls, features: catalog.features, context, rideTrackTiles, accept }),
   );
@@ -368,12 +326,14 @@ export async function terraformZone(
     zoneId: number;
     operation: TerraformOperation;
     groundStyle?: GroundStyle;
+    plantFocus?: TileXY;
     budgetCapTenths?: number;
     world: DirectorWorldView;
   },
 ): Promise<ActionExecutionFeedback> {
   const { catalog, grid } = await planningInputs(ctx);
-  const plan = planTerraformZone(grid, catalog.terrainSurfaces, opts.world, opts);
+  const plants = opts.plantFocus || opts.operation === "clear_plants" ? await ctx.catalog.loadScenery() : undefined;
+  const plan = planTerraformZone(grid, catalog.terrainSurfaces, opts.world, { ...opts, plants });
   if (plan.steps.length === 0) {
     return { ok: false, message: plan.missingReason ?? landscapeMessages.nothingToTerraform(plan.label) };
   }
@@ -381,7 +341,7 @@ export async function terraformZone(
   const zone = opts.world.analysis.zones.find((z) => z.id === opts.zoneId);
   const trackUnlocked =
     opts.operation === "flatten_for_building" ||
-    opts.operation === "clear_trees" ||
+    opts.operation === "clear_trees" || opts.operation === "clear_plants" ||
     opts.operation === "fill_water";
   const before = zone && trackUnlocked ? countZoneBuildableTiles(grid, zone) : null;
 

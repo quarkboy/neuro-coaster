@@ -58,7 +58,11 @@ export function cleaningGraph(grid: TileGrid, rides: RideSummary[], guests?: Gue
     return p;
   }
   for (const t of grid.getReachablePathTiles(ignoreBanners)) {
-    if (t.owned || t.hasRights) visit(t.x, t.y, t);
+    if (!t.owned && !t.hasRights) continue;
+    // Reachability exposes upper decks as tile views. Use the original
+    // layer identity so traversing back to it cannot count a bin twice.
+    const tile = grid.get(t.x, t.y)!;
+    visit(t.x, t.y, tile.upperPaths?.find(p => p.pathZ === t.pathZ) ?? tile);
   }
   for (let i = 0; i < queue.length; i++) {
     const { p, layer } = queue[i];
@@ -345,4 +349,28 @@ export function cleaningCoverage(graph: Graph, staff: StaffSummary[], zones: Zon
     .sort((a, b) => b.missing - a.missing || b.weight - a.weight)
     .slice(0, 3);
   return { covered, total: graph.size, overlap, pressure };
+}
+
+/** Separate physical access from zone coverage. A sweeper can cross guest signs. */
+export function litterAccess(grid: TileGrid, guests: GuestsSummary, zones: ZoneSummary[]) {
+  const graph = cleaningGraph(grid, [], undefined, true);
+  const counts = { connected: 0, isolated: 0, offPath: 0 };
+  const areas = new Map<number,typeof counts>();
+  for (const p of guests.litter ?? []) {
+    const t = grid.get(p.x,p.y);
+    const z = p.z;
+    const matches = t?.hasPath && z !== undefined && [t,...(t.upperPaths ?? [])].some(l =>
+      z >= l.pathZ && z < l.pathZ + (l.pathSlopeDir === null ? 8 : 16));
+    const group = !matches ? "offPath" : graph.has(key(p)) ? "connected" : "isolated";
+    counts[group]++;
+    const zone = zones.find(a => sameSector(p,a));
+    if (!zone) continue;
+    const area = areas.get(zone.id) ?? {connected:0,isolated:0,offPath:0};
+    area[group]++;
+    areas.set(zone.id,area);
+  }
+  const rank = (group: "connected" | "isolated") => [...areas.entries()].filter(([,a])=>a[group])
+    .sort((a,b)=>b[1][group]-a[1][group]).slice(0,4).map(([id,a])=>"#"+id+" ("+a[group]+")").join(", ") || "none";
+  return "Litter by access: "+counts.connected+" connected, "+counts.isolated+" isolated paths, "+counts.offPath+
+    " without matching path height. Connected targets: "+rank("connected")+". Drop and return: "+rank("isolated")+".";
 }

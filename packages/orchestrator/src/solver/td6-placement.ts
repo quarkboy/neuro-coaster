@@ -149,6 +149,17 @@ export function td6TrackZIntervals(
   return map;
 }
 
+// Track placement itself can clear ordinary small scenery. Large scenery
+// (including multi-tile redwoods) requires a separate removal action.
+function autoClearable(tile: NonNullable<ReturnType<TileGrid["get"]>>) {
+  return tile.hasSmallScenery && !tile.features?.length && tile.spans?.every(s => s.kind === "small_scenery");
+}
+
+export function aboveScenery(grid: TileGrid, x: number, y: number, intervals: ZInterval[]) {
+  const objects = grid.spansAt(x, y).filter(s => s.kind === "small_scenery" || s.kind === "large_scenery");
+  return objects.length > 0 && objects.every(s => intervals.every(t => t.lowZ >= s.clearanceZ));
+}
+
 export interface Td6SitePlan {
   originZ: number;
   /** Lowest origin height at which the whole design clears the terrain. */
@@ -187,9 +198,10 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY, s
   for (const piece of layout.pieces) {
     for (const pt of piece.tiles) {
       const t = grid.get(site.x + pt.x, site.y + pt.y);
-      if (!t || !t.owned) return null;
+      if (!t || (!t.owned && !t.hasRights)) return null;
       if (layout.generated && (t.hasScenery || t.hasTrack || t.hasEntrance || t.hasPath)) return null;
-      const req = (waterZ ?? effectiveGroundZ(t)) - pt.lowZ;
+      const ground = waterZ ?? effectiveGroundZ(t);
+      const req = (t.owned ? ground : Math.max(ground, t.surfaceZ + 24)) - pt.lowZ;
       if (req > requiredOriginZ) requiredOriginZ = req;
     }
   }
@@ -203,7 +215,7 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY, s
   const entGround = grid.get(site.x + relEntrance.x, site.y + relEntrance.y);
   const exitGround = grid.get(site.x + relExit.x, site.y + relExit.y);
   const clearHut = (tile: NonNullable<typeof entGround>) => waterZ === null
-    ? grid.isClearForBuilding(tile.x, tile.y, !layout.generated)
+    ? grid.isClearForBuilding(tile.x, tile.y, !layout.generated && autoClearable(tile))
     : tile.owned && !tile.hasScenery && !tile.hasTrack && !tile.hasEntrance && !tile.hasPath &&
       tile.waterHeight <= waterZ && groundTopZ(tile) <= waterZ;
   if (!entGround || !exitGround || !clearHut(entGround) || !clearHut(exitGround)) return null;
@@ -228,6 +240,12 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY, s
   if (layout.maze) minOriginZ = Math.ceil(minOriginZ / 16) * 16;
   for (const zOffset of requiredZ !== undefined ? [requiredZ - minOriginZ] : waterZ === null ? ORIGIN_Z_OFFSETS : [0]) {
     const originZ = minOriginZ + zOffset;
+    if (layout.pieces.some(piece => piece.tiles.some(pt =>
+      !grid.permits(grid.get(site.x + pt.x, site.y + pt.y)!, originZ + pt.lowZ, originZ + pt.highZ)))) continue;
+    if (layout.huts.some(h => {
+      const t = grid.get(site.x + h.x, site.y + h.y);
+      return !t || !grid.permits(t, originZ + h.z, originZ + h.z + 56);
+    })) continue;
     const entrance = placeHut(relEntrance, site, originZ);
     const exit = placeHut(relExit, site, originZ);
 
@@ -244,6 +262,13 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY, s
     const qStart = hutDoorstep(entrance);
     const eStart = hutDoorstep(exit);
     const trackZ = td6TrackZIntervals(layout, site, originZ);
+    // Saved track can pass above trees. Unknown scenery heights require
+    // a clear tile. A plant-free preview will price any necessary removals.
+    if (!layout.generated && layout.footprint.some(({ dx, dy }) => {
+      const x = site.x + dx, y = site.y + dy;
+      const tile = grid.get(x, y)!;
+      return tile.hasScenery && !autoClearable(tile) && !aboveScenery(grid, x, y, trackZ.get(tileKey(x, y))!);
+    })) continue;
     const hutKeys = layout.huts.map(h => tileKey(site.x + h.x, site.y + h.y));
     if (waterZ !== null && !layout.guided) {
       if (!boatCanReturn(grid, site, layout.rotation, layout.pieces.length, waterZ, [entrance, exit])) return null;
@@ -430,7 +455,10 @@ export function td6BuildPlan(
     baseZ: sitePlan.originZ,
     footprint,
     ride: { rideType: rideItem.rideType, rideObject: rideItem.objectIndex },
-    ...(!generated ? { design: { name: td6.name } } : {}),
+    ...(!generated ? {
+      design: { name: td6.name },
+      trackIntervals: td6TrackZIntervals(layout, site, sitePlan.originZ),
+    } : {}),
     steps,
     queueTiles: sitePlan.queue.length,
     exitTiles: sitePlan.exitPath.length,
@@ -438,6 +466,15 @@ export function td6BuildPlan(
 }
 
 /** Plans one design at one site and rotation; null if it does not fit or cannot be connected. */
+/** Huts are checked separately and must be on owned land. */
+function trackSiteClear(grid: TileGrid, origin: TileXY, layout: Td6Layout): boolean {
+  return layout.footprint.every(({dx, dy}) => {
+    const t = grid.get(origin.x + dx, origin.y + dy);
+    return t && (t.owned || t.hasRights) && !t.isParkEntrance && !t.hasEntrance && !t.hasTrack &&
+      !t.hasPath && (!layout.generated || !t.hasScenery) && !t.waterHeight;
+  });
+}
+
 export function planTd6At(
   grid: TileGrid,
   td6: TrackDesign,
@@ -449,7 +486,7 @@ export function planTd6At(
 ): BuildPlan | null {
   const layout = layoutTd6(td6, rotation, segmentsByType);
   if (!layout || layout.huts.length < 2) return null;
-  if (!layout.dock && !layout.footprint.every((m) => grid.isClearForBuilding(site.x + m.dx, site.y + m.dy, true))) {
+  if (!layout.dock && !trackSiteClear(grid, site, layout)) {
     return null;
   }
   const sitePlan = planTd6AtSite(grid, layout, site);
@@ -500,7 +537,7 @@ function* unrankedTd6Sites(
       accessDistance: distances ? ({ x, y }) =>
         distances[(y + door.y) * grid.width + x + door.x] ?? -1 : undefined,
       tileMask: layout.footprint,
-      allowScenery: !layout.generated,
+      allowScenery: false,
       acceptsFootprint: layout.dock
         ? (origin) => {
             const water = waterLevel(grid, origin, layout);
@@ -514,7 +551,7 @@ function* unrankedTd6Sites(
                 d?.owned && !d.hasScenery && d.surfaceZ <= water && water - d.surfaceZ <= DEFAULT_PATH_HEIGHT - LAND_STEP_Z;
             });
           }
-        : undefined,
+        : origin => trackSiteClear(grid, origin, layout),
       maxRelief: "kind" in td6 && !layout.dock ? 48 : undefined,
       existingRides: ctx.existingRides,
       rideType: rideItem.rideType,

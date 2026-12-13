@@ -26,6 +26,10 @@ export interface TrackHead {
 
 /** One tile a piece occupies, with the Z range it blocks. */
 export interface PieceTile {
+  /** Sequence boundaries survive flattening several elements into one macro. */
+  continuation?: boolean;
+  onlyAboveGround?: boolean;
+  onlyUnderwater?: boolean;
   /** Tile coordinates. */
   x: number;
   y: number;
@@ -56,10 +60,13 @@ export function advanceHead(
   // the vehicle clearance, including the 8-unit transition to/from flat.
   const rise = seg.type >= TrackElemType.UP_25 && seg.type <= TrackElemType.DOWN_25_TO_FLAT
     ? Math.abs(seg.endZ - seg.beginZ) : 0;
-  const tiles: PieceTile[] = seg.elements.map((el) => {
+  const tiles: PieceTile[] = seg.elements.map((el, sequence) => {
     const off = rotateXY(el.x, el.y, placeDir);
     const lowZ = placeZ + el.z;
     return {
+      ...(sequence ? { continuation: true } : {}),
+      ...(seg.onlyAboveGround ? { onlyAboveGround: true } : {}),
+      ...(seg.onlyUnderwater ? { onlyUnderwater: true } : {}),
       x: worldToTile(head.x + off.x),
       y: worldToTile(head.y + off.y),
       lowZ,
@@ -115,6 +122,7 @@ export function translatePiece(piece: WalkedPiece, dxTiles: number, dyTiles: num
     z: piece.z + dz,
     direction: piece.direction,
     tiles: piece.tiles.map((t) => ({
+      ...t,
       x: t.x + dxTiles,
       y: t.y + dyTiles,
       lowZ: t.lowZ + dz,

@@ -617,6 +617,49 @@ test("live decoration can repaint, replace and remove its own props and refuses 
   });
 });
 
+test("targeted tree clearing skips mixed, unknown, protected and distant scenery", () => {
+  const grid = makeParkGrid(32, 32);
+  const world = makeStubWorld();
+  world.analysis.zones = [
+    { id: 1, name: "West", centerX: 16, centerY: 16, rideIds: [], buildableTiles: 100, trafficScore: 0 },
+  ];
+  const plant = (x: number) => ({
+    ...grid.get(x, 16)!, hasSmallScenery: true, hasScenery: true, smallSceneryIndices: [2],
+  });
+  grid.applyTiles([
+    plant(16), { ...plant(17), smallSceneryIndices: [2, 8] }, { ...plant(18), hasPath: true },
+    { ...plant(19), hasTrack: true }, plant(20), { ...plant(15), smallSceneryIndices: [] },
+    { ...plant(14), wallEdges: 2 }, { ...plant(13), hasEntrance: true },
+  ]);
+  const opts = { zoneId: 1, operation: "clear_trees" as const, plantFocus: { x: 16, y: 16 } };
+  assert.equal(planTerraformZone(grid, SAMPLE_SURFACES, world, opts).steps.length, 0);
+  const plan = planTerraformZone(grid, SAMPLE_SURFACES, world, { ...opts, plants: { features: [], smallScenery: [{ name:"Tree", identifier:"tree", index:2, type:"small_scenery" }] } });
+  assert.deepEqual(plan.tiles, [{ x: 16, y: 16 }]);
+});
+
+test("focused clearing removes one overlapping large tree and preserves a neighbouring landmark", () => {
+  const grid = makeParkGrid(32, 32);
+  const world = makeStubWorld();
+  world.analysis.zones = [
+    { id: 1, name: "West", centerX: 16, centerY: 16, rideIds: [], buildableTiles: 100, trafficScore: 0 },
+  ];
+  const tree = { type: "large_scenery" as const, x: 12, y: 16, object: 7, owned: false, direction: 0,
+    z: 112, primaryColour: 0, secondaryColour: 0, tertiaryColour: 0 };
+  const tower = { ...tree, x: 16, object: 8 };
+  grid.applyTiles([tree, tower].map(f => ({ ...grid.get(f.x, f.y)!, features: [f], hasScenery: true })));
+  const obj = { type: "large_scenery", index: 7, identifier: "rct2ww.scenery_large.ovrgrwnt", name: "Old Overgrown Tree",
+    footprint: [0, 32].map(x => ({ x, y: 0, z: 0, corners: 15, zClearance: 255 })) };
+  const opts = { zoneId: 1, operation: "clear_trees" as const,
+    plants: { smallScenery: [], features: [obj, { ...obj, index: 8, identifier: "example.tower" }] } };
+  assert.equal(planTerraformZone(grid, SAMPLE_SURFACES, world, opts).steps.length, 0);
+  const plan = planTerraformZone(grid, SAMPLE_SURFACES, world, { ...opts, plantFocus: { x: 16, y: 16 } });
+  assert.equal(plan.steps.length, 1);
+  assert.equal(plan.steps[0]?.call.action, "largesceneryremove");
+  assert.deepEqual(plan.steps[0]?.call.expectedFeature, tree);
+  const sector = planTerraformZone(grid, SAMPLE_SURFACES, world, { ...opts, operation: "clear_plants" });
+  assert.deepEqual(sector.steps.map(s => s.call.expectedFeature?.object), [7]);
+});
+
 test("planTerraformZone plans protected clear_trees, flatten, raise_hill, dig_lake, fill_water, and paint_ground", () => {
   const grid = makeParkGrid(32, 32);
   grid.applyTiles([
@@ -670,6 +713,8 @@ test("planTerraformZone plans protected clear_trees, flatten, raise_hill, dig_la
   assert.equal(lake.followUpSteps[0]?.call.action, "waterraise");
 
   const filled = planTerraformZone(grid, SAMPLE_SURFACES, world, { zoneId: 1, operation: "fill_water" });
+  assert.equal(countZoneBuildableTiles(grid, world.analysis.zones[0]!).drainableTiles, filled.steps.length);
+  assert.equal(countZoneBuildableTiles(sunken, world.analysis.zones[0]!).drainableTiles, 0);
   assert.equal(filled.steps.length, 1);
   assert.equal(filled.steps[0]?.call.action, "waterlower");
 

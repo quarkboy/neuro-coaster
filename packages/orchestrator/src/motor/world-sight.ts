@@ -1,7 +1,6 @@
 import {
   tileKey,
   worldToTile,
-  type MotorListItem,
   type MotorPickResult,
   type MotorSeeThrough,
   type MotorWindowKind,
@@ -12,8 +11,8 @@ import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
 import { distance, MOTOR_TIMING, panDurationMs } from "./trajectories.ts";
 
-/** Real milliseconds the game is given to react to a click (view menu, rotation). */
-const REACT_MS = 2500;
+import { hoverItem, REACT_MS, UiFlowError } from "./ui-gestures.ts";
+
 /** Default view-turn budget before falling back to see-through options. */
 const DEFAULT_MAX_TURNS = 4;
 
@@ -60,8 +59,7 @@ export const SEE_THROUGH_FOR: Record<string, readonly MotorSeeThrough[]> = {
   footpath: ["paths"],
 };
 
-/** Thrown inside a gesture when the game's windows cannot reach what the flow needs. */
-export class UiFlowError extends Error {}
+export { UiFlowError };
 
 export interface WorldSightConfig {
   keepOpen?: ReadonlySet<MotorWindowKind>;
@@ -381,14 +379,17 @@ export class WorldSight {
       const open = await engine.waitFor(async () => (await engine.uiState())?.dropdown ?? null, REACT_MS, signal);
       const entry = open ? await engine.locate({ kind: "dropdown", viewOption: option }) : null;
       if (!entry) return false;
-      await this.hoverItem(entry, signal);
+      await hoverItem(engine, entry, signal);
       await engine.wait(MOTOR_TIMING.readPauseMs / 4, signal);
     } finally {
       await engine.cursorAction("release", {}).catch(() => {});
     }
-    const done = await engine.waitFor(async () => ((await isOn()) === on ? true : null), REACT_MS, signal);
+    // A construction ghost may immediately override the toolbar. Hand
+    // control back promptly so the builder can resolve that conflict.
+    const timeout = option === "underground" ? 350 : REACT_MS;
+    const done = await engine.waitFor(async () => ((await isOn()) === on ? true : null), timeout, signal);
     if (done !== true) return false;
-    if (on && this.seeThrough.indexOf(option) < 0) this.seeThrough.push(option);
+    if (on && option !== "underground" && this.seeThrough.indexOf(option) < 0) this.seeThrough.push(option);
     forget();
     return true;
   }
@@ -401,25 +402,5 @@ export class WorldSight {
     for (const option of this.seeThrough.splice(0)) {
       await this.setSeeThrough(option, false, s).catch(() => false);
     }
-  }
-
-  private async hoverItem(item: MotorListItem, signal: AbortSignal): Promise<void> {
-    if (
-      !item.visible ||
-      item.left === undefined ||
-      item.top === undefined ||
-      item.right === undefined ||
-      item.bottom === undefined
-    ) {
-      throw new UiFlowError("list entry is not on screen");
-    }
-    await this.engine.moveCursor(
-      {
-        x: Math.round((item.left + item.right) / 2),
-        y: Math.round((item.top + item.bottom) / 2),
-      },
-      { targetWidth: Math.min(item.right - item.left, item.bottom - item.top) + 1 },
-      signal,
-    );
   }
 }

@@ -1,3 +1,5 @@
+import { DEFAULT_PATH_HEIGHT, pathCost, pathHeuristic } from "./path-scoring.ts";
+export { DEFAULT_PATH_HEIGHT, distancesToPaths } from "./path-scoring.ts";
 import {
   CLEARANCE_Z,
   DIR_DELTAS,
@@ -7,8 +9,9 @@ import {
   reverseDir,
   tileToWorld,
   type EngineActionCall,
+  type PathLayer,
 } from "@neuro-coaster/protocol";
-import { groundTopZ, type SimulatedPathStep, type TileGrid } from "../world/tile-grid.ts";
+import { groundTopZ, terrainBand, volumeFree, type SimulatedPathStep, type TileGrid } from "../world/tile-grid.ts";
 
 export interface PathEndpoint {
   x: number;
@@ -49,6 +52,8 @@ export interface PathPlanOptions {
   blockedZIntervals?: Map<string, ZInterval[]>;
   /** When true, requires `start` tile to be a flat (non-sloped) path tile (e.g., walk-up stall front). */
   requireFlatStart?: boolean;
+  /** Require a level landing at an explicit destination. */
+  requireFlatTarget?: boolean;
   /** Allow the first ramp from a dock to start exactly at water level. */
   dockStart?: boolean;
   /** When true, allows 0-tile queue if entrance doorstep is already an existing reachable regular footpath. */
@@ -78,21 +83,17 @@ interface SearchNode {
 }
 
 const LAND_STEP = LAND_STEP_Z;
-export const DEFAULT_PATH_HEIGHT = 64;
 
 /**
  * Computes the effective path height of an existing footpath tile when approached from `fromDir`.
  * Returns null if the existing tile cannot connect cleanly from that side.
  */
 function canConnectToExistingPath(
-  tile: NonNullable<ReturnType<TileGrid["get"]>>,
+  tile: PathLayer,
   curZ: number,
   moveDir: number,
-  isQueue: boolean,
 ): boolean {
-  if (!tile.hasPath) return false;
-  if (isQueue && tile.pathIsQueue) return false;
-  if (!isQueue && tile.pathIsQueue) return false;
+  if (tile.pathIsQueue) return false;
 
   if (tile.pathSlopeDir === null) {
     return tile.pathZ === curZ;
@@ -193,7 +194,7 @@ function pathTop(tile: NonNullable<ReturnType<TileGrid["get"]>>): number {
   return tile.pathZ + CLEARANCE_Z + (tile.pathSlopeDir === null ? 0 : LAND_STEP);
 }
 
-function canSupportPathAt(
+export function canSupportPathAt(
   grid: TileGrid,
   tx: number,
   ty: number,
@@ -208,18 +209,25 @@ function canSupportPathAt(
   dockRamp = false,
 ): boolean {
   const tile = grid.get(tx, ty);
-  if (!tile || !tile.owned) return false;
+  if (!tile) return false;
   if (blockedTiles?.has(`${tx},${ty}`)) return false;
-  if (tile.hasEntrance || tile.hasScenery) return false;
-  if (tile.hasPath && (!isQueue || baseZ < pathTop(tile))) return false;
-  if (tile.hasTrack && (!tile.spans || tile.spans.length === 0)) return false;
+  if (tile.isParkEntrance || baseZ > 248 * 8) return false;
 
   const sloped = uphillDir !== null;
   const pathLowZ = baseZ;
   const pathHighZ = baseZ + (sloped ? CLEARANCE_Z + LAND_STEP : CLEARANCE_Z);
-  if ((tile.hasPath || tile.hasTrack) && !grid.isZRangeFree(tx, ty, pathLowZ, pathHighZ)) {
-    return false;
+  if (!grid.permits(tile, pathLowZ, pathHighZ)) return false;
+  const buried = pathHighZ <= tile.surfaceZ;
+  if (!buried && (tile.hasEntrance || tile.hasScenery)) return false;
+  if (tile.hasPath) {
+    // Only a fully covered tunnel may pass under an existing path. Never
+    // interpret a crossing at another height as a connection to the midway.
+    const underpass = buried && pathHighZ <= tile.pathZ;
+    if (!underpass && ((!isQueue && (tile.owned || !tile.hasRights)) || baseZ < pathTop(tile))) return false;
   }
+  if (tile.hasTrack && !tile.spans?.some(s => s.kind === "track")) return false;
+  if (buried && tile.hasEntrance && !tile.spans?.some(s => s.kind === "entrance")) return false;
+  if (!volumeFree(tile, pathLowZ, pathHighZ)) return false;
   if (overlapsBlockedZ(blockedZIntervals, tx, ty, pathLowZ, pathHighZ)) {
     return false;
   }
@@ -227,7 +235,8 @@ function canSupportPathAt(
   // Only the first ramp out of a boat station can touch the water surface.
   const waterClearance = tile.waterHeight > 0 ? tile.waterHeight + (dockRamp ? 0 : LAND_STEP) : 0;
   const followsTerrain = sloped && tile.slope === RAMP_TERRAIN[uphillDir];
-  if (baseZ < Math.max(followsTerrain ? tile.surfaceZ : groundTopZ(tile), waterClearance)) return false;
+  const floor = Math.max(followsTerrain ? tile.surfaceZ : groundTopZ(tile), waterClearance);
+  if (terrainBand(tile, baseZ, pathHighZ, floor) === "blocked") return false;
   const maxTileZ = sloped ? baseZ + LAND_STEP : baseZ;
   if (maxTileZ - tile.surfaceZ > maxHeightAboveSurface) return false;
 
@@ -240,37 +249,6 @@ function canSupportPathAt(
     return false;
   }
   return true;
-}
-
-// The reachable path list is replaced when the grid changes. Share one
-// horizontal distance field across site searches against the same map.
-const accessDistances = new WeakMap<ReturnType<TileGrid["getReachablePathTiles"]>, Int32Array>();
-
-export function distancesToPaths(grid: TileGrid): Int32Array {
-  const paths = grid.getReachablePathTiles();
-  const cached = accessDistances.get(paths);
-  if (cached) return cached;
-  const distances = new Int32Array(grid.width * grid.height).fill(-1);
-  const queue = paths.slice();
-  for (const t of paths) distances[t.y * grid.width + t.x] = 0;
-  for (let i = 0; i < queue.length; i++) {
-    const t = queue[i]!;
-    for (const { dx, dy, dir } of DIR_DELTAS) {
-      const next = grid.get(t.x + dx, t.y + dy);
-      if (!next?.owned || next.hasPath || next.hasEntrance || next.hasScenery) continue;
-      const index = next.y * grid.width + next.x;
-      if (distances[index] !== -1 || grid.hasWallBetween(t.x, t.y, dir)) continue;
-      if (t.hasPath) {
-        if (t.pathSlopeDir !== null && (dir & 1) !== (t.pathSlopeDir & 1)) continue;
-        const z = t.pathZ + (dir === t.pathSlopeDir ? LAND_STEP : 0);
-        if (z < next.surfaceZ || z > next.surfaceZ + DEFAULT_PATH_HEIGHT) continue;
-      }
-      distances[index] = distances[t.y * grid.width + t.x]! + 1;
-      queue.push(next);
-    }
-  }
-  accessDistances.set(paths, distances);
-  return distances;
 }
 
 /**
@@ -297,7 +275,7 @@ export function findQueue(
     ? { ...first, baseZ: start.z, exitZ: start.z, slopeType: 0, slopeDirection: 0 }
     : first];
   const paths = grid.getReachablePathTiles().filter(p =>
-    Math.abs(p.pathZ - goalZ) <= LAND_STEP && Math.abs(p.x - start.x) + Math.abs(p.y - start.y) <= target + 1);
+    grid.permits(p, p.pathZ, pathTop(p)) && Math.abs(p.pathZ - goalZ) <= LAND_STEP && Math.abs(p.x - start.x) + Math.abs(p.y - start.y) <= target + 1);
   if (!paths.length) return direct;
   let best: PlannedPathTile[] = direct;
   let budget = 320;
@@ -313,9 +291,12 @@ export function findQueue(
     // (FootpathDisconnectQueueFromPath). Ramps cannot shed that connection.
     for (const { dx, dy, dir } of DIR_DELTAS) {
       if (requiredDir !== undefined && dir !== requiredDir) continue;
-      const next = grid.get(last.x + dx, last.y + dy);
-      if (!next?.hasPath || grid.hasWallBetween(last.x, last.y, dir) ||
-          !canConnectToExistingPath(next, z, dir, true)) continue;
+      const cell = grid.get(last.x + dx, last.y + dy);
+      if (!cell?.hasPath || grid.hasWallBetween(last.x, last.y, dir, z)) continue;
+      const next = cell.upperPaths?.length
+        ? paths.find(p => p.x === cell.x && p.y === cell.y && canConnectToExistingPath(p, z, dir)) ?? cell
+        : cell;
+      if (!canConnectToExistingPath(next, z, dir)) continue;
       if (z === goalZ && paths.includes(next) && (route.length >= target || route.length > best.length)) {
         best = route.slice();
       }
@@ -327,7 +308,7 @@ export function findQueue(
     for (const { dx, dy, dir } of DIR_DELTAS) {
       const x = last.x + dx, y = last.y + dy;
       if (requiredDir !== undefined && dir !== requiredDir) continue;
-      if (grid.hasWallBetween(last.x, last.y, dir)) continue;
+      if (grid.hasWallBetween(last.x, last.y, dir, z)) continue;
       if (route.some(p => p !== last && Math.abs(p.x - x) + Math.abs(p.y - y) <= 1)) continue;
       let distance = Infinity;
       for (const p of paths) distance = Math.min(distance, Math.abs(p.x - x) + Math.abs(p.y - y));
@@ -335,6 +316,7 @@ export function findQueue(
       const step = Math.sign(goalZ - z) * LAND_STEP;
       const rises = step ? [0, step] : [0];
       if (allowBridge && step <= 0) rises.push(LAND_STEP);
+      if (allowBridge && step >= 0) rises.push(-LAND_STEP);
       for (const dz of rises) {
         const exitZ = z + dz;
         const baseZ = Math.min(z, exitZ);
@@ -380,82 +362,42 @@ export function findQueue(
   return best;
 }
 
-/**
- * Terrain-aware 3D A* pathfinder on `TileGrid`.
- * Plans a path from `start` (e.g., tile adjacent to ride entrance/exit) to `targets`
- * or any existing regular footpath network tile.
- */
-export function findPath(
-  grid: TileGrid,
-  start: PathEndpoint,
-  targets: PathEndpoint[],
-  options: PathPlanOptions,
-): PlannedPathTile[] | null {
+/** Slope direction always points uphill, including when walking downhill.
+ * Keep the same tie-breaking order at the hut and in the rest of the search. */
+function pathTransitions(z: number, dir: number, flatCost: number) {
+  return [
+    { baseZ: z, exitZ: z, slopeType: 0, slopeDirection: 0, stepCost: flatCost },
+    { baseZ: z, exitZ: z + LAND_STEP, slopeType: 1, slopeDirection: dir, stepCost: 2.2 },
+    { baseZ: z - LAND_STEP, exitZ: z - LAND_STEP, slopeType: 1, slopeDirection: reverseDir(dir), stepCost: 2.2 },
+  ] as const;
+}
+
+/** null means blocked, an empty list means already connected at the doorstep. */
+function startNodes(grid: TileGrid, start: PathEndpoint, options: PathPlanOptions,
+  existingPaths: ReturnType<TileGrid["getReachablePathTiles"]>, reachableSet: ReadonlySet<string>,
+  heuristic: ReturnType<typeof pathHeuristic>): SearchNode[] | null {
   const maxHeightAboveSurface = options.maxHeightAboveSurface ?? DEFAULT_PATH_HEIGHT;
   const forbidWidePaths = options.forbidWidePaths ?? true;
-  const maxIterations = options.maxIterations ?? 6000;
-
-  const targetMap = new Map<string, PathEndpoint>();
-  for (const t of targets) {
-    targetMap.set(`${t.x},${t.y},${t.z}`, t);
-  }
-
-  const existingPaths = options.connectToAnyExistingPath ? grid.getReachablePathTiles() : [];
-  const reachableSet = new Set(existingPaths.map((p) => `${p.x},${p.y}`));
-  const heuristicTargets = targets.length > 0 ? targets : existingPaths.map((p) => ({ x: p.x, y: p.y, z: p.pathZ }));
-  if (heuristicTargets.length === 0) {
-    return null;
-  }
-
-  if (start.fromDir !== undefined) {
-    const startDelta = DIR_DELTAS.find((d) => d.dir === (start.fromDir! & 3));
-    if (startDelta && grid.hasWallBetween(start.x - startDelta.dx, start.y - startDelta.dy, start.fromDir)) {
-      return null;
-    }
-  }
-
-  // A nearby path behind a wall can draw the entire search into a dead end.
-  // Weight the walkable distance for long detours. The 3D search still checks
-  // every tile, slope, turn and connection before accepting a route.
-  const guidance = !options.isQueue && existingPaths.length && !targets.length &&
-    maxHeightAboveSurface === DEFAULT_PATH_HEIGHT ? distancesToPaths(grid) : null;
-  const distance = guidance?.[start.y * grid.width + start.x];
-  if (distance === -1 && !grid.get(start.x, start.y)?.hasPath) return null;
-  const detour = guidance && distance !== undefined && (options.dockStart || distance > 16);
-  const heuristic = (x: number, y: number, z: number): number => {
-    if (detour) {
-      const steps = guidance[y * grid.width + x]!;
-      if (steps >= 0) return 2.5 * steps;
-    }
-    let best = Infinity;
-    for (const t of heuristicTargets) {
-      const dist = Math.abs(t.x - x) + Math.abs(t.y - y) + Math.abs(t.z - z) / LAND_STEP;
-      if (dist < best) best = dist;
-    }
-    return best;
-  };
-
-  // Start tile itself may need to be placed (if empty) or already be a target/path.
-  const open = new Map<string, SearchNode>();
-  const closed = new Set<string>();
-  const nodes = new Map<string, SearchNode>();
-
-  const startTile = grid.get(start.x, start.y);
-  if (!startTile || !startTile.owned) return null;
+  const cell = grid.get(start.x, start.y);
+  if (!cell || (!cell.owned && !cell.hasRights)) return null;
+  const startTile = cell.upperPaths?.length
+    ? existingPaths.find(p => p.x === start.x && p.y === start.y && p.pathZ === start.z) ?? cell
+    : cell;
 
   const initNodes: SearchNode[] = [];
-  if (startTile.hasPath && !(options.isQueue && start.z >= pathTop(startTile))) {
+  if (startTile.hasPath && !((options.isQueue || (!cell.owned && cell.hasRights)) && start.z >= pathTop(startTile)) &&
+      !(start.z + CLEARANCE_Z <= Math.min(startTile.surfaceZ, startTile.pathZ))) {
     if (options.isQueue && !options.allowDirectQueueConnection) {
       return null;
     }
     if (!startTile.pathIsQueue && options.connectToAnyExistingPath) {
-      if (!reachableSet.has(`${start.x},${start.y}`)) {
+      if (!reachableSet.has(`${start.x},${start.y},${startTile.pathZ}`)) {
         return null;
       }
       const connectsFromHut = options.requireFlatStart
         ? startTile.pathSlopeDir === null && startTile.pathZ === start.z
         : start.fromDir !== undefined
-          ? canConnectToExistingPath(startTile, start.z, start.fromDir, false)
+          ? canConnectToExistingPath(startTile, start.z, start.fromDir)
           : startTile.pathSlopeDir === null && startTile.pathZ === start.z;
       if (connectsFromHut) {
         return [];
@@ -482,109 +424,74 @@ export function findPath(
       placedTile: null,
     });
   } else {
-    if (
-      canSupportPathAt(
-        grid,
-        start.x,
-        start.y,
-        start.z,
-        start.z,
-        null,
-        options.isQueue,
-        maxHeightAboveSurface,
-        forbidWidePaths,
-        options.blockedTiles,
-        options.blockedZIntervals,
-      )
-    ) {
-      const key = `${start.x},${start.y},${start.z},-1`;
-      initNodes.push({
-        key,
-        x: start.x,
-        y: start.y,
-        z: start.z,
-        requiredDir: null,
-        g: 1,
-        f: 1 + heuristic(start.x, start.y, start.z),
-        parentKey: null,
-        placedTile: {
-          x: start.x,
-          y: start.y,
-          baseZ: start.z,
-          exitZ: start.z,
-          slopeType: 0,
-          slopeDirection: 0,
-          isQueue: options.isQueue,
-        },
-      });
-    }
-
-    if (
-      !options.requireFlatStart && start.fromDir !== undefined &&
-      canSupportPathAt(
-        grid, start.x, start.y, start.z, start.z + LAND_STEP, start.fromDir,
+    const ramps = !options.requireFlatStart && start.fromDir !== undefined;
+    for (const tr of pathTransitions(start.z, start.fromDir ?? 0, 1)) {
+      if (tr.slopeType && !ramps) continue;
+      const dockRamp = options.dockStart && startTile.waterHeight === start.z && tr.exitZ > start.z;
+      if (!canSupportPathAt(
+        grid, start.x, start.y, tr.baseZ, tr.exitZ, tr.slopeType ? tr.slopeDirection : null,
         options.isQueue, maxHeightAboveSurface, forbidWidePaths,
-        options.blockedTiles, options.blockedZIntervals, options.dockStart && startTile.waterHeight === start.z,
-      )
-    ) {
-      const exitZ = start.z + LAND_STEP;
-      const requiredDir = start.fromDir;
+        options.blockedTiles, options.blockedZIntervals, dockRamp,
+      )) continue;
+      const requiredDir = tr.slopeType ? start.fromDir! : null;
       initNodes.push({
-        key: `${start.x},${start.y},${exitZ},${requiredDir}`,
-        x: start.x, y: start.y, z: exitZ, requiredDir,
-        g: 2.2, f: 2.2 + heuristic(start.x, start.y, exitZ), parentKey: null,
+        key: `${start.x},${start.y},${tr.exitZ},${requiredDir ?? -1}`,
+        x: start.x, y: start.y, z: tr.exitZ, requiredDir,
+        g: tr.stepCost, f: tr.stepCost + heuristic(start.x, start.y, tr.exitZ), parentKey: null,
         placedTile: {
-          x: start.x, y: start.y, baseZ: start.z, exitZ, slopeType: 1,
-          slopeDirection: requiredDir, isQueue: options.isQueue,
+          x: start.x, y: start.y, baseZ: tr.baseZ, exitZ: tr.exitZ,
+          slopeType: tr.slopeType, slopeDirection: tr.slopeDirection, isQueue: options.isQueue,
         },
       });
     }
+    if (!initNodes.length) return null;
+  }
+  return initNodes;
+}
 
-    if (
-      !options.requireFlatStart &&
-      start.fromDir !== undefined &&
-      canSupportPathAt(
-        grid,
-        start.x,
-        start.y,
-        start.z - LAND_STEP,
-        start.z - LAND_STEP,
-        reverseDir(start.fromDir),
-        options.isQueue,
-        maxHeightAboveSurface,
-        forbidWidePaths,
-        options.blockedTiles,
-        options.blockedZIntervals,
-      )
-    ) {
-      const exitZ = start.z - LAND_STEP;
-      const reqDir = start.fromDir;
-      const key = `${start.x},${start.y},${exitZ},${reqDir}`;
-      initNodes.push({
-        key,
-        x: start.x,
-        y: start.y,
-        z: exitZ,
-        requiredDir: reqDir,
-        g: 2.2,
-        f: 2.2 + heuristic(start.x, start.y, exitZ),
-        parentKey: null,
-        placedTile: {
-          x: start.x,
-          y: start.y,
-          baseZ: exitZ,
-          exitZ,
-          slopeType: 1,
-          slopeDirection: reverseDir(reqDir),
-          isQueue: options.isQueue,
-        },
-      });
-    }
+/**
+ * Terrain-aware 3D A* pathfinder on `TileGrid`.
+ * Plans a path from `start` (e.g., tile adjacent to ride entrance/exit) to `targets`
+ * or any existing regular footpath network tile.
+ */
+export function findPath(
+  grid: TileGrid,
+  start: PathEndpoint,
+  targets: PathEndpoint[],
+  options: PathPlanOptions,
+): PlannedPathTile[] | null {
+  const maxHeightAboveSurface = options.maxHeightAboveSurface ?? DEFAULT_PATH_HEIGHT;
+  const forbidWidePaths = options.forbidWidePaths ?? true;
+  const maxIterations = options.maxIterations ?? 6000;
 
-    if (initNodes.length === 0) {
+  const targetMap = new Map<string, PathEndpoint>();
+  for (const t of targets) {
+    targetMap.set(`${t.x},${t.y},${t.z}`, t);
+  }
+
+  const existingPaths = options.connectToAnyExistingPath ? grid.getReachablePathTiles().filter(p =>
+    p.owned || grid.permits(p, p.pathZ, pathTop(p))) : [];
+  const reachableSet = new Set(existingPaths.map(p => `${p.x},${p.y},${p.pathZ}`));
+  const heuristicTargets = targets.length > 0 ? targets : existingPaths.map((p) => ({ x: p.x, y: p.y, z: p.pathZ }));
+  if (heuristicTargets.length === 0) {
+    return null;
+  }
+
+  if (start.fromDir !== undefined) {
+    const startDelta = DIR_DELTAS.find((d) => d.dir === (start.fromDir! & 3));
+    if (startDelta && grid.hasWallBetween(start.x - startDelta.dx, start.y - startDelta.dy, start.fromDir, start.z)) {
       return null;
     }
   }
+
+  const heuristic = pathHeuristic(grid, start, heuristicTargets, options, targets.length === 0);
+  const initNodes = startNodes(grid, start, options, existingPaths, reachableSet, heuristic);
+  if (initNodes === null) return null;
+  if (!initNodes.length) return [];
+
+  const open = new Map<string, SearchNode>();
+  const closed = new Set<string>();
+  const nodes = new Map<string, SearchNode>();
 
   for (const n of initNodes) {
     open.set(n.key, n);
@@ -607,7 +514,7 @@ export function findPath(
 
     // Goal check: reached explicit target OR adjacent to existing path if connectToAnyExistingPath.
     const posKey = `${current.x},${current.y},${current.z}`;
-    if (targetMap.has(posKey)) {
+    if (targetMap.has(posKey) && (!options.requireFlatTarget || !current.placedTile?.slopeType)) {
       return reconstructPath(nodes, current);
     }
 
@@ -619,55 +526,25 @@ export function findPath(
           : DIR_DELTAS;
 
     for (const { dx, dy, dir } of dirs) {
-      if (grid.hasWallBetween(current.x, current.y, dir)) continue;
+      if (grid.hasWallBetween(current.x, current.y, dir, current.z)) continue;
       const nx = current.x + dx;
       const ny = current.y + dy;
       const nb = grid.get(nx, ny);
       if (!nb) continue;
 
       if (nb.hasPath) {
-        if (options.connectToAnyExistingPath && reachableSet.has(`${nx},${ny}`) &&
-            canConnectToExistingPath(nb, current.z, dir, options.isQueue)) {
+        const decks = nb.upperPaths?.length ? [nb, ...nb.upperPaths] : [nb];
+        if (options.connectToAnyExistingPath && decks.some(layer =>
+            reachableSet.has(`${nx},${ny},${layer.pathZ}`) &&
+            canConnectToExistingPath(layer, current.z, dir))) {
           return reconstructPath(nodes, current);
         }
         // A lower path is an obstacle in 3D, not a goal on this level.
-        if (!options.isQueue || current.z < pathTop(nb)) continue;
+        if (current.z + CLEARANCE_Z > Math.min(nb.surfaceZ, nb.pathZ) &&
+            ((!options.isQueue && (nb.owned || !nb.hasRights)) || current.z < pathTop(nb))) continue;
       }
 
-      // Candidate transitions into empty tile (nx, ny):
-      // 1) Flat at z = current.z
-      // 2) Uphill slope: baseZ = current.z, slopeDirection = dir, exitZ = current.z + 16
-      // 3) Downhill slope: baseZ = current.z - 16, slopeDirection = reverseDir(dir), exitZ = current.z - 16
-      const transitions: Array<{
-        baseZ: number;
-        exitZ: number;
-        slopeType: 0 | 1;
-        slopeDirection: number;
-        stepCost: number;
-      }> = [
-        {
-          baseZ: current.z,
-          exitZ: current.z,
-          slopeType: 0,
-          slopeDirection: 0,
-          stepCost: current.z > nb.surfaceZ ? 1.4 : 1.0,
-        },
-        {
-          baseZ: current.z,
-          exitZ: current.z + LAND_STEP,
-          slopeType: 1,
-          slopeDirection: dir,
-          stepCost: 2.2,
-        },
-        {
-          baseZ: current.z - LAND_STEP,
-          exitZ: current.z - LAND_STEP,
-          slopeType: 1,
-          slopeDirection: reverseDir(dir),
-          stepCost: 2.2,
-        },
-      ];
-
+      const transitions = pathTransitions(current.z, dir, current.z > nb.surfaceZ ? 1.4 : 1);
       for (const tr of transitions) {
         if (
           !canSupportPathAt(
@@ -695,9 +572,8 @@ export function findPath(
         const nextKey = `${nx},${ny},${tr.exitZ},${nextRequiredDir ?? -1}`;
         if (closed.has(nextKey)) continue;
 
-        const zIntervalPenalty =
-          options.blockedZIntervals?.has(`${nx},${ny}`) || grid.get(nx, ny)?.hasTrack ? 0.8 : 0;
-        const g = current.g + tr.stepCost + zIntervalPenalty;
+        const crossesTrack = options.blockedZIntervals?.has(`${nx},${ny}`) || nb.hasTrack;
+        const g = pathCost(current.g, tr.stepCost, !!crossesTrack, tr.baseZ < nb.surfaceZ);
         const existing = open.get(nextKey);
         if (!existing || g < existing.g) {
           const node: SearchNode = {

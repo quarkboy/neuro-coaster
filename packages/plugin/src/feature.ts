@@ -1,4 +1,4 @@
-import { rotateXY, worldToTile, type EngineActionCall, type EditActor, type SceneryFeature } from "@neuro-coaster/protocol";
+import { isLargeTree, rotateXY, worldToTile, type EngineActionCall, type EditActor, type SceneryFeature } from "@neuro-coaster/protocol";
 import { capturedAgent } from "./motor.ts";
 import { readWall } from "./wall.ts";
 
@@ -51,7 +51,10 @@ export function matchesFeature(call: EngineActionCall, agent?: string) {
   const { x, y, z, direction, type } = old;
   const toggle = call.action === "bannersetstyle" && type === "banner" && call.args.type === 2 &&
     call.args.parameter === (old.noEntry ? 0 : 1) && old.bannerId !== undefined && call.args.id === old.bannerId;
-  if (!agent || !old.owned || (old.noEntry && !toggle)) return false;
+  const clearing = call.clearLargeTree === true;
+  if (!agent || (!old.owned && !clearing) || (old.noEntry && !toggle)) return false;
+  if (clearing && (type !== "large_scenery" || call.action !== "largesceneryremove" || old.owned ||
+      context.getParkStorage().get(key(type, x, y, z, direction)))) return false;
   if (toggle) {
     // Checked by ID above and by coordinates and complete feature snapshot below.
   } else if (call.action === "signsetname" || call.action === "bannersetname") {
@@ -65,6 +68,7 @@ export function matchesFeature(call: EngineActionCall, agent?: string) {
   if (!(Object.keys(current) as (keyof SceneryFeature)[]).every(k => current[k] === old[k])) return false;
   if (el.type !== "large_scenery") return true;
   const obj = objectManager.getObject("large_scenery", el.object);
+  if (clearing && (!obj || !isLargeTree(obj.identifier))) return false;
   return !!obj && obj.tiles.every((t, i) => {
     const off = rotateXY(t.offset.x, t.offset.y, direction);
     return map.getTile(x + off.x / 32, y + off.y / 32).elements.some(e =>

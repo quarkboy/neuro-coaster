@@ -95,6 +95,7 @@ export interface StreamLaunchConfig {
   autoCamera: boolean;
   autoPauseOnModal: boolean;
   slowMaintenance: boolean;
+  allowParkOpening: boolean;
   coasterMode: SessionSettings["coasterMode"];
   motorSpeed: number;
   gameSpeed: GameSpeed;
@@ -496,7 +497,7 @@ export class SessionController implements ConsoleBackend {
     }
 
     const clean: Partial<SessionSettings> = {};
-    for (const key of ["chaosEnabled", "autoCamera", "hudVisible", "autoPauseOnModal", "slowMaintenance"] as const) {
+    for (const key of ["chaosEnabled", "autoCamera", "hudVisible", "autoPauseOnModal", "slowMaintenance", "allowParkOpening"] as const) {
       const value = patch[key];
       if (typeof value === "boolean") clean[key] = value;
     }
@@ -510,6 +511,7 @@ export class SessionController implements ConsoleBackend {
       const agentPatch: Partial<SessionSettings> = {};
       if (clean.chaosEnabled !== undefined) agentPatch.chaosEnabled = clean.chaosEnabled;
       if (clean.coasterMode) agentPatch.coasterMode = clean.coasterMode;
+      if (clean.allowParkOpening !== undefined) agentPatch.allowParkOpening = clean.allowParkOpening;
       if (clean.slowMaintenance !== undefined) agentPatch.slowMaintenance = clean.slowMaintenance;
       if (clean.autoPauseOnModal !== undefined) agentPatch.autoPauseOnModal = clean.autoPauseOnModal;
       if (Object.keys(agentPatch).length > 0) {

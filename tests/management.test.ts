@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { AdCampaignType, ClearableItemFlag, MOTOR_WINDOW_KINDS, PeepPickupType, TrackElemType, TrackPlaceFlag, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
+import { AdCampaignType, ClearableItemFlag, MOTOR_WINDOW_KINDS, PeepPickupType, RideMode, RideSetAppearanceType, RideSetSetting, TrackElemType, TrackPlaceFlag, type EngineActionCall, type MotorWindowKind } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import type { BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { PresenceDirector } from "../packages/orchestrator/src/director/presence-director.ts";
 import type { DirectorWorldView } from "../packages/orchestrator/src/world/world-view.ts";
 import { Choreographer } from "../packages/orchestrator/src/motor/choreographer.ts";
 import { findControl, renderWindowAudit, unexposedSettings, WINDOW_SPECS } from "../packages/orchestrator/src/motor/controls.ts";
+import { rideFlows } from "../packages/orchestrator/src/motor/management-rides.ts";
 import { MotorEngine } from "../packages/orchestrator/src/motor/engine.ts";
 import { MotorStage } from "../packages/orchestrator/src/motor/motor-stage.ts";
 import { moneyText, UiManagement } from "../packages/orchestrator/src/motor/ui-management.ts";
@@ -151,6 +152,16 @@ test("a mechanic is fired from their own window, found through the staff list", 
   assert.equal(game.staff[0].orders, 0b1101);
   assert.deepEqual(game.clicks.slice(-5), ["staff_list.tab_1", "staff_list.row", "staff.tab_2", "staff.checkbox_2", "staff.checkbox_4"]);
   await management.settle();
+});
+
+test("stopping research preserves mixed priorities through the funding dropdown", async () => {
+  const { game, management } = await setup();
+  const priorities = game.research.priorities = 0b0100100;
+  const result = await management.perform([call("parksetresearchfunding", { priorities, fundingAmount: 0 })], false);
+  assert.ok(result.results[0]?.ok);
+  assert.deepEqual(game.research, { priorities, funding: 0 });
+  assert.ok(game.clicks.includes("dropdown.None"));
+  assert.deepEqual(game.direct, []);
 });
 
 test("loan, entrance fee, research and marketing are set in their windows", async () => {
@@ -390,6 +401,7 @@ const PATCH_TABLES: Record<string, MotorWindowKind> = {
   RideConstruction: "ride_construction",
   Footpath: "footpath",
   Land: "land",
+  Rights: "land_rights",
   Water: "water",
   ClearScenery: "clear_scenery",
   Scenery: "scenery",
@@ -457,14 +469,25 @@ test("the audit says what Neuro can and cannot reach, and docs/window-audit.md i
   assert.equal(findControl("finances", "loan")?.sdk, "manage_finances.loan_delta_dollars");
   assert.equal(findControl("park", "price")?.sdk, "manage_finances.park_entry_fee_dollars");
 
+  for (const key of ["trains", "cars_per_train", "inspection_interval_dropdown"]) {
+    assert.match(findControl("ride", key)?.sdk ?? "", /service_ride/);
+  }
+  assert.match(findControl("staff", "pickup")?.sdk ?? "", /clean_litter/);
+  assert.equal(findControl("sign", "no_entry")?.action, "bannersetstyle");
+  assert.doesNotMatch(findControl("sign", "remove_sign")?.action ?? "", /bannersetstyle/);
+  assert.equal(findControl("scenery", "repaint")?.sdk, "decorate_area");
+  assert.match(findControl("ride", "mode_dropdown")?.sdk ?? "", /tune_coaster/);
+  assert.match(findControl("ride", "main_colour")?.sdk ?? "", /finish_coaster/);
   const gaps = unexposedSettings();
   const keysOf = (kind: MotorWindowKind): string[] => gaps.find((g) => g.window.kind === kind)?.controls.map((c) => c.key) ?? [];
   // Coded in the motor, waiting for an action: a few that matter.
-  for (const key of ["mode_dropdown", "trains", "inspection_interval_dropdown", "main_colour", "play_music", "simulate_light"]) {
+  for (const key of ["randomise_vehicle_colours", "play_music", "simulate_light"]) {
     assert.ok(keysOf("ride").includes(key), `ride.${key} is listed as not exposed`);
   }
   assert.ok(keysOf("staff").includes("checkbox_4"));
-  assert.ok(keysOf("new_campaign").includes("weeks"));
+  assert.match(findControl("new_campaign", "weeks")?.sdk ?? "", /campaign_weeks/);
+  assert.match(findControl("finances", "campaign_6")?.sdk ?? "", /ride_ads/);
+  assert.equal(findControl("research", "research_funding_dropdown")?.sdk, "manage_finances.research_funding");
   assert.ok(!keysOf("ride").includes("rename"), "exposed settings are not listed as gaps");
   assert.ok(!keysOf("ride").includes("trains_increase"), "a spinner is listed once, not three times");
 
@@ -538,7 +561,7 @@ test("MotorStage drives peeppickup pair through guest pickup and world click, wi
     const res = await stage.performActions(
       [
         call("peeppickup", { type: PeepPickupType.PICKUP, id: 9, x: -32768, y: 0, z: 0, playerId: 0 }),
-        call("peeppickup", { type: PeepPickupType.PLACE, id: 9, x: 192, y: 160, z: 14, playerId: 0 }),
+        call("peeppickup", { type: PeepPickupType.PLACE, id: 9, x: 208, y: 176, z: 14, playerId: 0 }),
       ],
       false,
     );
@@ -643,11 +666,6 @@ test("MotorStage performAreaSteps drives native clear_scenery, land, water, and 
       usesRide: false,
     },
     {
-      kind: "paint",
-      call: call("surfacesetstyle", { x1: 128, y1: 128, x2: 192, y2: 160, surfaceStyle: 1 }),
-      usesRide: false,
-    },
-    {
       kind: "furnish",
       call: call("footpathadditionremove", { x: 224, y: 160, z: 0 }),
       usesRide: false,
@@ -666,9 +684,7 @@ test("MotorStage performAreaSteps drives native clear_scenery, land, water, and 
   assert.equal(game.log.some((a) => a.action === "surfacesetstyle"), true, "expected square surfacesetstyle via land window");
   // Benches ran twice cleanly.
   assert.equal(game.log.filter((a) => a.action === "footpathadditionplace").length, 2);
-  // Unsupported / non-square actions fell back cleanly to direct execution.
-  assert.equal(game.direct.some((a) => a.action === "surfacesetstyle"), true);
-  assert.equal(game.direct.some((a) => a.action === "footpathadditionremove"), false);
+  assert.deepEqual(game.direct, []);
   assert.equal(game.log.filter(a => a.action === "footpathadditionremove").length, 1);
   // Tool windows should be closed after settle().
   await stage.settle();
@@ -1094,4 +1110,159 @@ test("a lost hire notification is reconciled with the roster before retrying", a
   assert.equal(result.results[0].data?.peep, game.staff[0].id);
   assert.equal(game.direct.length, 0);
   await management.settle();
+});
+
+test("a management fallback before the first window releases only its own capture", async () => {
+  const { game, engine, management } = await setup();
+  // No height hint means the motor cannot safely target the parcel.
+  const parcel = call("landbuyrights", { x1: 32, y1: 32, x2: 32, y2: 32, setting: 0 });
+  await management.perform([parcel], true);
+  assert.deepEqual(game.direct, [parcel]);
+  assert.deepEqual(game.openKinds(), []);
+  await management.settle();
+  assert.equal(game.captured, false);
+
+  await engine.capture(true);
+  await management.settle();
+  assert.equal(game.captured, true, "an unrelated operation owns the pointer");
+  await engine.capture(false);
+});
+
+test("a build stops clicking after losing capture and cannot release a later build's pointer", async () => {
+  const { game, engine } = await setup();
+  const stage = makeStageFrom(game, engine);
+  const path = call("footpathplace", { x: 160, y: 160, z: 112 });
+  const build = await stage.beginBuild({
+    kind: "path", label: "Path", site: { x: 5, y: 5 }, rotation: 0, baseZ: 112,
+    footprint: [{ x: 5, y: 5 }], steps: [{ kind: "path", call: path, usesRide: false }], queueTiles: 0, exitTiles: 0,
+  });
+  assert.ok(build);
+  assert.equal(game.captured, true);
+  const capture = engine.capture.bind(engine);
+  engine.capture = async enabled => enabled ? false : capture(false);
+  const ctx = { index: 0, total: 1 };
+  assert.equal(await build.step(0, path, ctx), null);
+  assert.equal(game.captured, false);
+  engine.capture = capture;
+  assert.equal(await build.step(0, path, ctx), null);
+  assert.deepEqual(game.clicks, []);
+  await build.end();
+
+  await engine.capture(true);
+  await build.end();
+  assert.equal(game.captured, true);
+  await engine.capture(false);
+});
+
+test("a lost pickup receipt never repeats pickup while the matching staff tool is armed", async () => {
+  const { game, engine } = await setup();
+  game.staff.push({ id: 12, type: 0, name: "Pat", orders: 1 });
+  const op = new UiOperator(engine, new Choreographer(engine, () => 0.5));
+  const notes: string[] = [];
+  const management = new UiManagement(op, game, (message) => notes.push(message));
+  const original = engine.uiState.bind(engine);
+  let held = false;
+  let pickups = 0;
+  engine.uiState = async () => {
+    const state = await original();
+    if (state && held) state.tool = { window: "staff", windowNumber: 12, key: "pickup", widget: 9 };
+    return state;
+  };
+  op.clickable = async () => true;
+  op.clickForAction = async () => {
+    pickups++;
+    held = true;
+    return null;
+  };
+  op.findInWorld = async () => null;
+  const calls = [
+    call("peeppickup", { type: PeepPickupType.PICKUP, id: 12, x: 0, y: 0, z: 0, playerId: 0 }),
+    call("peeppickup", { type: PeepPickupType.PLACE, id: 12, x: 64, y: 64, z: 0, playerId: 0 }),
+  ];
+  await management.perform(calls, true);
+  assert.equal(pickups, 1);
+  assert.deepEqual(game.direct, [calls[1]]);
+  assert.ok(notes.some((message) => message.includes("direct placement only")));
+  await management.settle();
+});
+
+test("draft launch tuning uses the menu row and raw operation value", async () => {
+  const { game, engine } = await setup();
+  game.rides.push({ id: 7, name: "Launch", price: [20, 0], status: 0, at: null, listPage: 0 });
+  const [ride] = await game.getRides();
+  assert.ok(ride);
+  ride.maintenance = { inspectionInterval: 2, reliability: 98, empty: true, departFlags: 0, minWait: 10, maxWait: 60 };
+  game.getRides = async () => [ride];
+  const op = new UiOperator(engine, new Choreographer(engine, () => 0.5));
+  const { serviceSetting } = rideFlows({ operator: op, link: game, note: () => {} });
+  const signal = new AbortController().signal;
+  const mode = RideMode.POWERED_LAUNCH;
+  op.inspect = async () => ({
+    kind: "ride", number: 7, x: 0, y: 0, width: 200, height: 200, page: 2,
+    rideModes: [0, mode], operationOption: 20,
+  });
+  op.chooseFromDropdown = async (_, id, key, row) => {
+    assert.deepEqual([id, key, row], [7, "mode_dropdown", { index: 1 }]);
+    return true;
+  };
+  const settingCall = (setting: number, value: number) => call("ridesetsetting", { ride: 7, setting, value });
+  const change = settingCall(RideSetSetting.MODE, mode);
+  const launch = settingCall(RideSetSetting.OPERATION, 22);
+  op.awaitAction = async () => ({ ...change, seq: 1, ok: true, cost: 0 });
+  assert.ok((await serviceSetting(change, signal))?.ok);
+  op.clickable = async () => true;
+  op.stepSpinner = async (_, id, key, clicks) => {
+    assert.deepEqual([id, key, clicks], [7, "mode_tweak_increase", 2]);
+    return { ...launch, seq: 2, ok: true, cost: 0 };
+  };
+  assert.ok((await serviceSetting(launch, signal))?.ok);
+  assert.equal(await serviceSetting(settingCall(RideSetSetting.MODE, 255), signal), null);
+});
+
+test("rectangular paint uses one exact direct edit without rounding up to a square brush", async () => {
+  const {game,engine} = await setup();
+  const stage = makeStageFrom(game, engine);
+  const steps: BuildStep[] = [
+    {
+      kind: "paint",
+      call: call("surfacesetstyle", { x1: 128, y1: 128, x2: 192, y2: 160, surfaceStyle: 1 }),
+      usesRide: false,
+    },
+  ];
+  const result = await stage.performAreaSteps(steps, true);
+  await stage.settle();
+  assert.equal(result.completedCount, 1);
+  assert.deepEqual(game.direct, [steps[0]!.call]);
+  assert.equal(game.captured, false);
+  assert.deepEqual(game.openKinds(), []);
+});
+
+test("a build theme uses the native palette order and skips unavailable colours", async () => {
+  const { game, engine } = await setup();
+  const op = new UiOperator(engine, new Choreographer(engine, () => 0.5));
+  const { buildSetting } = rideFlows({ operator: op, link: game, note: () => {} });
+  const signal = new AbortController().signal;
+  const state = await engine.uiState();
+  assert.ok(state);
+  engine.uiState = async () => ({ ...state, colourOrder: [8, 5, 2] });
+  op.inspect = async () => ({ kind: "ride", number: 7, x: 0, y: 0, width: 200, height: 200, page: 4 });
+  op.clickable = async () => true;
+  const colour = call("ridesetappearance", { ride: 7, type: RideSetAppearanceType.TRACK_COLOUR_MAIN, index: 0, value: 5 });
+  let clicks = 0;
+  op.chooseFromDropdown = async (_, id, key, row) => {
+    clicks++;
+    assert.deepEqual([id, key, row], [7, "main_colour", { index: 1 }]);
+    return true;
+  };
+  op.awaitAction = async (_, action, _signal, matches) => {
+    const entry = { ...colour, seq: 1, ok: true, cost: 0 };
+    assert.equal(action, colour.action);
+    assert.ok(matches?.(entry));
+    assert.equal(matches?.({ ...entry, args: { ...entry.args, ride: 8 } }), false);
+    return entry;
+  };
+  assert.ok((await buildSetting(colour, signal))?.ok);
+  op.clickable = async () => false;
+  assert.equal(await buildSetting(colour, signal), null);
+  assert.equal(clicks, 1);
 });

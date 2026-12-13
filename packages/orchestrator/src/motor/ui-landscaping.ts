@@ -509,10 +509,10 @@ export class UiLandscaping {
           if (res.status !== "sent") throw new UiFlowError("Sign changed");
         };
         if (action === "bannersetstyle") {
+          if (feature.type !== "banner" || args.id !== id || args.type !== 2)
+            return fail("Expected a path banner for No Entry.");
           await check();
-          // Widget 5 is NO_ENTRY in Banner.cpp. The shared sign window
-          // exposes it under the regular sign widget name in this motor.
-          await op.click("sign", id, "remove_sign", signal);
+          await op.click("sign", id, "no_entry", signal);
         } else if (rename) {
           await op.click("sign", id, "rename", signal);
           await op.typeAndConfirm(String(args.name), signal, check);

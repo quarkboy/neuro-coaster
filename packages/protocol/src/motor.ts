@@ -70,6 +70,7 @@ export const MOTOR_WINDOW_KINDS = [
   "ride_prompt",
   "staff_fire_prompt",
   "land",
+  "land_rights",
   "water",
   "clear_scenery",
   "scenery",
@@ -164,6 +165,11 @@ export interface MotorWindowInfo {
   width: number;
   height: number;
   page: number;
+  /** Ride window controls, including counts while the trains are off the track. */
+  rideModes?: number[];
+  operationOption?: number;
+  numTrains?: number;
+  carsPerTrain?: number;
   /** Present from `motor_inspect_window`. */
   widgets?: Record<string, MotorWidgetInfo>;
 }
@@ -267,9 +273,11 @@ export interface MotorPlacementParams {
   z: number | null;
   /** Footpaths only: 0 for flat, or 4 + the slope direction. */
   pathSlope?: number;
+  /** Restore only this view flag if a construction tool or cancellation reset it. */
+  underground?: boolean;
 }
 
-export const MOTOR_SEE_THROUGH = ["rides", "vehicles", "vegetation", "scenery", "paths", "supports"] as const;
+export const MOTOR_SEE_THROUGH = ["underground", "rides", "vehicles", "vegetation", "scenery", "paths", "supports"] as const;
 export type MotorSeeThrough = (typeof MOTOR_SEE_THROUGH)[number];
 
 export interface MotorConstructionPreview {
@@ -345,7 +353,7 @@ export interface MotorUiState {
   /** Game speed, 1 (normal) to 4, or 8 for hyper speed. */
   speed: number;
   /** Land window state: current brush size and selected surface object index (`-1` when none). */
-  land?: { size: number; surface: number };
+  land?: { size: number; surface: number; x1?: number; y1?: number; x2?: number; y2?: number };
   errorOpen: boolean;
   placement: { z: number; pathSlope: number } | null;
 }

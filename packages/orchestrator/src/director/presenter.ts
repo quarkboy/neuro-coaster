@@ -1,9 +1,11 @@
+import { observePaths, worsened } from "./live/paths.ts";
+import { ruleBrief, ledger, challenge, pace, coasterGoal, coasterEntries } from "./scenario.ts";
 import { attendanceBrief, attendanceReport, retentionReport, marketingSummary } from "./attendance.ts";
 import { formatDollars } from "./currency.ts";
 export { formatDollars } from "./currency.ts";
 import { presentDraft } from "../coaster/guidance.ts";
 import {
-  RideType,
+  RideType, HEAT_CELL_TILES,
   THOUGHT_ITEM_NONE,
   worldToTile,
   type InventedRideInfo,
@@ -125,7 +127,9 @@ export function formatParkBrief(world: DirectorWorldView, previous?: Pick<ParkSn
   const { snapshot, rides, analysis, guests } = world;
   const lines = [
     `Park: ${snapshot.parkName} (${snapshot.parkOpen ? "OPEN" : "CLOSED"}) | ${formatDate(snapshot.date)}`,
-    `Cash: ${formatDollars(snapshot.cash)} (Loan: ${formatDollars(snapshot.bankLoan)}/${formatDollars(snapshot.maxBankLoan)}) | Rating: ${snapshot.rating}/999 | Guests: ${snapshot.guests}`,
+    ...(snapshot.rules ? [ruleBrief(snapshot)] : []),
+    ...(snapshot.attendance?.noMoney ? [] : [`Cash: ${formatDollars(snapshot.cash)} (Loan: ${formatDollars(snapshot.bankLoan)}/${formatDollars(snapshot.maxBankLoan)})`]),
+    `Rating: ${snapshot.rating}/999 | Guests: ${snapshot.guests}`,
     `Rides/Stalls: ${rides.length} | Weather: ${snapshot.weather.current} (${snapshot.weather.temperature}C)`,
     `Objective: ${snapshot.scenario.objectiveType} (status=${snapshot.scenario.status}) — ${objectiveProgress(snapshot)}`,
   ];
@@ -133,6 +137,8 @@ export function formatParkBrief(world: DirectorWorldView, previous?: Pick<ParkSn
     const delta = (n: number) => (n > 0 ? "+" : "") + n;
     lines.push(`Since last brief, rating ${delta(snapshot.rating - previous.rating)}, guests ${delta(snapshot.guests - previous.guests)}.`);
   }
+  if (world.pathWarning) lines.push(world.pathWarning);
+  if (world.operations?.length) lines.push(world.operations.length+" flagged rides or businesses. Inspect operations. "+world.operations[0]);
   const flow = attendanceBrief(snapshot);
   if (flow) lines.push(flow);
   if (guests.litter?.length) lines.push(litterBrief(world));
@@ -156,181 +162,59 @@ export function formatParkBrief(world: DirectorWorldView, previous?: Pick<ParkSn
     lines.push(`Scenery styles: ${world.availableSceneryStyles.join(", ")}`);
   }
   lines.push(
-    "Controls: start_build(category[, item_number]) builds gentle_ride, thrill_ride, shop_stall, facilities, custom_ride (non-coaster tracks, towers and mazes; design=draft starts live editing, design=? lists pieces), prebuilt_coaster, custom_coaster (optional sync_with_ride_id for dueling), transport_ride, or path_expansion; choose_site/finish_coaster accept color_theme.",
-    "Park ops: manage_staff (optional zone_id), manage_paths (inspect paths for detours), stop_work, manage_finances (loan, entry fee, research, ads incl. ride_voucher), update_ride, demolish_ride, furnish_area, decorate_area, terraform_zone, focus_camera, inspect_park.",
+    "Controls: start_build(category[, item_number]) builds gentle_ride, thrill_ride, shop_stall, facilities, custom_ride (non-coaster tracks, towers and mazes; design=draft starts live editing, design=? lists pieces), prebuilt_coaster, custom_coaster (prefer_tunnels for hillside sites or sync_with_ride_id for dueling), transport_ride, or path_expansion; choose_site/finish_coaster accept color_theme.",
+    "Park ops: " + [
+      !snapshot.parkOpen && "open_park when ready",
+      "manage_land (survey before buying)", "manage_staff (optional zone_id)", "manage_paths (inspect paths for detours)", "stop_work",
+      snapshot.attendance?.noMoney ? "manage_finances (research only)" :
+        snapshot.rules?.ridePrices !== false && !snapshot.attendance?.marketingForbidden
+          ? "manage_finances (incl. ride_voucher)" : "manage_finances (inspect finances for rules)",
+      "update_ride", "service_ride", "demolish_ride", "furnish_area", "decorate_area",
+      !["forbidTreeRemoval", "forbidLandscapeChanges"].every(flag => snapshot.rules?.restrictions.includes(flag)) && "terraform_zone",
+      "focus_camera", "inspect_park",
+    ].filter(Boolean).join(", ") + ".",
   );
   return lines.join("\n");
 }
 
+function testWarnings(world: DirectorWorldView) {
+  return (world.overdueTests ?? []).map(id =>
+    `#${id} unrated for at least a game month. Inspect with service_ride for dispatch, access or a stalled train before building a replacement.`);
+}
+
+type InspectCatalog = { paths?: Awaited<ReturnType<typeof import("./live/paths.ts").listPaths>>; rows?: string[]; style?: string; search?: string };
+
 export function formatInspectReport(topic: InspectTopic, world: DirectorWorldView, requestedPage = 1,
-  catalog: { paths?: ReturnType<typeof import("../world/path-access.ts").pathAccess>; rows?: string[]; style?: string; search?: string } = {}): string {
-  const { snapshot, rides, guests, staff, research, analysis } = world;
+  catalog: InspectCatalog = {}): string {
+  const { snapshot, rides, research, analysis } = world;
 
   switch (topic) {
     case "attendance": return attendanceReport(snapshot);
     case "retention": return retentionReport(world, requestedPage);
-    case "paths": {
-      const paths = catalog.paths;
-      if (!paths) return "Path survey unavailable.";
-      const rows = [
-        ...paths.detours.map(d => `Close ${d.id} to exclude ${d.count} tiles with ${d.gates.length} signs at ${d.gates.map(g=>g.x+","+g.y).join(" / ")}.`),
-        ...paths.signed.map(s => `Reopen sign ${s.bannerId} at (${s.x},${s.y}).`),
-      ];
-      const page = paginate(rows,requestedPage,8);
-      return [`${paths.active} guest-accessible park path tiles, ${paths.physical-paths.active} behind signs. Staff ignore signs. Use manage_paths.`,
-        ...(rows.length ? page.slice : ["No long detours or owned closures found."]),
-        ...(page.totalPages > 1 ? [`Page ${page.page} of ${page.totalPages}.`] : [])].join("\n");
-    }
-    case "scenery": {
-      const { rows, style, search } = catalog;
-      const matches = (rows ?? []).filter(r => !search || r.toLowerCase().includes(search.toLowerCase()));
-      if (!matches.length) return "No unlocked scenery matches. Try another style or search.";
-      const p = paginate(matches, requestedPage, 10);
-      const next = "inspect_park " + JSON.stringify({topic, style, search, page: p.page + 1});
-      return ["Unlocked scenery. Use the ID after the dash with decorate_area, style auto and object_id.",
-        ...p.slice, pageFooter(next, p.page, p.totalPages, p.start, p.end, matches.length)].join("\n");
-    }
+    case "paths": return pathsReport(world, requestedPage, catalog);
+    case "scenery": return sceneryReport(requestedPage, catalog);
     case "finances":
       return [
         `Finances for ${snapshot.parkName}:`,
+        ...(snapshot.attendance?.noMoney ? ["No-money park."] : [
         `- Cash: ${formatDollars(snapshot.cash)}`,
         `- Bank loan: ${formatDollars(snapshot.bankLoan)} / max ${formatDollars(snapshot.maxBankLoan)}`,
         `- Park value: ${formatDollars(snapshot.parkValue)} | Company value: ${formatDollars(snapshot.companyValue)}`,
         `- Park entry fee: ${formatDollars(snapshot.entranceFee)}`,
+        ...ledger(snapshot),
         ...(snapshot.attendance ? [marketingSummary(snapshot.attendance)] : []),
+        ]),
+        ruleBrief(snapshot),
       ].join("\n");
 
-    case "guests": {
-      const lines = [
-        litterBrief(world),
-        `Guests in park: ${guests.totalInPark} (Navigation complaints: ${guests.lostCount}, estimated needs from bars — Hungry: ${guests.hungryCount}, Thirsty: ${guests.thirstyCount}, Toilet: ${guests.toiletCount}, Tired: ${guests.tiredCount}, Nauseous: ${guests.nauseousCount})`,
-      ];
-      if (guests.topThoughts.length > 0) {
-        lines.push(
-          "Top thoughts: " +
-            guests.topThoughts
-              .slice(0, 5)
-              .map((t) => {
-                const rideName =
-                  t.item !== THOUGHT_ITEM_NONE && rideThoughts.has(t.type) ? rides.find((r) => r.id === t.item)?.name : undefined;
-                return rideName
-                  ? `${t.type} on "${rideName}" (${t.count})`
-                  : `${t.type} (${t.count})`;
-              })
-              .join(", "),
-        );
-      }
-      if (guests.sampleGuests.length > 0) {
-        lines.push(
-          "Sample guests: " +
-            guests.sampleGuests
-              .map((g) => `#${g.id} "${g.name}"${g.isLost ? " [navigation complaint]" : ""}${g.topThought ? ` (${g.topThought})` : ""}`)
-              .join("; "),
-        );
-      }
-      return lines.join("\n");
-    }
+    case "guests": return guestsReport(world);
 
-    case "rides": {
-      if (rides.length === 0) return "No rides or stalls built yet.";
-      const p = paginate(rides, requestedPage, INSPECT_LIST_PAGE_SIZE);
-      const lines = [
-        `Rides & Stalls (${rides.length}):`,
-        ...p.slice.map((r) => {
-          const price =
-            r.type === RideType.INFORMATION_KIOSK && r.price[0] !== undefined && r.price[1] !== undefined
-              ? `${formatDollars(r.price[0])}/${formatDollars(r.price[1])}`
-              : r.price[0] !== undefined
-                ? formatDollars(r.price[0])
-                : "$0";
-          const customerLabel =
-            r.classification === "stall"
-              ? "sales"
-              : r.classification === "facility"
-                ? "visitors"
-                : "riders";
-          const ein =
-            r.excitement > 0
-              ? ` | E=${(r.excitement / 100).toFixed(2)} I=${(r.intensity / 100).toFixed(2)} N=${(r.nausea / 100).toFixed(2)}`
-              : "";
-          const maintenance = r.brokenDown ? " BROKEN DOWN" + r.stations.map(({exit}) => {
-            if (!exit) return " (no exit)";
-            const x = worldToTile(exit.x), y = worldToTile(exit.y);
-            const ids = staff.filter(s => s.staffType === "mechanic" && (s.orders & 2) &&
-              (!s.patrol?.length || s.patrol.some(t => t.x === x && t.y === y))).map(s => "#" + s.id);
-            return ` exit (${x},${y}) covered by ${ids.join(",") || "none"}`;
-          }).join("") : "";
-          return `#${r.id} "${r.name}" [${r.classification}, ${r.status}]${maintenance} price=${price} profit=${formatDollars(r.totalProfit)} ${customerLabel}=${r.totalCustomers}${ein}`;
-        }),
-      ];
-      if (p.totalPages > 1) {
-        lines.push(
-          pageFooter(`inspect_park(topic="rides", page=${p.page + 1})`, p.page, p.totalPages, p.start, p.end, rides.length),
-        );
-      }
-      return lines.join("\n");
-    }
+    case "operations": return operationsReport(world, requestedPage);
+    case "rides": return ridesReport(world, requestedPage);
 
-    case "staff": {
-      const coverage = world.cleaning;
-      const report = world.sanitation;
-      const p = paginate(staff, requestedPage, INSPECT_LIST_PAGE_SIZE);
-      const lines = [
-        `Staff (${staff.length}):`,
-        ...(coverage ? [
-          `Handyman patrols cover ${coverage.covered}/${coverage.total} guest-accessible path tiles, ${coverage.overlap} shared. ${litterBrief(world)}`,
-          ...coverage.pressure.map(z=>`Zone #${z.id}: ${z.missing} uncovered, cleaning workload ${Math.round(z.weight)}.`),
-        ] : []),
-        ...(report?.hotspots.length || report?.persistent ? [
-          `${report.unassigned} persistent items outside sweeping patrols. Shared items count for each patrol.`,
-          ...report.hotspots.map(h => `Zone #${h.id} has ${h.count} items, e.g. at (${h.example.x},${h.example.y}).`),
-        ] : []),
-        ...p.slice.map(s => {
-          const x = worldToTile(s.x), y = worldToTile(s.y);
-          const tiles = s.patrol ?? [];
-          const outside = tiles.length && !tiles.some(t=>t.x===x && t.y===y);
-          const summary = `#${s.id} "${s.name}" (${s.staffType}) at tile (${x},${y})`;
-          if (s.staffType === "mechanic") return summary + (tiles.length ? " " + (s.patrolMode ?? "auto") + (outside ? " outside patrol" : "") : " roaming");
-          if (s.staffType !== "handyman") return summary;
-          const sectors = analysis.zones.filter(z=>tiles.some(t=>Math.floor(t.x/16)===Math.floor(z.centerX/16)
-            && Math.floor(t.y/16)===Math.floor(z.centerY/16))).map(z=>z.id);
-          const area = tiles.length ? `${s.patrolMode ?? "auto"}, ${tiles.length} tiles in zones ${sectors.join(",")}${outside?", outside patrol":""}` : "roaming";
-          const stats = report?.workers.get(s.id);
-          const recent = stats?.elapsed ? ` Recently, ${stats.sweeps} sweeps and ${stats.bins} bins.` : "";
-          const backlog = stats && tiles.length ? ` ${stats.persistent} persistent in patrol.` : "";
-          return `${summary} — ${area}.${backlog}${recent} Swept ${s.litterSwept??0}, bins emptied ${s.binsEmptied??0}, watered ${s.gardensWatered??0}.`;
-        }),
-      ];
-      if (p.totalPages > 1) {
-        lines.push(
-          pageFooter(`inspect_park(topic="staff", page=${p.page + 1})`, p.page, p.totalPages, p.start, p.end, staff.length),
-        );
-      }
-      return lines.join("\n");
-    }
+    case "staff": return staffReport(world, requestedPage);
 
-    case "research": {
-      const p = paginate(research.inventedRides, requestedPage, INSPECT_LIST_PAGE_SIZE);
-      const lines = [
-        `Research funding level: ${research.funding}/3 | Priorities: ${research.priorities.join(", ") || "none"}`,
-        `Invented rides (${research.inventedRides.length}): ${p.slice
-          .map((r) => `${r.name} [${r.category}]`)
-          .join(", ")}`,
-      ];
-      if (p.totalPages > 1) {
-        lines.push(
-          pageFooter(
-            `inspect_park(topic="research", page=${p.page + 1})`,
-            p.page,
-            p.totalPages,
-            p.start,
-            p.end,
-            research.inventedRides.length,
-          ),
-        );
-      }
-      return lines.join("\n");
-    }
+    case "research": return researchReport(world, requestedPage);
 
     case "scenario":
       return [
@@ -338,6 +222,10 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
         `Status: ${snapshot.scenario.status} | Objective: ${snapshot.scenario.objectiveType}`,
         `${formatDate(snapshot.date)} | Guests: ${snapshot.guests} | Rating: ${snapshot.rating}/999`,
         `Targets: ${objectiveProgress(snapshot)}`,
+        ...[ruleBrief(snapshot), pace(snapshot)].filter(Boolean),
+        ...challenge(snapshot, rides, research),
+        ...testWarnings(world),
+        ...(snapshot.scenario.objectiveType.startsWith("monthly") ? ledger(snapshot) : []),
         ...(snapshot.scenario.status === "inProgress" && snapshot.rating < (requiredRating(snapshot.scenario.objectiveType) ?? 0)
           ? [ratingAdvice(world)] : []),
       ].join("\n");
@@ -360,7 +248,7 @@ function formatZonesReport(
           `Zones (${zones.length}):`,
           ...p.slice.map(
             (z) =>
-              `#${z.id} ${z.name} at (${z.centerX},${z.centerY}) — buildable=${z.buildableTiles} tiles, traffic index=${z.trafficScore}, rides=[${z.rideIds.join(",")}]`,
+              `#${z.id} ${z.name} at (${z.centerX},${z.centerY}) — buildable=${z.buildableTiles} tiles${z.drainableTiles === undefined ? "" : ", drainable=" + z.drainableTiles}, traffic index=${z.trafficScore}, rides=[${z.rideIds.join(",")}]`,
           ),
         ];
   if (availableSceneryStyles && availableSceneryStyles.length > 0) {
@@ -436,19 +324,39 @@ export function formatCrisisPrompt(crisis: {
   ].join("\n");
 }
 
-export function formatCoasterBuilderState(raw: CoasterBuilderView, mode: "engineering" | "assisted" = "engineering"): string {
+export function formatCoasterBuilderState(raw: CoasterBuilderView, mode: "engineering" | "assisted" = "engineering", world?: DirectorWorldView): string {
   const draft = presentDraft(raw, mode);
   const lines: string[] = [
     `COASTER_BUILDER (step_id=${draft.stepId}) for "${draft.rideName}" (${draft.rideTypeName}, ${
       draft.isShuttle ? (draft.isClosed ? "SHUTTLE COMPLETE" : "CHOOSE LAUNCH SPIKE") : draft.isClosed ? "CIRCUIT CLOSED" : `OPEN ENDED, ${draft.distanceToStationTiles} tiles to station`
     }):`,
   ];
+  const goal = world && coasterGoal(world.snapshot);
+  if (goal && world) {
+    const count = new Set(coasterEntries(world).filter(r => r.qualifies).map(r => r.ride.operation!.objectIndex)).size;
+    lines.push(`Goal: ${count}/10 distinct open entries. Need excitement ≥${(goal.min / 100).toFixed(2)}` +
+      (goal.length ? ` and ≥${goal.length}m` : "") + ". Verify after testing.");
+    if (world.overdueTests?.length) lines.push(testWarnings(world)[0]!);
+    if ((world.sanitation?.persistent ?? 0) > 40) lines.push(litterBrief(world));
+  }
+  function shortfall(metres: number, excitement?: number) {
+    if (!goal) return "";
+    const gaps = [];
+    if (goal.length && metres < goal.length) gaps.push(`${goal.length - metres}m short`);
+    if (excitement === undefined) gaps.push("excitement unknown");
+    else if (excitement < goal.min) gaps.push(`${((goal.min - excitement) / 100).toFixed(2)} below excitement target`);
+    return gaps.length ? " · Estimate: " + gaps.join(", ") : "";
+  }
   if ("sim" in draft) {
     lines.push(
-      `Sections: ${draft.sectionCount} (${draft.pieceCount} pcs, ${draft.sim.rideLengthMeters}m) | Head: ${draft.headSpeedMph} mph, ${draft.headHeightFt >= 0 ? "+" : ""}${draft.headHeightFt}ft | Max speed: ${draft.sim.maxSpeedMph} mph`,
+      `Sections: ${draft.sectionCount} (${draft.pieceCount} pcs, ${draft.sim.rideLengthMeters}m${draft.sim.completedCircuit || (!draft.isClosed && draft.sim.reachedEnd) ? "" : " traveled, incomplete simulation"}) | Head: ${draft.headSpeedMph} mph, ${draft.headHeightFt >= 0 ? "+" : ""}${draft.headHeightFt}ft | Max speed: ${draft.sim.maxSpeedMph} mph`,
       `G-forces: +${draft.sim.maxPositiveG.toFixed(1)}G / ${draft.sim.minVerticalG.toFixed(1)}G vert, ${draft.sim.maxLateralG.toFixed(1)}G lat | Lift: ${draft.liftSpeedMph} mph | Trains: ${draft.numTrains}x${draft.numCarsPerTrain} | Mode: ${draft.mode}`,
     );
 
+    if (draft.isClosed && draft.sim.completedCircuit) {
+      const gap = shortfall(draft.sim.rideLengthMeters, draft.sim.ratings?.excitement);
+      if (gap) lines.push(gap.slice(3) + ". Consider tuning or undoing before finishing.");
+    }
     if (draft.sim.ratings) {
       const r = draft.sim.ratings;
       lines.push(
@@ -481,7 +389,9 @@ export function formatCoasterBuilderState(raw: CoasterBuilderView, mode: "engine
     lines.push(`Next Elements (call add_element(step_id=${draft.stepId}, choice=1..${draft.options.length})):`);
     for (const o of draft.options) {
       const warn = o.warning ? ` [WARN: ${o.warning}]` : "";
-      lines.push(`${o.choice}. ${o.label}${o.preview ? " — " + o.preview : ""}${warn}`);
+      const projection = "projected" in o && o.projected;
+      const estimate = projection ? ` · ~${projection.metres}m` + shortfall(projection.metres, projection.excitement) : "";
+      lines.push(`${o.choice}. ${o.label}${o.preview ? " — " + o.preview : ""}${estimate}${warn}`);
     }
   } else if (draft.isClosed) {
     lines.push(
@@ -491,5 +401,206 @@ export function formatCoasterBuilderState(raw: CoasterBuilderView, mode: "engine
     lines.push(`No forward elements available from here; call undo_elements or scrap_coaster.`);
   }
 
+  return lines.join("\n");
+}
+
+function pathsReport(world: DirectorWorldView, requestedPage: number, catalog: InspectCatalog): string {
+  const { guests } = world;
+  const paths = catalog.paths;
+  if (!paths) return "Path survey unavailable.";
+  const count = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
+  const options = paths.detours.map(d => ({d, near: observePaths(guests,d.cells).nearby}));
+  options.sort((a,b) => b.near - a.near || b.d.count - a.d.count);
+  // A large detour in a quiet corner may affect very few guests.
+  // Use only the same rounded heat cells available in the guest report.
+  const links = paths.links.map(link => {
+    const near = guests.heatCells.reduce((sum, cell) => {
+      const x = (cell.cellX + 0.5) * HEAT_CELL_TILES;
+      const y = (cell.cellY + 0.5) * HEAT_CELL_TILES;
+      return sum + (Math.hypot(x-link.fence.x,y-link.fence.y) <= 12 ? cell.navigation ?? 0 : 0);
+    },0);
+    return {link,near};
+  }).sort((a,b) => b.near-a.near);
+  const rows = [
+    ...links.map(({link:l,near}) => "from" in l ?
+      `Reconnect ${l.id} by removing one mesh fence at (${l.fence.x},${l.fence.y}), ${count(near,"nearby complaint")}. Two dead ends become a through path. Estimated walk to gate from farther end drops from ${l.from} to ${l.to} steps. No new tiles.` :
+      `Reconnect ${l.id} for ride #${l.ride} station ${l.station}. Remove one mesh fence at (${l.fence.x},${l.fence.y}) and reconnect existing paths. No new tiles.`),
+    ...paths.closures.map(c => {
+      const now = observePaths(guests,c.cells);
+      const advice = !c.weeks ? "Wait one game week before deciding." :
+        worsened(c.before,now) ? "Navigation worsened. Consider reopening." :
+        c.removable ? `Remove ${c.id} permanently (${c.removable} tiles) only if empty and no longer needed.` :
+        "Keep signs or reopen. Protected or changed paths.";
+      return `Reopen ${c.id} (${count(c.signs.length,"sign")}). Navigation complaints before → now: nearby ${c.before.nearby} → ${now.nearby}, park ${c.before.lost}/${c.before.total} → ${now.lost}/${now.total}. ${advice}`;
+    }),
+    ...options.map(({d,near}) => `Close ${d.id} (${d.kind}, ${count(near,"nearby complaint")}) to exclude ${d.count} tiles, ${count(d.junctions,"junction")}, ${count(d.deadEnds,"dead end")} with ${count(d.gates.length,"sign")} at ${d.gates.map(g=>g.x+","+g.y).join(" / ")}.`),
+    ...paths.repairs,
+    ...paths.signed.map(s => `Reopen sign ${s.bannerId} at (${s.x},${s.y}).`),
+  ];
+  const page = paginate(rows,requestedPage,8);
+  return [`${paths.active} guest-accessible park path tiles, ${paths.physical-paths.active} behind signs. Regular paths have ${paths.junctions} junctions and ${paths.deadEnds} dead ends. ${paths.core} protected route tiles. Nearby counts cover overlapping map cells. Staff ignore signs. Use manage_paths.`,
+    ...(rows.length ? page.slice : ["No eligible detours or owned closures found."]),
+    ...(page.totalPages > 1 ? [`Page ${page.page} of ${page.totalPages}.`] : [])].join("\n");
+}
+
+function sceneryReport(requestedPage: number, catalog: InspectCatalog): string {
+  const { rows, style, search } = catalog;
+  const matches = (rows ?? []).filter(r => !search || r.toLowerCase().includes(search.toLowerCase()));
+  if (!matches.length) return "No unlocked scenery matches. Try another style or search.";
+  const p = paginate(matches, requestedPage, 10);
+  const next = "inspect_park " + JSON.stringify({topic: "scenery", style, search, page: p.page + 1});
+  return ["Unlocked scenery. Use the ID after the dash with decorate_area, style auto and object_id.",
+    ...p.slice, pageFooter(next, p.page, p.totalPages, p.start, p.end, matches.length)].join("\n");
+}
+
+function guestsReport(world: DirectorWorldView): string {
+  const { rides, guests } = world;
+  const lines = [
+    litterBrief(world),
+    `Guests in park: ${guests.totalInPark} (Navigation complaints: ${guests.lostCount}, estimated needs from bars — Hungry: ${guests.hungryCount}, Thirsty: ${guests.thirstyCount}, Toilet: ${guests.toiletCount}, Tired: ${guests.tiredCount}, Nauseous: ${guests.nauseousCount})`,
+  ];
+  for (const need of ["hungry", "thirsty", "navigation"] as const) {
+    const hot = guests.heatCells.filter(c => c[need]).sort((a,b) => b[need]! - a[need]!).slice(0,3);
+    const centre = (c: number) => c * HEAT_CELL_TILES + HEAT_CELL_TILES / 2;
+    if (hot.length) lines.push(need + " clusters: " + hot.map(c =>
+      c[need] + " near (" + centre(c.cellX) + "," + centre(c.cellY) + ")").join(", "));
+  }
+  if (guests.topThoughts.length > 0) {
+    lines.push(
+      "Top thoughts: " +
+        guests.topThoughts
+          .slice(0, 5)
+          .map((t) => {
+            const rideName =
+              t.item !== THOUGHT_ITEM_NONE && rideThoughts.has(t.type) ? rides.find((r) => r.id === t.item)?.name : undefined;
+            return rideName
+              ? `${t.type} on "${rideName}" (${t.count})`
+              : `${t.type} (${t.count})`;
+          })
+          .join(", "),
+    );
+  }
+  if (guests.sampleGuests.length > 0) {
+    lines.push(
+      "Sample guests: " +
+        guests.sampleGuests
+          .map((g) => `#${g.id} "${g.name}"${g.isLost ? " [navigation complaint]" : ""}${g.topThought ? ` (${g.topThought})` : ""}`)
+          .join("; "),
+    );
+  }
+  return lines.join("\n");
+}
+
+function operationsReport(world: DirectorWorldView, requestedPage: number): string {
+  const rows = [...testWarnings(world), ...(world.operations ?? [])];
+  if (!rows.length) return "No ride exceptions observed.";
+  const p = paginate(rows, requestedPage, 8);
+  return ["Ride operations (" + rows.length + " flagged). Use service_ride to inspect or repair, update_ride to reopen.",
+    ...p.slice, pageFooter('inspect_park(topic="operations", page='+(p.page+1)+')',
+      p.page,p.totalPages,p.start,p.end,rows.length)].join("\n");
+}
+
+function ridesReport(world: DirectorWorldView, requestedPage: number): string {
+  const { rides, staff } = world;
+  if (rides.length === 0) return "No rides or stalls built yet.";
+  const p = paginate(rides, requestedPage, INSPECT_LIST_PAGE_SIZE);
+  const lines = [
+    `Rides & Stalls (${rides.length}):`,
+    ...p.slice.map((r) => {
+      const price =
+        r.type === RideType.INFORMATION_KIOSK && r.price[0] !== undefined && r.price[1] !== undefined
+          ? `${formatDollars(r.price[0])}/${formatDollars(r.price[1])}`
+          : r.price[0] !== undefined
+            ? formatDollars(r.price[0])
+            : "$0";
+      const customerLabel =
+        r.classification === "stall"
+          ? "sales"
+          : r.classification === "facility"
+            ? "visitors"
+            : "riders";
+      const ein =
+        r.excitement > 0
+          ? ` | E=${(r.excitement / 100).toFixed(2)} I=${(r.intensity / 100).toFixed(2)} N=${(r.nausea / 100).toFixed(2)}`
+          : "";
+      const maintenance = r.brokenDown ? " BROKEN DOWN" + r.stations.map(({exit}) => {
+        if (!exit) return " (no exit)";
+        const x = worldToTile(exit.x), y = worldToTile(exit.y);
+        const ids = staff.filter(s => s.staffType === "mechanic" && (s.orders & 2) &&
+          (!s.patrol?.length || s.patrol.some(t => t.x === x && t.y === y))).map(s => "#" + s.id);
+        return ` exit (${x},${y}) covered by ${ids.join(",") || "none"}`;
+      }).join("") : "";
+      return `#${r.id} "${r.name}" [${r.classification}, ${r.status}]${maintenance} price=${price} profit=${formatDollars(r.totalProfit)} ${customerLabel}=${r.totalCustomers}${ein}`;
+    }),
+  ];
+  if (p.totalPages > 1) {
+    lines.push(
+      pageFooter(`inspect_park(topic="rides", page=${p.page + 1})`, p.page, p.totalPages, p.start, p.end, rides.length),
+    );
+  }
+  return lines.join("\n");
+}
+
+function staffReport(world: DirectorWorldView, requestedPage: number): string {
+  const { staff, analysis } = world;
+  const coverage = world.cleaning;
+  const report = world.sanitation;
+  const p = paginate(staff, requestedPage, INSPECT_LIST_PAGE_SIZE);
+  const lines = [
+    `Staff (${staff.length}):`,
+    ...(world.litterAccess ? [world.litterAccess] : []),
+    ...(coverage ? [
+      `Handyman patrols cover ${coverage.covered}/${coverage.total} guest-accessible path tiles, ${coverage.overlap} shared. ${litterBrief(world)}`,
+      ...coverage.pressure.map(z=>`Zone #${z.id}: ${z.missing} uncovered, cleaning workload ${Math.round(z.weight)}.`),
+    ] : []),
+    ...(report?.hotspots.length || report?.persistent ? [
+      `${report.unassigned} persistent items outside sweeping patrols. Shared items count for each patrol.`,
+      ...report.hotspots.map(h => `Zone #${h.id} has ${h.count} items, e.g. at (${h.example.x},${h.example.y}).`),
+    ] : []),
+    ...p.slice.map(s => {
+      const x = worldToTile(s.x), y = worldToTile(s.y);
+      const tiles = s.patrol ?? [];
+      const outside = tiles.length && !tiles.some(t=>t.x===x && t.y===y);
+      const summary = `#${s.id} "${s.name}" (${s.staffType}) at tile (${x},${y})`;
+      if (s.staffType === "mechanic") return summary + (tiles.length ? " " + (s.patrolMode ?? "auto") + (outside ? " outside patrol" : "") : " roaming");
+      if (s.staffType !== "handyman") return summary;
+      const sectors = analysis.zones.filter(z=>tiles.some(t=>Math.floor(t.x/16)===Math.floor(z.centerX/16)
+        && Math.floor(t.y/16)===Math.floor(z.centerY/16))).map(z=>z.id);
+      const area = tiles.length ? `${s.patrolMode ?? "auto"}, ${tiles.length} tiles in zones ${sectors.join(",")}${outside?", outside patrol":""}` : "roaming";
+      const stats = report?.workers.get(s.id);
+      const recent = stats?.elapsed ? ` Recently, ${stats.sweeps} sweeps and ${stats.bins} bins.` : "";
+      const backlog = stats && tiles.length ? ` ${stats.persistent} persistent in patrol.` : "";
+      return `${summary} — ${area}.${backlog}${recent} Swept ${s.litterSwept??0}, bins emptied ${s.binsEmptied??0}, watered ${s.gardensWatered??0}.`;
+    }),
+  ];
+  if (p.totalPages > 1) {
+    lines.push(
+      pageFooter(`inspect_park(topic="staff", page=${p.page + 1})`, p.page, p.totalPages, p.start, p.end, staff.length),
+    );
+  }
+  return lines.join("\n");
+}
+
+function researchReport(world: DirectorWorldView, requestedPage: number): string {
+  const { research } = world;
+  const p = paginate(research.inventedRides, requestedPage, INSPECT_LIST_PAGE_SIZE);
+  const lines = [
+    `Research funding level: ${research.funding}/3 | Priorities: ${research.priorities.join(", ") || "none"}`,
+    `Invented rides (${research.inventedRides.length}): ${p.slice
+      .map((r) => `${r.name} [${r.category}]`)
+      .join(", ")}`,
+  ];
+  if (p.totalPages > 1) {
+    lines.push(
+      pageFooter(
+        `inspect_park(topic="research", page=${p.page + 1})`,
+        p.page,
+        p.totalPages,
+        p.start,
+        p.end,
+        research.inventedRides.length,
+      ),
+    );
+  }
   return lines.join("\n");
 }

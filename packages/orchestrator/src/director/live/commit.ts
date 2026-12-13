@@ -65,9 +65,9 @@ export async function commitBuildPlan(
     }
 
     const build = async (p: BuildPlan): Promise<BuildResult> => {
-      const { cash } = await ctx.client.getSnapshot();
+      const { cash, attendance } = await ctx.client.getSnapshot();
       return executeBuildPlan(ctx.client, withRideOptions(p, opts), ctx.stage, {
-        availableCash: cash,
+        availableCash: attendance?.noMoney ? undefined : cash,
         signal: opts.signal,
       });
     };
@@ -167,7 +167,7 @@ async function replanStationSite(ctx: LiveContext, site: CustomCoasterStationSit
 
 /** Tile rectangle a station site depends on: station, huts and planned paths, padded by one tile. */
 function stationSiteBounds(site: CustomCoasterStationSite): TileRect {
-  const tiles: TileXY[] = [...site.stationTiles, site.entrance, site.exit, ...site.queue, ...site.exitPath];
+  const tiles: TileXY[] = [...site.stationTiles, site.entrance, site.exit, ...site.queue, ...site.exitPath, ...(site.tunnel?.footprint ?? [])];
   return boundsOfTiles(tiles, 1)!;
 }
 

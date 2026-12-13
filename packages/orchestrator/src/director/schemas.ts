@@ -1,4 +1,4 @@
-import { AdCampaignType, ResearchCategoryBit } from "@neuro-coaster/protocol";
+import { type ParkSnapshot, AdCampaignType, ResearchCategoryBit } from "@neuro-coaster/protocol";
 import type { NeuroActionDef } from "../neuro/types.ts";
 import {
   COLOR_THEMES,
@@ -25,6 +25,7 @@ export type InspectTopic =
   | "retention"
   | "finances"
   | "guests"
+  | "operations"
   | "rides"
   | "staff"
   | "paths"
@@ -45,6 +46,7 @@ export type BuildCategory =
   | "path_expansion";
 
 export interface SchemaOptions {
+  rules?: ParkSnapshot["rules"];
   chaosEnabled?: boolean;
   sceneryStyles?: readonly string[];
 }
@@ -63,6 +65,7 @@ const INSPECT_TOPICS: InspectTopic[] = [
   "finances",
   "attendance", "retention",
   "guests",
+  "operations",
   "rides",
   "staff", "paths",
   "research",
@@ -87,10 +90,10 @@ const COASTER_MODES = ["continuous_circuit", "powered_launch", "reverse_incline"
 
 export const ACTION_MANAGE_PATHS: NeuroActionDef = {
   name: "manage_paths",
-  description: "Inspect paths first. Close a detour by ID with one-way no-entry banners, preserving the route back. Reopen one owned sign by its sign ID. Rebalance cleaners afterwards.",
+  description: "Inspect paths first. Close a detour by ID with one-way no-entry banners, preserving the route back. Reopen a whole closure by its ID or one owned sign by its sign ID. Remove permanently only by tested closure ID when clear. Reconnect a disconnected station by its fence ID. Rebalance cleaners afterwards.",
   schema: { type: "object", properties: {
-    action: { type: "string", enum: ["close", "reopen"] },
-    id: { type: "string", minLength: 1, maxLength: 16 },
+    action: { type: "string", enum: ["close", "reopen", "remove", "reconnect"] },
+    id: { type: "string", minLength: 1, maxLength: 40 },
   }, required: ["action", "id"], additionalProperties: false },
 };
 
@@ -128,6 +131,7 @@ export const ACTION_START_BUILD: NeuroActionDef = {
       page: { type: "integer", minimum: 1 },
       design: { type: "string", description: "custom_ride only. Use draft for live piece-by-piece construction, ? for the selected ride's pieces or supply your own sequence. Omit for the preset." },
       sync_with_ride_id: { type: "integer", minimum: 0 },
+      prefer_tunnels: { type: "boolean", description: "For a numbered custom_coaster without sync_with_ride_id, show stations with possible tunnel openings first. Falls back to ordinary sites." },
     },
     required: ["category"],
     additionalProperties: false,
@@ -166,7 +170,7 @@ export const ACTION_DEMOLISH_RIDE: NeuroActionDef = {
 export const ACTION_MANAGE_STAFF: NeuroActionDef = {
   name: "manage_staff",
   description:
-    "Hire staff with optional zone_id or fire by staff_id. For a handyman use staff_id with assign_patrol or expand_patrol and zone_id (main connected paths), clear_patrol to roam or auto_patrol to rebalance. Use preview_patrol with staff_id and zone_id before assigning, or rebalance_cleaners to redistribute automatic routes. For visible litter, clean_litter reuses a sweeping handyman (optional staff_id), hire_cleanup hires one new roaming handyman. Both repeatedly drop the same worker on up to 6 visible litter targets, optionally within zone_id. Mechanics support clear_patrol and auto_patrol. For a breakdown use dispatch_mechanic with ride_id and a covering staff_id to drop a mechanic by the exit. The game assigns the repair.",
+    "Hire staff with optional zone_id or fire by staff_id. For a handyman use staff_id with assign_patrol or expand_patrol and zone_id (main connected paths), clear_patrol to roam or auto_patrol to rebalance. Use preview_patrol with staff_id and zone_id before assigning, or rebalance_cleaners to redistribute automatic routes. For visible litter, clean_litter reuses a sweeping handyman (optional staff_id), hire_cleanup hires one new roaming handyman. Isolated path cleanup includes a return drop. Both repeatedly drop the same worker on up to 6 visible litter targets, optionally within zone_id. Mechanics support clear_patrol and auto_patrol. For a breakdown use dispatch_mechanic with ride_id and a covering staff_id to drop a mechanic by the exit. The game assigns the repair.",
   schema: {
     type: "object",
     properties: {
@@ -180,15 +184,57 @@ export const ACTION_MANAGE_STAFF: NeuroActionDef = {
   },
 };
 
+export const ACTION_SERVICE_RIDE: NeuroActionDef = {
+  name: "service_ride",
+  description: "Inspect operations first. Inspection minutes 10/20/30/45/60/120. Dispatch quick (any), balanced (half), full. Close and empty before trains, refurbishment or queue extension. Paths and refurbishment quote first unless max_cost_dollars is supplied. Station defaults to 0.",
+  schema: {
+    type: "object",
+    properties: {
+      ride_id: { type: "integer", minimum: 0 },
+      action: { type: "string", enum: ["inspect", "inspection", "dispatch", "trains", "refurbish", "repair_entrance", "repair_exit", "extend_queue"] },
+      minutes: { type: "integer", minimum: 10, maximum: 120 },
+      dispatch: { type: "string", enum: ["quick", "balanced", "full"] },
+      trains: { type: "integer", minimum: 1, maximum: 32 },
+      cars_per_train: { type: "integer", minimum: 1, maximum: 32 },
+      station: { type: "integer", minimum: 0, maximum: 3 },
+      max_cost_dollars: { type: "number", minimum: 0 },
+    },
+    required: ["ride_id", "action"], additionalProperties: false,
+  },
+};
+
+export const ACTION_MANAGE_LAND: NeuroActionDef = {
+  name: "manage_land",
+  description: "Survey space and quote adjoining parcels, optionally near zone_id. Buy one quote with max_cost_dollars, or cancel. Rights only permit crossings above or below ground.",
+  schema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["survey", "buy", "cancel"] },
+      zone_id: { type: "integer", minimum: 1 },
+      quote: { type: "integer", minimum: 1 },
+      max_cost_dollars: { type: "number", minimum: 0 },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+
+export const ACTION_OPEN_PARK: NeuroActionDef = {
+  name: "open_park",
+  description: "Open the park to guests when ready. The operator controls closing.",
+};
+
 export const ACTION_MANAGE_FINANCES: NeuroActionDef = {
   name: "manage_finances",
   description:
-    "Adjust bank loan (in dollars), park entry fee, research focus, or run an ad campaign (supply ride_id for ride_voucher).",
+    "Adjust bank loan (in dollars), park entry fee, research focus, or run an ad campaign (supply ride_id for ride_voucher or ride_ads).",
   schema: {
     type: "object",
     properties: {
       loan_delta_dollars: { type: "number" },
       park_entry_fee_dollars: { type: "number", minimum: 0, maximum: MAX_ENTRY_FEE_DOLLARS },
+      research_funding: { type: "integer", minimum: 0, maximum: 3 },
+      campaign_weeks: { type: "integer", minimum: 2, maximum: 6 },
       research_focus: { type: "string", enum: Object.keys(ResearchCategoryBit) },
       ad_campaign: { type: "string", enum: Object.keys(AdCampaignType) },
       ride_id: { type: "integer", minimum: 0 },
@@ -434,12 +480,14 @@ export const ACTION_DECORATE_AREA: NeuroActionDef = {
 export const ACTION_TERRAFORM_ZONE: NeuroActionDef = {
   name: "terraform_zone",
   description:
-    "Perform macro terraforming, tree clearing, water digging/filling, or ground painting in a park zone (protects existing paths, tracks, and entrances).",
+    "Check inspect_park zones for drainable tiles before fill_water. Use clear_plants for a whole zone of trees and shrubs, including multi-tile trees. Set budget_cap_dollars to limit spending. For clear_trees supply tile_x and tile_y to clear only vegetation within 3 tiles of a blocked site. Without coordinates clears all small scenery in the zone.",
   schema: {
     type: "object",
     properties: {
       zone_id: { type: "integer", minimum: 1 },
       operation: { type: "string", enum: [...TERRAFORM_OPERATIONS] },
+      tile_x: { type: "integer", minimum: 1 },
+      tile_y: { type: "integer", minimum: 1 },
       ground_style: { type: "string", enum: [...GROUND_STYLES] },
       budget_cap_dollars: BUDGET_CAP_SCHEMA,
     },
@@ -483,10 +531,10 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
     ACTION_FINISH_COASTER,
     ACTION_SCRAP_COASTER,
     ACTION_RESOLVE_EVENT,
-    ACTION_UPDATE_RIDE,
+    ACTION_UPDATE_RIDE, ACTION_SERVICE_RIDE,
     ACTION_DEMOLISH_RIDE,
     ACTION_MANAGE_STAFF,
-    ACTION_MANAGE_FINANCES,
+    ACTION_OPEN_PARK, ACTION_MANAGE_LAND, ACTION_MANAGE_FINANCES,
     ACTION_FURNISH_AREA,
     ...(opts.sceneryStyles?.length === 0 ? [] : [decorateAction]),
     ACTION_TERRAFORM_ZONE,
@@ -495,5 +543,34 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
   if (opts.chaosEnabled) {
     actions.push(ACTION_GUEST_ACTION);
   }
-  return actions;
+  const rules = opts.rules;
+  if (!rules) return actions;
+  const money = rules.gatePrice || rules.ridePrices;
+  return actions.flatMap(action => {
+    if (!action.schema) return [action];
+    const properties = { ...action.schema.properties };
+    let description = action.description;
+    if (action === ACTION_TERRAFORM_ZONE) {
+      const operations = TERRAFORM_OPERATIONS.filter(op => !rules.restrictions.includes(
+        (op === "clear_trees" || op === "clear_plants") ? "forbidTreeRemoval" : "forbidLandscapeChanges"));
+      if (!operations.length) return [];
+      properties.operation = { type: "string", enum: operations };
+    }
+    if (action === ACTION_MANAGE_FINANCES) {
+      if (!money) delete properties.loan_delta_dollars;
+      if (!rules.gatePrice) delete properties.park_entry_fee_dollars;
+      if (!money || rules.restrictions.includes("forbidMarketingCampaigns")) {
+        delete properties.ad_campaign;
+        delete properties.campaign_weeks;
+        delete properties.ride_id;
+      } else {
+        properties.ad_campaign = { type: "string", enum: Object.keys(AdCampaignType).filter(key =>
+          (rules.gatePrice || !["free_entry", "half_price"].includes(key)) &&
+          (rules.ridePrices || key !== "ride_voucher")) };
+      }
+      description = money ? "Set finances and research (funding 0 off to 3 maximum). Ads last 2–6 weeks. Supply ride_id for ride_ads or ride_voucher." : "Choose a research focus and funding level (0–3).";
+    }
+    if (!money || (action === ACTION_FINISH_COASTER && !rules.ridePrices)) delete properties.price_dollars;
+    return [{ ...action, description, schema: { ...action.schema, properties } }];
+  });
 }

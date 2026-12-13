@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The profile and log can contain private settings.
+umask 077
 
 # Configure and launch the dedicated `neuro-coaster` Gary profile on port 8000 (by default)
 # using OpenRouter + z-ai/glm-5.3. Never prints or modifies secrets outside the profile DB.
@@ -48,18 +50,17 @@ EOF
   esac
 done
 
+if ! [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( PORT > 65535 )); then
+  echo "Expected a port between 1 and 65535." >&2
+  exit 1
+fi
+
 profiles_root="$HOME/.local/share/gary-instances"
 store_rel="data/dev.govorunb.gary/localstorage/tauri_localhost_0.localstorage"
 target_store="$profiles_root/$PROFILE_NAME/$store_rel"
-evil_store="$profiles_root/evil-boom/$store_rel"
-main_store="$HOME/.local/share/dev.govorunb.gary/localstorage/tauri_localhost_0.localstorage"
-
-if [ -f "$evil_store" ]; then
-  seed_store="$evil_store"
-elif [ -f "$main_store" ]; then
-  seed_store="$main_store"
-else
-  echo "No seed Gary profile found at $evil_store or $main_store" >&2
+seed_store="${GARY_SEED_STORE:-$HOME/.local/share/dev.govorunb.gary/localstorage/tauri_localhost_0.localstorage}"
+if [ ! -f "$target_store" ] && [ ! -f "$seed_store" ]; then
+  echo "Set GARY_SEED_STORE to the Gary profile database to copy on first launch." >&2
   exit 1
 fi
 
@@ -69,16 +70,10 @@ if [ ! -x "$GARY_DIR/gary-instance.sh" ] || [ ! -x "$GARY_DIR/src-tauri/target/r
 fi
 
 if [ "$RESTART" -eq 1 ]; then
-  if [ -f "run/gary-$PORT.pid" ]; then
-    old_pid=$(cat "run/gary-$PORT.pid" 2>/dev/null || true)
-    if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
-      kill "$old_pid" 2>/dev/null || true
-    fi
-    rm -f "run/gary-$PORT.pid"
-  fi
+  # A PID from an earlier run can now belong to an unrelated process.
   if pids=$(pgrep -x gary || true); then
     for pid in $pids; do
-      if grep -qa "XDG_DATA_HOME=$profiles_root/$PROFILE_NAME" "/proc/$pid/environ" 2>/dev/null; then
+      if grep -Fzxq "XDG_DATA_HOME=$profiles_root/$PROFILE_NAME" "/proc/$pid/environ" 2>/dev/null; then
         kill "$pid" 2>/dev/null || true
       fi
     done

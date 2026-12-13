@@ -79,7 +79,7 @@ import type {
  * versions reject each other, so bump this on any change to the wire: a
  * method, an event, or a field of a params, result or payload type.
  */
-export const PROTOCOL_VERSION = 17 as const;
+export const PROTOCOL_VERSION = 19 as const;
 
 type NoParams = Record<string, never>;
 

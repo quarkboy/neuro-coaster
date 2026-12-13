@@ -1,5 +1,5 @@
 import {
-  StaffOrders, StaffType, describeEngineError,
+  StaffOrders, StaffType, describeEngineError, worldToTile,
   type LitterSummary, type StaffSummary, type ZoneSummary,
 } from "@neuro-coaster/protocol";
 import { cleaningGraph, key, sameSector } from "../../world/handyman.ts";
@@ -24,15 +24,20 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
   const grid = await ctx.world.getGrid();
   // Staff may cross one-way signs to reach visible litter.
   const graph = cleaningGraph(grid, [], undefined, true);
+  const returns = [...graph.values()].filter(p => p.easyDrop && !p.queue);
   const read = async () => (await ctx.client.getGuestsSummary()).litter ?? [];
   const targets = (await read()).flatMap(p => {
     if (p.observationId === undefined ||
-      p.z === undefined || (zone && !sameSector(p, zone)) || !graph.has(key(p))) return [];
-    const t = grid.get(p.x, p.y)!;
+      p.z === undefined || (zone && !sameSector(p, zone))) return [];
+    const t = grid.get(p.x, p.y);
+    if (!t?.hasPath || (!t.owned && !t.hasRights)) return [];
     // Peep placement needs the path's base Z, even on slopes and elevated paths.
     const z = p.z;
     const path = [t, ...(t.upperPaths ?? [])].find(l => z >= l.pathZ && z < l.pathZ + (l.pathSlopeDir === null ? 8 : 16));
-    return path ? [{ ...p, z: path.pathZ }] : [];
+    if (!path) return [];
+    const isolated = !graph.get(key(p))?.layers?.has(path);
+    if (isolated && (!t.owned || !returns.length)) return [];
+    return [{ ...p, z: path.pathZ, isolated }];
   });
   // On a new save all sightings tie. Prefer a busy patch over an isolated item.
   const counts = new Map<string, number>();
@@ -59,6 +64,7 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
   let drops = 0, attempts = 0, sweeps = 0;
   const cleared = new Set<number>();
   let note = "";
+  let returnTo: typeof returns[number] | undefined;
   try {
     // A rapid response hire must not repaint every other worker's patrol.
     if (hire) await ctx.client.setStaffPatrolMode(id, "roam");
@@ -72,8 +78,16 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
       const exists = (p: LitterSummary) => identity(p) === identity(target);
       if (!(await read()).some(exists)) continue;
       if ((await ctx.client.getSnapshot()).paused) { note = "Game paused."; break; }
+      // Do not strand a worker behind a missing section of path. Plan the
+      // return before pickup and keep it until a connected drop succeeds.
+      const home = target.isolated ? returnTo ?? returns.filter(p => allowed(member,p)).sort((a,b) => {
+        const distance = (p: typeof a) => Math.abs(p.x-worldToTile(member.x)) + Math.abs(p.y-worldToTile(member.y));
+        return distance(a)-distance(b);
+      })[0] : undefined;
+      if (target.isolated && !home) continue;
       attempts++;
       if (!(await moveStaff(ctx, member, target))) { note = "Some drops were blocked."; continue; }
+      returnTo = home;
       drops++;
       // Wait for a real sweep. A successful drop alone proves nothing.
       const until = Math.min(end, Date.now() + 3500);
@@ -90,6 +104,15 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
     sweeps = Math.max(0, (after?.litterSwept ?? initial) - initial);
   } catch (err) {
     note = "Cleanup interrupted. " + String(err);
+  }
+  if (returnTo) {
+    try {
+      const member = (await ctx.client.getStaff()).find(s => s.id === id && sweeper(s));
+      const returned = member && allowed(member,returnTo) && await moveStaff(ctx,member,returnTo);
+      note += returned ? " Returned to connected paths." : " Check worker location. Return drop blocked.";
+    } catch (err) {
+      note += " Return interrupted. Check worker location. " + String(err);
+    }
   }
   return { ok: hire || drops > 0, message: [
     (hire ? "Hired roaming handyman #" : "Handyman #") + id + ".",

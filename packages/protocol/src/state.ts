@@ -72,6 +72,18 @@ export interface AttendanceSummary {
 }
 
 export interface RetentionSummary {
+  navigation: {
+    lost: number;
+    exit: number;
+    destination: number;
+    targets: { id: number; count: number }[];
+    unhappy: number;
+    hungry: number;
+    thirsty: number;
+    wantHome: number;
+    unhappyHungry: number;
+    unhappyHome: number;
+  };
   unhappy: number;
   happy: number;
   noCash: number;
@@ -93,6 +105,25 @@ export interface ParkSnapshot {
   date: ParkDate;
   parkName: string;
   parkOpen: boolean;
+  rules?: {
+    gatePrice: boolean;
+    ridePrices: boolean;
+    restrictions: string[];
+    warningDays: number;
+  };
+  ledger?: {
+    gate?: number;
+    running?: number;
+    wages?: number;
+    marketing?: number;
+    interest?: number;
+    research?: number;
+    tickets: number;
+    shopSales: number;
+    shopStock: number;
+    foodSales: number;
+    foodStock: number;
+  }[];
   cash: number;
   bankLoan: number;
   maxBankLoan: number;
@@ -122,6 +153,15 @@ export interface RideSummary {
   totalProfit: number;
   totalCustomers: number;
   downtime: number;
+  maintenance?: {
+    inspectionInterval: number;
+    reliability: number;
+    empty: boolean;
+    departFlags: number;
+    minWait: number;
+    maxWait: number;
+  };
+  lengthMetres?: number;
   brokenDown?: boolean;
   crashed?: boolean;
   owner?: EditActor;
@@ -139,7 +179,8 @@ export interface RideSummary {
     queueMinutes?: number;
     hasEntrance: boolean;
     hasExit: boolean;
-    exit?: { x: number; y: number };
+    entrance?: { x: number; y: number; z: number; direction: number };
+    exit?: { x: number; y: number; z?: number; direction?: number };
   }>;
   /** How the ride is set up to run; what a simulation of it has to be given. */
   operation?: RideOperation;
@@ -219,6 +260,8 @@ export interface TileSummary extends PathLayer {
   waterHeight: number;
   owned: boolean;
   hasRights: boolean;
+  landForSale?: boolean;
+  rightsForSale?: boolean;
   hasPath: boolean;
   /** Connections above the lowest path, which remains the default summary. */
   upperPaths?: PathLayer[];
@@ -258,6 +301,9 @@ export interface GuestHeatCell {
   count: number;
   /** Guests here who are tired or nauseous, counted once. */
   needRest?: number;
+  hungry?: number;
+  thirsty?: number;
+  navigation?: number;
 }
 
 export interface SampleGuestInfo {
@@ -330,6 +376,8 @@ export interface ResearchSummary {
 
 /** Geometry of one track piece type, as returned by `context.getTrackSegment`. */
 export interface TrackSegmentInfo {
+  onlyAboveGround?: boolean;
+  onlyUnderwater?: boolean;
   type: number;
   beginZ: number;
   endZ: number;
@@ -362,6 +410,7 @@ export interface ZoneSummary {
   centerY: number;
   rideIds: number[];
   buildableTiles: number;
+  drainableTiles?: number;
   trafficScore: number;
 }
 

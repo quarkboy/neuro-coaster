@@ -1,4 +1,5 @@
 import {
+  CLEARANCE_Z,
   LAND_STEP_Z,
   RideMode,
   RideType,
@@ -8,7 +9,7 @@ import {
   type CoasterSimPieceInput,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
-import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
+import { terrainBand, volumeFree, type TileGrid } from "../world/tile-grid.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 
 /** Maximum absolute world Z allowed by OpenRCT2 `TrackPlaceAction` (`254 * kCoordsZStep`). */
@@ -69,6 +70,8 @@ export interface WalkedMacro {
 }
 
 export interface TrackClearanceOptions {
+  surfaceOnly?: boolean;
+  clearanceHeight?: number;
   /** Max allowed `highZ - cell.surfaceZ` in world Z units (`spec.maxHeight * LAND_STEP_Z`). */
   maxHeightAboveGroundZ?: number;
   /** Absolute maximum `highZ` in world Z units (defaults to `MAX_TRACK_WORLD_Z`). */
@@ -713,7 +716,7 @@ export function spansOverlap(a: ZSpan, b: ZSpan): boolean {
 }
 
 /**
- * Checks whether placing `tiles` on `grid` is owned, in-bounds, above terrain,
+ * Checks whether placing `tiles` on `grid` is owned, in-bounds, wholly clear of land,
  * below height limits, and free of collisions with `grid` spans and `occupiedSpans`.
  */
 export function isTrackFootprintClear(
@@ -723,25 +726,36 @@ export function isTrackFootprintClear(
   opts: TrackClearanceOptions = {},
 ): boolean {
   const maxAbsZ = opts.maxAbsZ ?? MAX_TRACK_WORLD_Z;
+  let previousUnderground = false;
 
   for (const t of tiles) {
     if (t.lowZ < 16 || t.highZ > maxAbsZ) return false;
     const cell = grid.get(t.x, t.y);
-    if (!cell || !cell.owned || cell.isParkEntrance) return false;
+    if (!cell || cell.isParkEntrance) return false;
+    const highZ = t.highZ + Math.max(0, (opts.clearanceHeight ?? CLEARANCE_Z) - CLEARANCE_Z);
+    if (!grid.permits(cell, t.lowZ, highZ)) return false;
 
+    let clearance = t;
     if (!opts.ignoreTerrain) {
-      const groundZ = effectiveGroundZ(cell);
-      if (t.lowZ < groundZ) return false;
+      const band = terrainBand(cell, t.lowZ, highZ);
+      if (band === "blocked" || t.onlyUnderwater) return false;
+      const underground = band === "underground";
+      if (underground && (opts.surfaceOnly || t.onlyAboveGround)) return false;
+      // A portal can lie between elements of a macro, never arbitrarily
+      // across a multi-tile turn. Conservatively exclude mixed sequences.
+      if (t.continuation && underground !== previousUnderground) return false;
+      previousUnderground = underground;
       if (opts.maxHeightAboveGroundZ !== undefined && t.highZ - cell.surfaceZ > opts.maxHeightAboveGroundZ) {
         return false;
       }
-      if (!grid.isZRangeFree(t.x, t.y, t.lowZ, t.highZ)) return false;
+      if (underground && highZ > t.highZ) clearance = { ...t, highZ };
+      if (!volumeFree(cell, t.lowZ, clearance.highZ)) return false;
     }
 
     const existing = occupiedSpans.get(tileKey(t.x, t.y));
     if (existing) {
       for (const span of existing) {
-        if (spansOverlap(t, span)) return false;
+        if (spansOverlap(clearance, span)) return false;
       }
     }
   }

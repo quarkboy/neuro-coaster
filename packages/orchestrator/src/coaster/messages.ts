@@ -33,7 +33,9 @@ export function describeStationSite(site: CustomCoasterStationSite): string {
   const ty = worldToTile(site.origin.y);
   const d = dirDelta(site.origin.direction);
   const compass = d.dx > 0 ? "East" : d.dx < 0 ? "West" : d.dy > 0 ? "South" : "North";
-  return `Station at (${tx},${ty}) facing ${compass}, ${site.nearestPathDist} tiles from path, ${site.openBuildTiles} clear build tiles, queue ${site.queue.length} tiles, Z=${site.origin.z}`;
+  const t = site.tunnel;
+  const hint = t ? ` · Possible tunnel${t.crossing ? " " + t.crossing : ""} (${t.coveredTiles} covered ${t.coveredTiles === 1 ? "tile" : "tiles"}) via ${t.starterLabel} then ${t.crossingLabel}` : "";
+  return `Station at (${tx},${ty}) facing ${compass}, ${site.nearestPathDist} tiles from path, ${site.openBuildTiles} clear build tiles, queue ${site.queue.length} tiles, Z=${site.origin.z}${hint}`;
 }
 
 /** Labels and previews on the options a draft offers. */
@@ -78,7 +80,9 @@ export const draftMessages = {
   modeUnsupported: (mode: string, rideTypeName: string) => `Mode "${mode}" is not supported by ${rideTypeName}.`,
   nothingToTune: () => "No tuning parameters specified.",
   tuneFailed: (why: string) => `Tuning failed: ${why}`,
-  tuned: (changes: readonly string[]) => `Tuned coaster settings (${changes.join(", ")}).`,
+  tuned: (applied: readonly string[], failed: readonly string[]) =>
+    `Tuned coaster settings (${applied.join(", ")}).` +
+    (failed.length ? ` Failed to apply ${failed.join(", ")}.` : ""),
 
   invalidFix: (fixId: number) => `Invalid fix_id #${fixId}; pick from currently offered fixes.`,
   fixDoesNotFit: (summary: string) => `Could not apply fix "${summary}" cleanly to the current track.`,

@@ -6,7 +6,7 @@ import type { MotorWindowKind } from "@neuro-coaster/protocol";
  * whether Neuro can reach it today.
  *
  * This is the source of truth for docs/window-audit.md (`npm run audit:windows`
- * rewrites it) and tests/window-audit.test.ts holds it to the patch in both
+ * rewrites it) and tests/management.test.ts holds it to the patch in both
  * directions: a key here that the patch lacks fails, and so does a key the
  * patch has that is not described here.
  */
@@ -124,7 +124,7 @@ function researchControls(page: number): ControlSpec[] {
   const funding: Extra = {
     page,
     action: "parksetresearchfunding",
-    note: "Neuro's research_focus always sets funding to Normal; the level itself is not hers to choose.",
+    sdk: "manage_finances.research_funding",
   };
   return [
     ...dropdown("research_funding_dropdown", "Research funding level", funding, "research_funding"),
@@ -154,12 +154,12 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
       c("rotate_anti_clockwise", "button", "view", "Rotate view anticlockwise", { auto: "Builds turn the view to see a spot." }),
       c("rotate_clockwise", "button", "view", "Rotate view clockwise", { auto: "Builds turn the view to see a spot." }),
       c("view_menu", "dropdown", "view", "View options (see-through, heights, underground)", {
-        auto: "Builds tick the see-through options to click behind things.",
+        auto: "Builds use see-through options for obstructions and underground view for buried track, paths and queues.",
       }),
       c("map", "button", "nav", "Map"),
       c("land", "button", "tool", "Land tool", { sdk: "terraform_zone" }),
       c("water", "button", "tool", "Water tool", { sdk: "terraform_zone.operation=dig_lake|fill_water" }),
-      c("scenery", "button", "tool", "Scenery", { sdk: "furnish_area / decorate_area" }),
+      c("scenery", "button", "tool", "Scenery", { sdk: "furnish_area / decorate_area / manage_paths" }),
       c("clear_scenery", "button", "tool", "Clear scenery", { action: "footpathadditionremove", sdk: "terraform_zone.operation=clear_trees / furnish_area.mode=remove" }),
       c("path", "button", "tool", "Footpaths", { auto: "Builds open it for paths and queues." }),
       c("construct_ride", "button", "nav", "New ride", { sdk: "start_build / choose_site" }),
@@ -210,32 +210,32 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
 
       ...dropdown("vehicle_type_dropdown", "Vehicle type", { page: 1, action: "ridesetvehicle" }, "vehicle_type"),
       c("reversed_trains", "checkbox", "setting", "Reversed trains", { page: 1, action: "ridesetvehicle" }),
-      ...spinner("trains", "Number of trains", { page: 1, action: "ridesetvehicle" }),
-      ...spinner("cars_per_train", "Cars per train", { page: 1, action: "ridesetvehicle" }),
+      ...spinner("trains", "Number of trains", { sdk: "service_ride / tune_coaster", page: 1, action: "ridesetvehicle" }),
+      ...spinner("cars_per_train", "Cars per train", { sdk: "service_ride / tune_coaster", page: 1, action: "ridesetvehicle" }),
 
-      ...dropdown("mode_dropdown", "Operating mode", { page: 2, action: "ridesetsetting" }, "mode"),
-      ...spinner("mode_tweak", "Mode setting (launch speed, laps, swings, time limit)", { page: 2, action: "ridesetsetting" }),
-      ...spinner("lift_hill_speed", "Lift hill speed", { page: 2, action: "ridesetsetting" }),
+      ...dropdown("mode_dropdown", "Operating mode", { sdk: "tune_coaster.mode", page: 2, action: "ridesetsetting" }, "mode"),
+      ...spinner("mode_tweak", "Mode setting (launch speed, laps, swings, time limit)", { sdk: "tune_coaster.launch_speed_mph", page: 2, action: "ridesetsetting" }),
+      ...spinner("lift_hill_speed", "Lift hill speed", { sdk: "tune_coaster.lift_speed_mph", page: 2, action: "ridesetsetting" }),
       ...spinner("circuits", "Circuits per ride", { page: 2, action: "ridesetsetting" }),
-      c("load_checkbox", "checkbox", "setting", "Wait for load", { page: 2, action: "ridesetsetting" }),
-      ...dropdown("load_dropdown", "Load to wait for (quarter, half, three quarters, full, any)", { page: 2, action: "ridesetsetting" }, "load"),
+      c("load_checkbox", "checkbox", "setting", "Wait for load", { sdk: "service_ride", page: 2, action: "ridesetsetting" }),
+      ...dropdown("load_dropdown", "Load to wait for (quarter, half, three quarters, full, any)", { sdk: "service_ride", page: 2, action: "ridesetsetting" }, "load"),
       c("leave_when_another_arrives", "checkbox", "setting", "Leave if another train arrives", { page: 2, action: "ridesetsetting" }),
-      c("minimum_length_checkbox", "checkbox", "setting", "Minimum waiting time on/off", { page: 2, action: "ridesetsetting" }),
-      ...spinner("minimum_length", "Minimum waiting time", { page: 2, action: "ridesetsetting" }),
-      c("maximum_length_checkbox", "checkbox", "setting", "Maximum waiting time on/off", { page: 2, action: "ridesetsetting" }),
-      ...spinner("maximum_length", "Maximum waiting time", { page: 2, action: "ridesetsetting" }),
-      c("synchronise", "checkbox", "setting", "Synchronise with adjacent stations", { page: 2, action: "ridesetsetting" }),
+      c("minimum_length_checkbox", "checkbox", "setting", "Minimum waiting time on/off", { sdk: "service_ride", page: 2, action: "ridesetsetting" }),
+      ...spinner("minimum_length", "Minimum waiting time", { sdk: "service_ride", page: 2, action: "ridesetsetting" }),
+      c("maximum_length_checkbox", "checkbox", "setting", "Maximum waiting time on/off", { sdk: "service_ride", page: 2, action: "ridesetsetting" }),
+      ...spinner("maximum_length", "Maximum waiting time", { sdk: "service_ride", page: 2, action: "ridesetsetting" }),
+      c("synchronise", "checkbox", "setting", "Synchronise with adjacent stations", { auto: "Synchronised coaster openings.", page: 2, action: "ridesetsetting" }),
       ...dropdown("ride_type_dropdown", "Ride type (cheat)", { page: 2, action: "ridesetsetting" }, "ride_type"),
 
-      ...dropdown("inspection_interval_dropdown", "Inspection interval", { page: 3, action: "ridesetsetting" }, "inspection_interval"),
+      ...dropdown("inspection_interval_dropdown", "Inspection interval", { sdk: "service_ride", page: 3, action: "ridesetsetting" }, "inspection_interval"),
       c("locate_mechanic", "button", "view", "Locate the nearest mechanic", { page: 3 }),
-      c("refurbish", "button", "setting", "Refurbish", { page: 3, action: "ridedemolish", note: "Confirmed in the same prompt as Demolish." }),
+      c("refurbish", "button", "setting", "Refurbish", { sdk: "service_ride", page: 3, action: "ridedemolish", note: "Confirmed in the same prompt as Demolish." }),
       c("force_breakdown", "dropdown", "setting", "Force a breakdown (debug)", { page: 3 }),
 
       ...dropdown("colour_scheme_dropdown", "Track colour scheme to edit", { page: 4 }, "colour_scheme").map((s) => ({ ...s, role: "view" as const })),
-      c("main_colour", "colour", "setting", "Track main colour", { page: 4, action: "ridesetappearance" }),
-      c("additional_colour", "colour", "setting", "Track additional colour", { page: 4, action: "ridesetappearance" }),
-      c("support_colour", "colour", "setting", "Supports colour", { page: 4, action: "ridesetappearance" }),
+      c("main_colour", "colour", "setting", "Track main colour", { sdk: "choose_site / finish_coaster (ride colour theme)", page: 4, action: "ridesetappearance" }),
+      c("additional_colour", "colour", "setting", "Track additional colour", { sdk: "choose_site / finish_coaster (ride colour theme)", page: 4, action: "ridesetappearance" }),
+      c("support_colour", "colour", "setting", "Supports colour", { sdk: "choose_site / finish_coaster (ride colour theme)", page: 4, action: "ridesetappearance" }),
       c("paint_individual_area", "toggle", "tool", "Paint an individual area with the scheme", { page: 4, action: "ridesetcolourscheme" }),
       c("random_item_colour", "checkbox", "setting", "Random colour for the item sold", { page: 4, action: "ridesetappearance" }),
       ...dropdown("maze_style_dropdown", "Maze wall style", { page: 4, action: "ridesetappearance" }, "maze_style"),
@@ -243,9 +243,9 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
       ...dropdown("entrance_style_dropdown", "Entrance and exit style", { page: 4, action: "ridesetappearance" }, "entrance_style"),
       ...dropdown("vehicle_colour_scheme_dropdown", "Vehicle colours: all the same, per train, per car", { page: 4, action: "ridesetappearance" }, "vehicle_colour_scheme"),
       ...dropdown("vehicle_colour_index_dropdown", "Which train or car to colour", { page: 4 }, "vehicle_colour_index").map((s) => ({ ...s, role: "view" as const })),
-      c("vehicle_body_colour", "colour", "setting", "Vehicle body colour", { page: 4, action: "ridesetappearance" }),
-      c("vehicle_trim_colour", "colour", "setting", "Vehicle trim colour", { page: 4, action: "ridesetappearance" }),
-      c("vehicle_tertiary_colour", "colour", "setting", "Vehicle third colour", { page: 4, action: "ridesetappearance" }),
+      c("vehicle_body_colour", "colour", "setting", "Vehicle body colour", { sdk: "choose_site / finish_coaster (ride colour theme)", page: 4, action: "ridesetappearance" }),
+      c("vehicle_trim_colour", "colour", "setting", "Vehicle trim colour", { sdk: "choose_site / finish_coaster (ride colour theme)", page: 4, action: "ridesetappearance" }),
+      c("vehicle_tertiary_colour", "colour", "setting", "Vehicle third colour", { sdk: "choose_site / finish_coaster (ride colour theme)", page: 4, action: "ridesetappearance" }),
       c("randomise_vehicle_colours", "button", "setting", "Randomise vehicle colours", { page: 4, action: "ridesetappearance" }),
 
       c("play_music", "checkbox", "setting", "Play music", { page: 5, action: "ridesetsetting" }),
@@ -303,7 +303,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     opens: "Demolish or Refurbish in a ride window.",
     controls: [
       close,
-      c("confirm", "button", "setting", "Demolish / Refurbish", { action: "ridedemolish", sdk: "demolish_ride" }),
+      c("confirm", "button", "setting", "Demolish / Refurbish", { action: "ridedemolish", sdk: "demolish_ride / service_ride.action=refurbish" }),
       c("cancel", "button", "nav", "Cancel"),
     ],
   },
@@ -345,7 +345,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     controls: [
       close,
       ...tabs(["Overview", "Orders", "Statistics"]),
-      c("pickup", "button", "tool", "Pick up and put down somewhere else", { page: 0, action: "peeppickup" }),
+      c("pickup", "button", "tool", "Pick up and put down somewhere else", { page: 0, action: "peeppickup", sdk: "manage_staff.action=clean_litter|hire_cleanup" }),
       c("patrol", "dropdown", "tool", "Set or clear the patrol area", {
         page: 0,
         action: "staffsetpatrolarea",
@@ -398,7 +398,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
       c("campaign_3", "button", "nav", "Start campaign: vouchers for half-price park entry", { page: 4, sdk: "manage_finances.ad_campaign=half_price" }),
       c("campaign_4", "button", "nav", "Start campaign: vouchers for free food or drink", { page: 4, sdk: "manage_finances.ad_campaign=food_voucher" }),
       c("campaign_5", "button", "nav", "Start campaign: advertise the park", { page: 4, sdk: "manage_finances.ad_campaign=park_ads" }),
-      c("campaign_6", "button", "nav", "Start campaign: advertise a ride", { page: 4 }),
+      c("campaign_6", "button", "nav", "Start campaign: advertise a ride", { page: 4, sdk: "manage_finances.ad_campaign=ride_ads" }),
       ...researchControls(5),
     ],
   },
@@ -408,8 +408,8 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     opens: "A campaign button on the Marketing page of Finances.",
     controls: [
       close,
-      ...dropdown("ride_dropdown", "Which ride or which item the campaign is for", { action: "parkmarketing", sdk: "manage_finances.ad_campaign=ride_voucher (ride_id)" }, "ride"),
-      ...spinner("weeks", "Length in weeks (2 to 12)", { action: "parkmarketing", note: "Neuro's campaigns always run two weeks." }, {
+      ...dropdown("ride_dropdown", "Which ride or which item the campaign is for", { action: "parkmarketing", sdk: "manage_finances.ad_campaign=ride_voucher or ride_ads (ride_id)" }, "ride"),
+      ...spinner("weeks", "Length in weeks (2 to 12)", { action: "parkmarketing", sdk: "manage_finances.campaign_weeks (2 to 6)" }, {
         up: "weeks_increase",
         down: "weeks_decrease",
       }),
@@ -439,7 +439,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
       c("open_or_close", "dropdown", "setting", "Open or close the park", { page: 0, action: "parksetparameter", note: "Streamer console only." }),
       c("close_light", "light", "setting", "Close the park", { page: 0, action: "parksetparameter", note: "Streamer console only." }),
       c("open_light", "light", "setting", "Open the park", { page: 0, action: "parksetparameter", note: "Streamer console only." }),
-      c("buy_land_rights", "button", "tool", "Buy land or construction rights", { page: 0, action: "landbuyrights" }),
+      c("buy_land_rights", "button", "tool", "Buy land or construction rights", { page: 0, action: "landbuyrights", sdk: "manage_land" }),
       c("locate", "button", "view", "Locate the entrance", { page: 0 }),
       c("rename", "button", "setting", "Rename the park", { page: 0, action: "parksetname" }),
       ...spinner("price", "Park entrance fee", { page: 3, action: "parksetentrancefee", sdk: "manage_finances.park_entry_fee_dollars" }, {
@@ -573,8 +573,8 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
       c("entrance", "button", "tool", "Place the entrance", { action: "rideentranceexitplace", auto: "Builds place the planned entrance with it." }),
       c("exit", "button", "tool", "Place the exit", { action: "rideentranceexitplace", auto: "Builds place the planned exit with it." }),
       c("rotate", "button", "setting", "Rotate", { auto: "Flat rides and initial stations are turned to the planned direction." }),
-      c("speed_up", "button", "setting", "Increase brake or booster target speed", { action: "trackplace" }),
-      c("speed_down", "button", "setting", "Decrease brake or booster target speed", { action: "trackplace" }),
+      c("speed_up", "button", "setting", "Increase brake or booster target speed", { action: "trackplace", auto: "Matches the brake speed requested by the track step." }),
+      c("speed_down", "button", "setting", "Decrease brake or booster target speed", { action: "trackplace", auto: "Matches the brake speed requested by the track step." }),
     ],
   },
   {
@@ -598,6 +598,18 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
       c("slope_up", "button", "setting", "Slope up", { auto: "Piece-by-piece building." }),
       c("construct", "button", "setting", "Build this piece", { action: "footpathplace", auto: "Piece-by-piece building." }),
       c("remove", "button", "setting", "Remove the last piece", { action: "footpathremove" }),
+    ],
+  },
+  {
+    kind: "land_rights",
+    title: "Land rights",
+    opens: "Buy land rights on the park entrance tab.",
+    controls: [
+      close,
+      c("land", "toggle", "tool", "Buy land", { action: "landbuyrights", sdk: "manage_land" }),
+      c("rights", "toggle", "tool", "Buy construction rights", { action: "landbuyrights", sdk: "manage_land" }),
+      c("size_increase", "button", "setting", "Increase parcel size"),
+      c("size_decrease", "button", "setting", "Decrease parcel size"),
     ],
   },
   {
@@ -643,7 +655,8 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     controls: [
       close,
       c("rename", "button", "setting", "Edit the lettering", { action: "signsetname / bannersetname", sdk: "decorate_area" }),
-      c("remove_banner", "button", "tool", "Remove a path banner", { action: "bannerremove", sdk: "decorate_area" }),
+      c("remove_banner", "button", "tool", "Remove a path banner", { action: "bannerremove", sdk: "decorate_area / manage_paths" }),
+      c("no_entry", "toggle", "setting", "Block entry through a path banner", { action: "bannersetstyle", sdk: "manage_paths" }),
       c("remove_sign", "button", "tool", "Remove a sign", { action: "wallremove / largesceneryremove", sdk: "decorate_area" }),
     ],
   },
@@ -653,12 +666,12 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     opens: "Scenery button on the toolbar.",
     controls: [
       close,
-      c("list", "list", "tool", "The scenery of the open tab; a click arms the placement tool", { action: "smallsceneryplace / largesceneryplace / wallplace / footpathadditionplace / bannerplace", sdk: "furnish_area / decorate_area" }),
-      c("rotate", "button", "setting", "Rotate the object"),
-      c("repaint", "toggle", "tool", "Repaint scenery already placed"),
-      c("primary_colour", "colour", "setting", "First colour"),
-      c("secondary_colour", "colour", "setting", "Second colour"),
-      c("tertiary_colour", "colour", "setting", "Third colour"),
+      c("list", "list", "tool", "The scenery of the open tab; a click arms the placement tool", { action: "smallsceneryplace / largesceneryplace / wallplace / footpathadditionplace / bannerplace", sdk: "furnish_area / decorate_area / manage_paths" }),
+      c("rotate", "button", "setting", "Rotate the object", { sdk: "decorate_area" }),
+      c("repaint", "toggle", "tool", "Repaint scenery already placed", { sdk: "decorate_area" }),
+      c("primary_colour", "colour", "setting", "First colour", { sdk: "decorate_area" }),
+      c("secondary_colour", "colour", "setting", "Second colour", { sdk: "decorate_area" }),
+      c("tertiary_colour", "colour", "setting", "Third colour", { sdk: "decorate_area" }),
       c("eyedropper", "toggle", "tool", "Pick an object from the park"),
       c("build_cluster", "toggle", "tool", "Scatter a cluster"),
       c("filter", "text", "view", "Filter box"),
@@ -692,8 +705,6 @@ export const UNKEYED_WINDOWS: ReadonlyArray<{ title: string; holds: string }> = 
   { title: "Cheats", holds: "Money, guest, ride and park cheats." },
   { title: "Scenario options / objective", holds: "Scenario editor settings." },
   { title: "Tile inspector, object selection, inventions list", holds: "Editing tools." },
-  { title: "Banner and sign", holds: "Banner text, colour and no-entry flag; sign text and colours." },
-  { title: "Land rights", holds: "The buy land / buy construction rights tool and its size." },
   { title: "Scatter scenery", holds: "Cluster size and density." },
   { title: "View clipping, transparency", holds: "Cut-away view settings." },
   { title: "Save, load and track design management prompts", holds: "File dialogs." },
@@ -729,17 +740,17 @@ export function renderWindowAudit(): string {
     "",
     "<!-- Generated from packages/orchestrator/src/motor/controls.ts by `npm run audit:windows`. Edit that file, not this one. -->",
     "",
-    "Every control listed here has a widget key in the game patch, so the motor can find it, read whether it is",
-    "pressed or disabled, and click it with a real click. The **Neuro** column says which Neuro SDK action reaches",
-    "it today; **Used by us** marks controls the orchestrator operates on its own account (as part of a build, or",
-    "as a house rule). A setting with neither is coded in the motor and waiting for an action to use it.",
+    "This registry describes named widget bindings. See the [UI sweep](ui-sweep.md) for the workflows,",
+    "direct actions and remaining gaps, and the [native inventory](ui-inventory.md) for unbound widgets.",
+    "The **Neuro** column identifies associated SDK actions. **Used by us** describes automatic gestures.",
+    "A binding alone does not guarantee a working gesture or a visible control on every page.",
     "",
     "Roles: **setting** changes the park, **tool** arms something that is then used in the park, **view** changes",
     "only what is shown, **nav** gets around.",
     "",
-    "## Not available to Neuro yet",
+    "## Settings and tools without a dedicated SDK mapping",
     "",
-    "Settings and tools the motor can operate that no SDK action exposes. Entries marked *(we use it)* are operated",
+    "Named controls without an SDK mapping. Entries marked *(we use it)* are operated",
     "by the orchestrator automatically, so Neuro has no say in them.",
     "",
   ];
@@ -752,13 +763,13 @@ export function renderWindowAudit(): string {
   }
   lines.push(
     "",
-    "Partly exposed: Neuro can reach these, but not every value.",
+    "Neuro has partial control over the following settings.",
     "",
-    "- Ride status: open, close and test, not simulate.",
-    "- Research: one priority category at a time, always at Normal funding.",
-    "- Marketing: five campaigns including ride vouchers (ride ads remain unused), always two weeks.",
-    "- Loan: a change in dollars, clamped to the scenario's limit.",
-    "- Staff: hire one of each kind and fire by id; assign, expand, clear or automate handyman patrols. Orders, costume and name are managed by the game or the director.",
+    "- Ride status supports open, close and test. Simulation mode has no SDK choice.",
+    "- Research accepts one focus category at a time. Changing only the funding level preserves mixed priorities.",
+    "- Six campaign types run for two to six weeks.",
+    "- Loan changes use dollars and respect the scenario limit.",
+    "- Neuro can hire and fire staff, manage patrols and dispatch a handyman to litter. The game or director handles orders, costumes and names.",
     "",
     "## Not in the motor yet",
     "",
@@ -768,7 +779,7 @@ export function renderWindowAudit(): string {
   for (const window of WINDOW_SPECS) {
     for (const gap of window.missing ?? []) lines.push(`- **${window.title}:** ${gap}`);
   }
-  lines.push("", "Windows with no keys at all:", "");
+  lines.push("", "Examples of windows with no dedicated keys", "");
   for (const window of UNKEYED_WINDOWS) lines.push(`- **${window.title}:** ${window.holds}`);
 
   lines.push("", "## Window by window", "");

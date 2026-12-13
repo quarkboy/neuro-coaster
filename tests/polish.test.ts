@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   RctColour,
+  RideMode,
+  RideSetSetting,
   RideSetAppearanceType,
   TrackElemType,
   dirDelta,
@@ -310,7 +312,7 @@ test("CoasterDraftSession drives Stage choreography when non-instant and MotorSt
 
     assert.equal(presentedKinds.filter((k) => k === "track").length, 4, "station pieces presented one by one");
     assert.equal(
-      executedActions.some((a) => a.action === "ridesetappearance" && a.args.value === RctColour.BRIGHT_RED),
+      performed.some((a) => a.action === "ridesetappearance" && a.args.value === RctColour.BRIGHT_RED),
       true,
     );
 
@@ -338,7 +340,7 @@ test("CoasterDraftSession drives Stage choreography when non-instant and MotorSt
     assert.ok(presentedKinds.includes("path") || presentedKinds.includes("queue"));
     assert.ok(performed.some((a) => a.action === "ridesetappearance" && a.args.value === RctColour.BRIGHT_PURPLE));
     assert.deepEqual(inspected, [{ rideId: 77, page: "measurements" }]);
-    assert.equal(settled, 1);
+    assert.ok(settled >= 3, "initial configuration, tuning and commissioning settle the UI");
   }
 
   // 2. Instant stage: fast batch, zero presentBuildStep/inspectRide/settle
@@ -610,4 +612,284 @@ test("Live headless OpenRCT2 applies color_theme palettes on flat rides and cust
       supports: RctColour.DARK_PURPLE,
     });
   });
+});
+
+test("a tunnel suggestion crosses a ridge, survives undo and yields to simulator warnings", async () => {
+  const grid = makeParkGrid();
+  const segmentsByType = makeOfflineSegments();
+  for (let x = 12; x < 24; x++) Object.assign(grid.get(x, 13)!, { hasPath: true, pathZ: 112, pathEdges: 5 });
+  const spec = makeOfflineSpec();
+  const [site] = planCustomCoasterStationSites(grid, {
+    category: "rollercoaster", rideType: spec.rideType, objectIndex: 0,
+    identifier: "rct2.ride.co1", legacyIdentifier: "CO1", name: "Junior Coaster",
+  }, spec, segmentsByType, { maxSites: 1 });
+  assert.ok(site);
+  const { client } = makeMockIpc();
+  const started = await CoasterDraftSession.start({
+    client, segmentsByType, getGrid: async () => grid, stage: new HeadlessStage(),
+    pathStyle: { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false },
+  }, site, { name: "Daylight" });
+  assert.ok(started.ok);
+  const { session, view } = started;
+  const straight = view.options.find(o => o.macroId === "straight_2")!;
+  assert.ok(straight);
+  const { dx, dy } = dirDelta(view.head.direction);
+  for (let i = 3; i <= 5; i++) {
+    grid.get(view.head.x / 32 + dx * i, view.head.y / 32 + dy * i)!.surfaceZ = view.head.z + 64;
+  }
+  const first = await session.addElement(straight.choice);
+  assert.ok(first.ok);
+  const crossing = first.draft!.options.find(o => o.label.includes("Through tunnel (3 covered tiles)"));
+  assert.ok(crossing, JSON.stringify(first.draft!.options.map(o => o.label)));
+  assert.ok(crossing.label.includes("★"));
+  assert.ok(first.draft!.options.filter(o => o.kind === "macro").length <= 8);
+  const built = await session.addElement(crossing.choice);
+  assert.ok(built.ok);
+  assert.equal(built.draft!.pieceCount, first.draft!.pieceCount + 5);
+  const undo = await session.undoElements(1);
+  assert.ok(undo.ok);
+  assert.deepEqual(undo.draft!.head, first.draft!.head);
+  assert.ok(undo.draft!.options.some(o => o.label === crossing.label));
+  const enter = undo.draft!.options.find(o => o.macroId === "straight_2")!;
+  const inside = await session.addElement(enter.choice);
+  assert.ok(inside.draft!.options.some(o => o.label.includes("Exit tunnel")));
+  client.coasterSimulate = async req => ({ ...simOk(req.pieces.length), stalled: true });
+  const unsafe = await session.undoElements(1);
+  assert.ok(unsafe.ok);
+  assert.ok(!unsafe.draft!.options.some(o => o.macroId?.startsWith("tunnel_")));
+});
+
+function departureFixture() {
+  const grid = makeParkGrid();
+  const segmentsByType = makeOfflineSegments();
+  segmentsByType.set(TrackElemType.BRAKES, { ...segmentsByType.get(TrackElemType.FLAT)!, type: TrackElemType.BRAKES });
+  for (let x = 12; x < 24; x++) Object.assign(grid.get(x, 13)!, { hasPath: true, pathZ: 112, pathEdges: 5 });
+  const spec = makeOfflineSpec([...segmentsByType.keys()]);
+  spec.flags.brakes = true;
+  const [site] = planCustomCoasterStationSites(grid, {
+    category: "rollercoaster", rideType: spec.rideType, objectIndex: 0,
+    identifier: "rct2.ride.co1", legacyIdentifier: "CO1", name: "Junior Coaster",
+  }, spec, segmentsByType, { maxSites: 1 });
+  assert.ok(site);
+  const { client, executedActions } = makeMockIpc();
+  const deps = {
+    client, segmentsByType, getGrid: async () => grid, stage: new HeadlessStage(),
+    pathStyle: { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false },
+  };
+  return { deps, grid, site, executedActions };
+}
+
+test("station preflight rejects standing trees and native departure conflicts before ride creation", async () => {
+  const { deps, grid, site, executedActions } = departureFixture();
+  const first = site.stationTiles[0]!;
+  const tile = grid.get(first.x, first.y)!;
+  tile.hasScenery = true;
+  assert.equal(await CoasterDraftSession.canStart(deps, site), false);
+  tile.hasScenery = false;
+  assert.equal(await CoasterDraftSession.canStart(deps, site), true);
+  let probes = 0;
+  deps.client.coasterSimulate = async req => {
+    assert.equal(req.excludeRideId, undefined);
+    assert.ok(req.pieces.length > site.stationTiles.length);
+    probes++;
+    return { ...simOk(req.pieces.length), placementError: "Redwood Tree" };
+  };
+  assert.equal((await CoasterDraftSession.start(deps, site)).ok, false);
+  assert.ok(probes > 0);
+  assert.deepEqual(executedActions, []);
+});
+
+test("a blocked replacement loses its menu entry and hint without removing live track", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  let blocked = false;
+  deps.client.coasterSimulate = async req => {
+    const sim = simOk(req.pieces.length);
+    if (req.pieces.some(p => p.type === TrackElemType.BRAKES)) {
+      assert.equal(req.excludeRideId, 77);
+      assert.equal(req.ignoreClearance, false);
+      if (blocked) sim.placementError = "Redwood Tree";
+    } else if (req.pieces.at(-1)?.type === TrackElemType.FLAT) sim.stationOverspeed = true;
+    return sim;
+  };
+  const start = await CoasterDraftSession.start(deps, site);
+  assert.ok(start.ok);
+  const straight = start.view.options.find(o => o.macroId === "straight_2")!;
+  const built = await start.session.addElement(straight.choice);
+  assert.ok(built.ok);
+  const fix = built.draft!.fixes.find(f => f.kind === "add_station_brakes");
+  assert.ok(fix);
+  blocked = true;
+  const count = executedActions.length;
+  const result = await start.session.applyFix(fix.fixId);
+  assert.equal(result.ok, false);
+  assert.equal(executedActions.length, count);
+  assert.deepEqual(result.draft!.fixes, []);
+  const warning = result.draft!.diagnostics.find(d => d.kind === "station_overspeed");
+  assert.ok(warning);
+  assert.equal(warning.suggestedFix, undefined);
+  assert.doesNotMatch(warning.message, /brake run/);
+});
+
+test("an obstructed wider turn leaves the valid trim brake fix numbered first", async () => {
+  const { deps, site } = departureFixture();
+  const E = TrackElemType;
+  const wide = [E.LEFT_QUARTER_TURN_5_TILES, E.RIGHT_QUARTER_TURN_5_TILES];
+  const tight = [E.LEFT_QUARTER_TURN_3_TILES, E.RIGHT_QUARTER_TURN_3_TILES];
+  for (const [i, type] of wide.entries()) {
+    const turn = deps.segmentsByType.get(tight[i]!)!;
+    deps.segmentsByType.set(type, { ...turn, type, endX: turn.endX * 2, endY: turn.endY * 2 });
+    site.spec.supportedTrackTypes.push(type);
+  }
+  let rejected = 0;
+  deps.client.coasterSimulate = async req => {
+    const sim = simOk(req.pieces.length);
+    sim.completedCircuit = false;
+    const last = req.pieces.at(-1)!;
+    if (wide.some(t => t === last.type)) {
+      rejected++;
+      sim.placementError = "Redwood Tree";
+    } else if (tight.some(t => t === last.type) && !req.pieces.some(p => p.type === E.BRAKES)) {
+      sim.pieceStats.push({
+        pieceIndex: req.pieces.length - 1, visited: true, entrySpeedMph: 34, exitSpeedMph: 32,
+        minSpeedMph: 32, maxSpeedMph: 34, maxVerticalG: 1, minVerticalG: 1, maxLateralG: 3.5,
+      });
+    }
+    return sim;
+  };
+  const start = await CoasterDraftSession.start(deps, site);
+  assert.ok(start.ok);
+  const straight = start.view.options.find(o => o.macroId === "straight_2")!;
+  const first = await start.session.addElement(straight.choice);
+  const turn = first.draft!.options.find(o => o.macroId?.endsWith("_90_tight"))!;
+  assert.ok(turn);
+  rejected = 0;
+  const second = await start.session.addElement(turn.choice);
+  assert.ok(rejected > 0);
+  assert.deepEqual(second.draft!.fixes.map(f => [f.fixId, f.kind]), [[1, "add_trim_brakes"]]);
+  assert.doesNotMatch(second.draft!.diagnostics[0]!.message, /widen/);
+  assert.ok((await start.session.applyFix(1)).ok);
+});
+
+test("pending station clearance does not hide a separate tree on the first lift tile", async () => {
+  const { deps, grid, site } = departureFixture();
+  const { dx, dy } = dirDelta(site.origin.direction);
+  const end = site.stationTiles.at(-1)!;
+  const tree = grid.get(end.x + dx, end.y + dy)!;
+  tree.hasScenery = true;
+  tree.spans = [{ kind: "large_scenery", baseZ: tree.surfaceZ, clearanceZ: tree.surfaceZ + 160 }];
+  assert.equal(await CoasterDraftSession.canStart(deps, site, true), false);
+  tree.spans = [];
+  tree.hasScenery = false;
+  assert.equal(await CoasterDraftSession.canStart(deps, site, true), true);
+});
+
+test("a station losing all departures after preflight is removed", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  deps.client.coasterSimulate = async req => ({
+    ...simOk(req.pieces.length),
+    ...(req.excludeRideId === 77 && req.pieces.length > 4 ? { placementError: "blocked" } : {}),
+  });
+  assert.equal((await CoasterDraftSession.start(deps, site)).ok, false);
+  assert.ok(executedActions.some(c => c.action === "ridecreate"));
+  assert.equal(executedActions.at(-1)?.action, "ridedemolish");
+});
+
+test("a launch-only coaster rejects continuous circuit before sending any settings", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  site.spec.defaultMode = RideMode.LIM_POWERED_LAUNCH;
+  site.spec.modes = [RideMode.LIM_POWERED_LAUNCH];
+  const start = await CoasterDraftSession.start(deps, site);
+  assert.ok(start.ok);
+  const before = executedActions.length;
+  const result = await start.session.tune({ mode: "continuous_circuit", trains: 2 });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /continuous_circuit.*not supported/);
+  assert.equal(executedActions.length, before);
+  assert.equal(result.draft?.mode, "powered_launch");
+  assert.equal(result.draft?.numTrains, start.view.numTrains);
+});
+
+test("block-sectioned circuit is supported and tuning reports only successful settings", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  site.spec.defaultMode = RideMode.POWERED_LAUNCH;
+  site.spec.modes = [RideMode.POWERED_LAUNCH, RideMode.CONTINUOUS_CIRCUIT_BLOCK_SECTIONED];
+  const start = await CoasterDraftSession.start(deps, site);
+  assert.ok(start.ok);
+  const switched = await start.session.tune({ mode: "continuous_circuit" });
+  assert.ok(switched.ok);
+  assert.equal(switched.draft?.mode, "continuous_circuit");
+  assert.equal(executedActions.at(-1)?.args.setting, RideSetSetting.MODE);
+  assert.equal(executedActions.at(-1)?.args.value, RideMode.CONTINUOUS_CIRCUIT_BLOCK_SECTIONED);
+
+  deps.client.executeBatch = async () => ({
+    completedCount: 1,
+    results: [{ ok: false, error: 1, cost: 0 }, { ok: true, error: 0, cost: 0 }],
+  });
+  const partial = await start.session.tune({ mode: "powered_launch", trains: 2 });
+  assert.equal(partial.draft?.mode, "continuous_circuit");
+  assert.equal(partial.draft?.numTrains, 2);
+  assert.match(partial.message, /Tuned coaster settings \(trains=2\)/);
+  assert.match(partial.message, /Failed.*mode=powered_launch/);
+});
+
+/** Accept only the first piece in the next matching batch. Rollback goes through normally. */
+function failSecondPiece(client: IpcClient, action: "trackplace" | "trackremove") {
+  const execute = client.executeBatch;
+  client.executeBatch = async calls => {
+    if (calls[0]?.action !== action) return execute(calls);
+    assert.ok(calls.length > 1);
+    client.executeBatch = execute;
+    const result = await execute(calls.slice(0, 1));
+    result.results.push({ ok: false, cost: 0, error: 1 });
+    return result;
+  };
+}
+
+test("a partial placement and a failed undo leave draft history available for retry", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  const start = await CoasterDraftSession.start(deps, site);
+  assert.ok(start.ok);
+  const { session, view } = start;
+  failSecondPiece(deps.client, "trackplace");
+  const straight = () => session.getView().options.find(o => o.macroId === "straight_2")!.choice;
+  const failed = await session.addElement(straight());
+  assert.equal(failed.ok, false);
+  assert.deepEqual(executedActions.slice(-2).map(c => c.action), ["trackplace", "trackremove"]);
+  assert.deepEqual(failed.draft!.head, view.head);
+  assert.equal(failed.draft!.sectionCount, 0);
+  assert.equal(failed.draft!.pieceCount, view.pieceCount);
+  assert.ok(failed.draft!.stepId > view.stepId);
+
+  const added = await session.addElement(straight());
+  assert.ok(added.ok);
+  failSecondPiece(deps.client, "trackremove");
+  const retained = await session.undoElements(1);
+  assert.equal(retained.ok, false);
+  assert.deepEqual(executedActions.slice(-2).map(c => c.action), ["trackremove", "trackplace"]);
+  assert.deepEqual(retained.draft!.head, added.draft!.head);
+  assert.equal(retained.draft!.sectionCount, 1);
+  assert.equal(retained.draft!.pieceCount, view.pieceCount + 2);
+  const undone = await session.undoElements(1);
+  assert.ok(undone.ok);
+  assert.deepEqual(undone.draft!.head, view.head);
+  assert.equal(undone.draft!.pieceCount, view.pieceCount);
+});
+
+test("a failed automatic closure rolls back its prefix and can finish on retry", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  const start = await CoasterDraftSession.start(deps, site);
+  assert.ok(start.ok);
+  const added = await start.session.addElement(start.view.options[0]!.choice);
+  assert.ok(added.ok && added.draft?.canCloseNow);
+  failSecondPiece(deps.client, "trackplace");
+  const finish = { name: "Retry", openImmediately: true };
+  const blocked = await start.session.finish(finish);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.draft!.isClosed, false);
+  assert.equal(blocked.draft!.pieceCount, added.draft.pieceCount);
+  assert.deepEqual(blocked.draft!.head, added.draft.head);
+  assert.deepEqual(executedActions.slice(-2).map(c => c.action), ["trackplace", "trackremove"]);
+  const retried = await start.session.finish(finish);
+  assert.ok(retried.ok, retried.message);
+  assert.equal(retried.rideId, 77);
 });

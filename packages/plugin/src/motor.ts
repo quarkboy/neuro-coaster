@@ -178,6 +178,7 @@ const LOGGED_ACTIONS: Record<string, true> = {
   footpathremove: true,
   ridesetstatus: true,
   clearscenery: true,
+  landbuyrights: true,
   landraise: true,
   landlower: true,
   waterraise: true,
@@ -599,13 +600,20 @@ export function motorPlacement(params: Partial<MotorPlacementParams>): MotorCapt
   const pathSlope = optionalFinite(params.pathSlope, "pathSlope");
   const motor = getMotor();
   if (!motor) return { captured: false };
+  if (typeof params.underground === "boolean") {
+    // ViewportFlag::undergroundInside is bit zero. Preserve all other flags.
+    const vp = ui.mainViewport;
+    vp.visibilityFlags = params.underground ? vp.visibilityFlags | 1 : vp.visibilityFlags & ~1;
+  }
   motor.setPlacement(z === undefined ? {} : { z, ...(pathSlope !== undefined ? { pathSlope } : {}) });
   return { captured: motor.state().captured === true };
 }
 
 export function motorUiState(): MotorUiStateResult {
   const motor = getMotor();
-  return { state: motor ? motor.uiState() : null };
+  const state = motor ? motor.uiState() : null;
+  if (state) state.seeThrough.underground = (ui.mainViewport.visibilityFlags & 1) !== 0;
+  return { state };
 }
 
 export function motorLocate(params: Partial<MotorLocateParams>): MotorLocateResult {
@@ -632,7 +640,9 @@ export function motorLocate(params: Partial<MotorLocateParams>): MotorLocateResu
   if (typeof params.tab === "boolean") query.tab = params.tab;
   if (params.viewOption !== undefined) {
     if (MOTOR_SEE_THROUGH.indexOf(params.viewOption) === -1) throw new BadParamsError("Unknown viewOption");
-    query.viewOption = params.viewOption;
+    // The pinned toolbar puts Underground View first (DDIDX_UNDERGROUND_INSIDE).
+    if (params.viewOption === "underground") query.index = 0;
+    else query.viewOption = params.viewOption;
   }
   if (params.scroll === true) query.scroll = true;
   const motor = getMotor();

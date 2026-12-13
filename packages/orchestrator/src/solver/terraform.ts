@@ -1,3 +1,4 @@
+import { plantEdits, type PlantCatalog } from "./vegetation.ts";
 import {
   ClearableItemFlag,
   LAND_STEP_Z,
@@ -20,6 +21,7 @@ import { mapCentre } from "./upkeep.ts";
 export const TERRAFORM_OPERATIONS = [
   "flatten_for_building",
   "clear_trees",
+  "clear_plants",
   "dig_lake",
   "fill_water",
   "raise_hill",
@@ -69,20 +71,22 @@ function zoneBounds(
 export function countZoneBuildableTiles(
   grid: TileGrid,
   zone: ZoneSummary,
-): { clearTiles: number; flatTiles: number } {
+): { clearTiles: number; flatTiles: number; drainableTiles: number } {
   const bounds = zoneBounds(zone, grid);
   let clearTiles = 0;
   let flatTiles = 0;
+  let drainableTiles = 0;
   for (let y = bounds.minY; y <= bounds.maxY; y++) {
     for (let x = bounds.minX; x <= bounds.maxX; x++) {
       const t = grid.get(x, y);
       if (!t || !t.owned || t.isParkEntrance) continue;
+      if (!grid.construction?.landscapeLocked && !isProtectedTile(t) && hasWater(t)) drainableTiles++;
       if (!grid.isClearForBuilding(x, y, false)) continue;
       clearTiles++;
       if (t.slope === 0) flatTiles++;
     }
   }
-  return { clearTiles, flatTiles };
+  return { clearTiles, flatTiles, drainableTiles };
 }
 
 function isProtectedTile(t: TileSummary): boolean {
@@ -152,8 +156,13 @@ export function planTerraformZone(
     zoneId: number;
     operation: TerraformOperation;
     groundStyle?: GroundStyle;
+    plantFocus?: TileXY;
+    plants?: PlantCatalog;
   },
 ): TerraformPlan {
+  if (grid.construction?.landscapeLocked && opts.operation !== "clear_trees" && opts.operation !== "clear_plants") {
+    return nothing("Terrain", mapCentre(grid), "This scenario forbids landscaping.");
+  }
   const zone = world.analysis.zones.find((z) => z.id === opts.zoneId);
   if (!zone) {
     return nothing(`Zone #${opts.zoneId}`, mapCentre(grid), `Zone #${opts.zoneId} does not exist.`);
@@ -181,10 +190,27 @@ export function planTerraformZone(
   const at = (t: TileSummary): TileXY => ({ x: t.x, y: t.y });
 
   switch (opts.operation) {
+    case "clear_plants":
     case "clear_trees": {
-      // Large scenery is left alone, so a tile holding only that is not a target.
-      const target = zoneTiles.filter((t) => !isProtectedTile(t) && t.hasSmallScenery).slice(0, MAX_TILE_OPS);
-      if (target.length === 0) return nothing(label, focus, `No clearable trees/small scenery found in ${label}.`);
+      const patch = opts.plantFocus;
+      if (patch || opts.operation === "clear_plants") {
+        if (patch && !zoneTiles.some(t => t.x === patch.x && t.y === patch.y))
+          return nothing(label, focus, "Choose an owned tile within the requested zone.");
+        const distance = (p: TileXY) => patch ? Math.max(Math.abs(p.x - patch.x), Math.abs(p.y - patch.y)) : 0;
+        const inside = (p: TileXY) => p.x >= bounds.minX && p.x <= bounds.maxX &&
+          p.y >= bounds.minY && p.y <= bounds.maxY && distance(p) <= 3;
+        const candidates = opts.plants ? plantEdits(grid,opts.plants).filter(edit =>
+          patch ? edit.points.some(inside) : inside(edit.step.tile!)) : [];
+        const nearest = (e: typeof candidates[number]) => Math.min(...e.points.map(distance));
+        candidates.sort((a,b) => nearest(a) - nearest(b));
+        const firstTree = candidates.find(e => e.step.call.clearLargeTree);
+        const edits = patch ? candidates.filter(e => !e.step.call.clearLargeTree || e === firstTree).slice(0,MAX_TILE_OPS) : candidates;
+        if (!edits.length) return nothing(label,focus,"No eligible vegetation in this area.");
+        return plan({ steps:edits.map(e => e.step), tiles:edits.flatMap(e => e.points),
+          description:`Vegetation clearance in ${label} (${edits.length} eligible edits)` });
+      }
+      const target = zoneTiles.filter(t => !isProtectedTile(t) && t.hasSmallScenery).slice(0,MAX_TILE_OPS);
+      if (!target.length) return nothing(label, focus, `No clearable trees/small scenery found in ${label}.`);
       const steps = target.map((t) => {
         const wx = tileToWorld(t.x);
         const wy = tileToWorld(t.y);
@@ -193,13 +219,8 @@ export function planTerraformZone(
           args: { x1: wx, y1: wy, x2: wx, y2: wy, itemsToClear: ClearableItemFlag.SMALL_SCENERY },
         });
       });
-      return plan({
-        steps,
-        tiles: target.map(at),
-        description: `Cleared small scenery on ${target.length} tile(s) in ${label}`,
-      });
+      return plan({ steps, tiles: target.map(at), description: `Cleared small scenery on ${target.length} tile(s) in ${label}` });
     }
-
     case "flatten_for_building": {
       const dryClear = zoneTiles.filter((t) => !isProtectedTile(t) && !hasWater(t) && !t.hasScenery);
       if (dryClear.length === 0) return nothing(label, focus, `No dry clearable tiles found in ${label}.`);

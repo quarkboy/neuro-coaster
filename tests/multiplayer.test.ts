@@ -173,6 +173,7 @@ test("proposeSites skips tiles reserved by another agent and falls back only whe
       return { objects: [] };
     },
     getTrackSegments: async () => [],
+    queryBatch: async (calls: unknown[]) => ({ results: calls.map(() => ({ ok: true, cost: 0 })) }),
     listReservations: async () => ({ reservations }),
   } as unknown as IpcClient;
 

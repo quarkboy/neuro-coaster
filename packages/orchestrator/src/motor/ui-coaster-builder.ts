@@ -10,6 +10,8 @@ import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { BuildStep } from "../solver/build-plan.ts";
 import type { BuildStepContext } from "../stage/stage.ts";
 import { slidePieces } from "../solver/ride-design.ts";
+import { ConstructionView } from "./construction-view.ts";
+import { UiBuild } from "./ui-builder.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
 import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
 
@@ -239,15 +241,30 @@ export class UiCoasterBuilder {
   ): Promise<ExecuteBatchResult> {
     const results: EngineActionResult[] = [];
     let completedCount = 0;
-
+    const { engine, choreographer, sight } = this.operator;
+    const view = new ConstructionView(engine, sight, this.client);
+    let paths: UiBuild | null | undefined;
     try {
+      await view.begin();
       for (let i = 0; i < steps.length; i++) {
         signal?.throwIfAborted();
         const step = steps[i]!;
         let outcome: FlowOutcome = null;
 
         if (this.operator.usable && COASTER_BUILDER_ACTIONS.has(step.call.action)) {
-          outcome = await this.runStepFlow(step, signal);
+          outcome = await this.runStepFlow(step, view, signal);
+        } else if (step.call.action === "footpathplace" && this.operator.usable && step.tile) {
+          // Finishing a custom coaster supplies its huts and paths together.
+          // Keep one Footpaths window for both the exit and queue.
+          if (paths === undefined) {
+            paths = await UiBuild.begin(engine, choreographer, this.client, {
+              kind: "path", label: "Coaster access", site: step.tile, rotation: 0, baseZ: step.z ?? 0,
+              footprint: steps.flatMap(s => s.tile ? [s.tile] : []), steps: [...steps],
+              queueTiles: steps.filter(s => s.kind === "queue").length,
+              exitTiles: steps.filter(s => s.kind === "path").length,
+            }, this.note, signal);
+          }
+          if (paths) outcome = await paths.step(i, step.call, { index: i, total: steps.length, signal });
         }
 
         if (outcome === null) {
@@ -255,6 +272,9 @@ export class UiCoasterBuilder {
             await this.closeIfOpen(signal).catch(() => {});
           }
           await this.operator.engine.capture(false).catch(() => false);
+          if (COASTER_BUILDER_ACTIONS.has(step.call.action)) {
+            await engine.run(s => view.follow(step.call, s), signal);
+          }
           await this.fallbackStep(step, { index: i, total: steps.length, signal });
           const direct = (await this.client.executeBatch([step.call], true)).results[0] ?? {
             ok: false,
@@ -275,14 +295,20 @@ export class UiCoasterBuilder {
     } catch (err) {
       await this.operator.dropEverything();
       throw err;
+    } finally {
+      try {
+        await paths?.end();
+      } finally {
+        await view.restore(s => this.closeIfOpen(s));
+      }
     }
   }
 
-  private async runStepFlow(step: BuildStep, signal?: AbortSignal): Promise<FlowOutcome> {
+  private async runStepFlow(step: BuildStep, view: ConstructionView, signal?: AbortSignal): Promise<FlowOutcome> {
     try {
       return await this.operator.engine.run(async (s) => {
         await this.operator.prepare(s);
-        return this.executeWindowStep(step, s);
+        return this.executeWindowStep(step, s, view);
       }, signal);
     } catch (err) {
       if (!(err instanceof UiFlowError)) throw err;
@@ -291,14 +317,15 @@ export class UiCoasterBuilder {
     }
   }
 
-  async executeWindowStep(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
+  async executeWindowStep(step: BuildStep, signal: AbortSignal, view: ConstructionView): Promise<FlowOutcome> {
+    await view.follow(step.call, signal);
     switch (step.call.action) {
       case "mazesettrack":
         return this.runMazeStep(step, signal);
       case "trackplace":
-        return this.runTrackPlace(step, signal);
+        return this.runTrackPlace(step, signal, view);
       case "trackremove":
-        return this.runTrackRemove(step, signal);
+        return this.runTrackRemove(step, signal, view);
       case "rideentranceexitplace":
         return this.runHutPlace(step, signal);
       default:
@@ -363,7 +390,7 @@ export class UiCoasterBuilder {
     return entry ? resultOf(entry) : null;
   }
 
-  private async runTrackPlace(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
+  private async runTrackPlace(step: BuildStep, signal: AbortSignal, view: ConstructionView): Promise<FlowOutcome> {
     const op = this.operator;
     const { args } = step.call;
     const rideId = num(args.ride);
@@ -434,6 +461,7 @@ export class UiCoasterBuilder {
 
     // Frame the target piece in the viewport so the viewer watches the ghost piece snap into place.
     await op.choreographer.frameWorld({ x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z }, signal);
+    await view.ensure(signal);
 
     if (!(await op.clickable("ride_construction", undefined, "construct"))) return null;
     const mark = await op.engine.actionMark();
@@ -629,7 +657,7 @@ export class UiCoasterBuilder {
     }
   }
 
-  private async runTrackRemove(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
+  private async runTrackRemove(step: BuildStep, signal: AbortSignal, view: ConstructionView): Promise<FlowOutcome> {
     const op = this.operator;
     const { args } = step.call;
     const x = num(args.x);
@@ -640,6 +668,7 @@ export class UiCoasterBuilder {
     if (x === undefined || y === undefined || z === undefined || rideId === undefined || rideId < 0) return null;
 
     await this.ensureOpen(rideId, signal);
+    await view.ensure(signal);
     if (!(await op.clickable("ride_construction", undefined, "demolish"))) return null;
 
     await op.choreographer.frameWorld({ x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z }, signal);

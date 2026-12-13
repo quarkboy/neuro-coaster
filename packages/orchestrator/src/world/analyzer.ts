@@ -48,7 +48,7 @@ export function analyzePark(
     });
   }
 
-  if (snapshot.cash < 5000) {
+  if (!snapshot.attendance?.noMoney && snapshot.cash < 5000) {
     bottlenecks.push({
       severity: cashHeadroom < 5000 ? "critical" : "warning",
       kind: "low_cash",

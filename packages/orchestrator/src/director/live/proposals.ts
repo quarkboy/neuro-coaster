@@ -1,5 +1,8 @@
+import { plantFreeGrid } from "../../solver/vegetation.ts";
+import { coasterEntries, coasterGoal } from "../scenario.ts";
+import { previewPlants, plantsFor, clearingFor, pendingPlant, clearingLabel, type Clearing } from "./vegetation.ts";
 import {
-  RideMode,
+  RideMode, RideType,
   TILE_SIZE,
   TrackElemType,
   manhattan,
@@ -10,6 +13,10 @@ import {
   type TileXY,
 } from "@neuro-coaster/protocol";
 import {
+  CoasterDraftSession,
+  starterFootprint,
+  hutClearanceSpans,
+  plannedPathTilesToSpans,
   computePieceTimeline,
   describeStationSite,
   isCustomCoasterEligible,
@@ -23,14 +30,14 @@ import { bindStep, type BuildPlan } from "../../solver/build-plan.ts";
 import { FLAT_RIDE_SPECS, isFacilityRideType, planFlatRideAt, planFlatRideSites } from "../../solver/flat-rides.ts";
 import { planPathExpansions } from "../../solver/path-expansion.ts";
 import { pathSteps } from "../../solver/track-steps.ts";
-import { matchTd6ToInventedRide, planTd6At, planTd6Sites } from "../../solver/td6-placement.ts";
+import { aboveScenery, matchTd6ToInventedRide, planTd6At, planTd6Sites } from "../../solver/td6-placement.ts";
 import { designHelp, designRide } from "../../solver/ride-design.ts";
 import { customRideLayouts } from "../../solver/custom-rides.ts";
 import type { TrackDesign } from "../../solver/td6-placement.ts";
 import type { ParsedTd6 } from "../../solver/td6.ts";
 import { isPointToPointTransport, planTransportRideRoutes, planTransportRouteAt } from "../../coaster/transport.ts";
 import type { TrackHead } from "../../solver/track-walker.ts";
-import type { TileGrid } from "../../world/tile-grid.ts";
+import { volumeFree, type TileGrid } from "../../world/tile-grid.ts";
 import type { SiteProposal } from "../engine.ts";
 import type { BuildMenuOption } from "../presenter.ts";
 import type { DirectorWorldView } from "../../world/world-view.ts";
@@ -57,6 +64,7 @@ export interface BuildPlanPayload {
   interactive?: InventedRideInfo;
   plan: BuildPlan;
   /** World-model revision the plan was made against. */
+  clearance?: Clearing;
   revision: number;
   /** Plans the same build at the same site on a newer grid; null if it no longer fits. */
   replan: (grid: TileGrid) => BuildPlan | null;
@@ -66,6 +74,7 @@ export interface CoasterStationPayload {
   kind: "custom_coaster_station";
   stationSite: CustomCoasterStationSite;
   /** World-model revision the site was found against. */
+  clearance?: Clearing;
   revision: number;
   /** The existing ride this station sits beside and departs with, when there is one. */
   syncPartner?: SyncPartnerInfo;
@@ -89,6 +98,7 @@ function finalizeProposals(unreserved: SiteProposal[], contested: SiteProposal[]
 
 /** What a category's site search is given. */
 interface ProposeRequest {
+  original: TileGrid;
   grid: TileGrid;
   /** World-model revision of `grid`. */
   revision: number;
@@ -97,6 +107,7 @@ interface ProposeRequest {
   /** The catalog entry Neuro picked; null for categories without a catalog. */
   option: BuildMenuOption | null;
   syncWithRideId?: number;
+  preferTunnels?: boolean;
   reservedKeys: ReadonlySet<string>;
 }
 
@@ -117,8 +128,13 @@ interface CategoryProposer {
 
 type SiteSearch = { existingRides: DirectorWorldView["rides"]; heatCells: DirectorWorldView["guests"]["heatCells"] };
 
-function siteSearch(world: DirectorWorldView): SiteSearch {
-  return { existingRides: world.rides, heatCells: world.guests.heatCells };
+function siteSearch(world: DirectorWorldView, type?: number): SiteSearch {
+  const need = type === RideType.FOOD_STALL ? "hungry" : type === RideType.DRINK_STALL ? "thirsty" : undefined;
+  const cells = world.guests.heatCells;
+  // Among busy sites, favour guests who currently need this product.
+  const heatCells = need && cells.some(c => c[need]) ?
+    cells.map(c => ({ ...c, count: Math.round(c.count * 0.25) + (c[need] ?? 0) * 2 })) : cells;
+  return { existingRides: world.rides, heatCells };
 }
 
 const NO_ITEM: ProposeResult = { itemName: "Unknown", proposals: [] };
@@ -134,14 +150,19 @@ function flatRideProposer(
         .filter((item) => item.category === researchCategory && FLAT_RIDE_SPECS[item.rideType] && (!filter || filter(item)))
         .map((item, i) => ({ number: i + 1, label: item.name, rideItem: item })),
 
-    async propose(_ctx, { grid, revision, catalog, world, option, reservedKeys }) {
+    async propose(ctx, { grid, revision, catalog, world, option, reservedKeys }) {
       const item = option?.rideItem;
       if (!item) return NO_ITEM;
       const unreserved: SiteProposal[] = [];
       const contested: SiteProposal[] = [];
-      for (const { site, plan, elevated } of planFlatRideSites(grid, item, catalog.pathStyle, siteSearch(world))) {
+      const clearance = grid.construction?.heightCap
+        ? (await ctx.catalog.coasterSpec(item.rideType, item.objectIndex))?.clearanceHeight : undefined;
+      for (const { site, plan, elevated } of planFlatRideSites(grid, item, catalog.pathStyle, siteSearch(world,item.rideType))) {
+        if (site.tiles.some(t=>grid.get(t.x,t.y)?.spans?.some(s=>s.kind==="large_scenery"))) continue;
         const reserved = overlapsReservedTiles(plan.footprint, reservedKeys);
         if (reserved && contested.length >= MAX_PROPOSALS) continue;
+        if (clearance && site.tiles.some(p => !grid.permits(grid.get(p.x,p.y)!, plan.baseZ, plan.baseZ + clearance))) continue;
+        if (!(await pathsAccepted(ctx, grid, footpathCalls(plan)))) continue;
         const anchor = { x: site.x, y: site.y, baseZ: site.baseZ, nearestPathZ: site.nearestPathZ, tiles: site.tiles };
         const proposal = makeProposal(0, {
           summary: siteMessages.flatRide({
@@ -241,6 +262,8 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
         if (!added) break;
         idx++;
       }
+      const goal = coasterGoal(world.snapshot);
+      const occupied = new Set(coasterEntries(world).filter(e => e.qualifies).map(e => e.ride.operation!.objectIndex));
       return ordered.map(({ td6, ride }, i) => ({
         number: i + 1,
         label: siteMessages.designOption({
@@ -249,7 +272,9 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
           sizeX: td6.spaceRequiredX,
           sizeY: td6.spaceRequiredY,
           excitement: td6.excitement,
-        }),
+        }) + (td6.lengthMetres ? ` · saved length ${td6.lengthMetres}m` : " · length unknown") +
+          (goal?.length && td6.lengthMetres && td6.lengthMetres < goal.length ? " · below target length" : "") +
+          (occupied.has(ride.objectIndex) ? " · already counts" : ""),
         rideItem: ride,
         td6Name: td6.name,
       }));
@@ -268,6 +293,7 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
       const caps = await ctx.client.coasterCapabilities();
       if (!caps.available) return [];
       const options: BuildMenuOption[] = [];
+      const occupied = new Set(coasterEntries(world).filter(e => e.qualifies).map(e => e.ride.operation!.objectIndex));
       for (const ride of world.research.inventedRides) {
         if (ride.category !== "rollercoaster") continue;
         const spec = await ctx.catalog.coasterSpec(ride.rideType, ride.objectIndex);
@@ -278,7 +304,7 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
             rideName: ride.name,
             maxHeightFt: Math.round(spec.maxHeight * 5),
             loops: spec.flags.verticalLoop,
-          }),
+          }) + (occupied.has(ride.objectIndex) ? " · already counts" : ""),
           rideItem: ride,
         });
       }
@@ -349,9 +375,9 @@ export async function proposeSites(
   category: BuildCategory,
   option: BuildMenuOption | null,
   world: DirectorWorldView,
-  opts: { syncWithRideId?: number } = {},
+  opts: { syncWithRideId?: number; preferTunnels?: boolean } = {},
 ): Promise<ProposeResult> {
-  const [catalog, grid, reservationsRes] = await Promise.all([
+  const [catalog, original, reservationsRes] = await Promise.all([
     ctx.catalog.load(),
     ctx.world.getGrid(),
     typeof ctx.client.listReservations === "function"
@@ -366,15 +392,69 @@ export async function proposeSites(
     }
   }
   const revision = ctx.world.getRevision();
-  const result = await PROPOSERS[category].propose(ctx, {
+  // Keep the existing route whenever it fits, especially for authored
+  // track layouts whose station geometry constrains both approaches.
+  const propose = (grid: TileGrid) => PROPOSERS[category].propose(ctx, {
+    original,
     grid,
     revision,
     catalog,
     world,
     option,
     syncWithRideId: opts.syncWithRideId,
+    preferTunnels: opts.preferTunnels,
     reservedKeys,
   });
+  const result = await propose(original);
+  const flat = ["gentle_ride","thrill_ride","shop_stall","facilities"].includes(category);
+  const canExpand = flat || category === "path_expansion" || !result.proposals.length;
+  const grid = canExpand ? await previewPlants(ctx, original, reservedKeys,
+    !!world.snapshot.rules?.restrictions.includes("forbidTreeRemoval")) : original;
+  const alternatives = grid === original ? [] : (await propose(grid)).proposals;
+  const accepted: SiteProposal[] = [];
+  const candidates = [...result.proposals,...alternatives];
+  for (const p of candidates) {
+    if (accepted.length === MAX_PROPOSALS) break;
+    if (alternatives.includes(p) && accepted.some(a => a.focus.x === p.focus.x && a.focus.y === p.focus.y && a.focus.z === p.focus.z)) continue;
+    const cells = p.tiles.map(t => grid.get(t.x,t.y));
+    const payload = payloadOf(p);
+    const paths = payload.kind === "build_plan" ? payload.plan.steps.filter(s => s.call.action === "footpathplace")
+      : [...payload.stationSite.queue,...payload.stationSite.exitPath].map(t=>({tile:t,z:t.baseZ}));
+    const pathTiles = new Map(paths.map(s=>[tileKey(s.tile!.x,s.tile!.y),s.z]));
+    const targets = p.tiles.filter(t => {
+      const key = tileKey(t.x,t.y);
+      const z = pathTiles.get(key);
+      if (payload.kind === "build_plan" && payload.plan.trackIntervals) {
+        const spans = payload.plan.trackIntervals.get(key);
+        if (spans && !aboveScenery(original, t.x, t.y, spans)) return true;
+        if (spans && z === undefined && !payload.plan.steps.some(s =>
+          (s.kind === "entrance" || s.kind === "exit") && s.tile?.x === t.x && s.tile.y === t.y)) return false;
+      }
+      if (z !== undefined) return z >= (grid.get(t.x,t.y)?.surfaceZ ?? 0);
+      return payload.kind === "custom_coaster_station" || payload.plan.kind === "flat_ride" || payload.plan.kind === "stall" ||
+        payload.plan.kind === "td6_coaster" || payload.plan.kind === "custom_ride";
+    });
+    if (flat && targets.some(t => grid.get(t.x,t.y)?.hasScenery)) continue;
+    const clearance = await clearingFor(ctx,grid,targets);
+    if (clearance) {
+      if (!Number.isFinite(clearance.cost) || (!world.snapshot.attendance?.noMoney && clearance.cost > world.snapshot.cash)) continue;
+      payload.clearance = clearance;
+      p.summary += " (" + clearingLabel(clearance) + ", path checked after clearing)";
+      p.tiles = [...p.tiles, ...clearance.edits.flatMap(e => e.points)];
+      p.cost += clearance.cost;
+    }
+    p.choice = accepted.length + 1;
+    accepted.push(p);
+    const buried = payload.kind === "build_plan" && payload.plan.steps.some(step =>
+      step.tile && step.z !== undefined && step.z < (grid.get(step.tile.x, step.tile.y)?.surfaceZ ?? 0));
+    const routes = [
+      buried && "underground section",
+      cells.some(t => t?.hasRights && !t.owned) && "uses construction rights",
+      cells.some(t => t?.waterHeight) && "crosses water",
+    ].filter(Boolean);
+    if (routes.length) p.summary += " (" + routes.join(", ") + ")";
+  }
+  result.proposals = accepted;
   await showProposals(ctx, result.proposals);
   return result;
 }
@@ -384,10 +464,11 @@ export async function proposeSites(
  * connecting paths are the part of a plan most likely to disagree with the
  * engine, so they are checked before a site is offered.
  */
-async function pathsAccepted(ctx: LiveContext, calls: EngineActionCall[]): Promise<boolean> {
+async function pathsAccepted(ctx: LiveContext, grid: TileGrid, calls: EngineActionCall[]): Promise<boolean> {
+  calls = calls.filter(c => !pendingPlant(grid,c));
   if (calls.length === 0) return true;
   const dry = await ctx.client.queryBatch(calls);
-  return dry.results.every((r) => r.ok);
+  return dry.results.length === calls.length && dry.results.every((r) => r.ok);
 }
 
 function footpathCalls(plan: BuildPlan): EngineActionCall[] {
@@ -409,7 +490,7 @@ async function proposeTransportRoutes(
   for (const route of routes) {
     const reserved = overlapsReservedTiles(route.plan.footprint, reservedKeys);
     if (reserved && contested.length >= MAX_PROPOSALS) continue;
-    if (!(await pathsAccepted(ctx, footpathCalls(route.plan)))) continue;
+    if (!(await pathsAccepted(ctx, grid, footpathCalls(route.plan)))) continue;
     const proposal = makeProposal(0, {
       summary: route.summary,
       cost: 0,
@@ -482,6 +563,7 @@ async function proposeCoasterStationSites(
     candidates = planSyncedParallelStationSites(grid, rideItem, spec, sync.stationOrigin, catalog.segmentsByType);
   } else {
     candidates = planCustomCoasterStationSites(grid, rideItem, spec, catalog.segmentsByType, {
+      preferTunnels: req.preferTunnels,
       maxSites: MAX_PROPOSALS * 2,
     });
   }
@@ -503,7 +585,32 @@ async function proposeCoasterStationSites(
       ...pathSteps(stationSite.exitPath, catalog.pathStyle),
       ...pathSteps(stationSite.queue, catalog.pathStyle),
     ].map(step => step.call);
-    if (!(await pathsAccepted(ctx, pathCalls))) continue;
+    if (!(await pathsAccepted(ctx, grid, pathCalls))) continue;
+
+    // The global vegetation preview is optimistic. Recheck against only the
+    // plants that will actually appear in the priced removal plan.
+    const viable = async (pendingTrack: boolean) => {
+      const edits = plantsFor(grid, tiles);
+      const local = edits.length ? plantFreeGrid(req.original, edits).grid : req.original;
+      const pending = pendingTrack || stationSite.stationTiles.some(t => req.original.get(t.x, t.y)?.hasScenery);
+      return CoasterDraftSession.canStart({
+        client: ctx.client, stage: ctx.stage, getGrid: async () => local,
+        segmentsByType: catalog.segmentsByType, pathStyle: catalog.pathStyle, syncPartner,
+      }, stationSite, pending);
+    };
+    if (!await viable(false)) {
+      if (grid === req.original) continue;
+      // Where necessary include only trees intersecting a specific departure
+      // and return, leaving scenery over tunnels and below bridges intact.
+      const footprint = starterFootprint(grid, stationSite.origin, spec, catalog.segmentsByType, [
+        ...hutClearanceSpans(stationSite.entrance, stationSite.exit),
+        ...plannedPathTilesToSpans(stationSite),
+      ], 2500);
+      const blocked = footprint?.filter(t => !volumeFree(req.original.get(t.x, t.y)!, t.lowZ, t.highZ));
+      if (!blocked?.length || !plantsFor(grid, blocked).length) continue;
+      tiles.push(...blocked.map(({ x, y }) => ({ x, y })));
+      if (!await viable(true)) continue;
+    }
 
     const payload: CoasterStationPayload = {
       kind: "custom_coaster_station",
@@ -550,7 +657,7 @@ async function proposeTd6Sites(
       (a) => a.rotation === rotation && manhattan(a.site, site) < MIN_COASTER_PROPOSAL_SPACING,
     );
     if (tooClose) continue;
-    const calls = footpathCalls(plan);
+    const calls = footpathCalls(plan).filter(c => !pendingPlant(grid,c));
     const dry = await ctx.client.queryBatch(calls);
     if (dry.results.length !== calls.length || !dry.results.every((r) => r.ok)) continue;
 
@@ -588,7 +695,7 @@ async function proposePathExpansions(ctx: LiveContext, { grid, revision, catalog
   for (const { plan, from, toward } of planPathExpansions(grid, pathStyle)) {
     const reserved = overlapsReservedTiles(plan.footprint, reservedKeys);
     if (reserved && contested.length >= MAX_PROPOSALS) continue;
-    const dry = await ctx.client.queryBatch(plan.steps.map((s) => bindStep(s, undefined)));
+    const dry = await ctx.client.queryBatch(plan.steps.map((s) => bindStep(s, undefined)).filter(c => !pendingPlant(grid,c)));
     if (!dry.results.every((r) => r.ok)) continue;
     const cost = dry.results.reduce((sum, r) => sum + r.cost, 0);
     const sameExtension = (other: BuildPlan): boolean =>

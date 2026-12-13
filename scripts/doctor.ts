@@ -35,11 +35,10 @@ function reportPatchedBuild(config: AppConfig): void {
   const srcDir = path.join(config.rootDir, "vendor/openrct2-src");
   const patchDir = path.join(config.rootDir, "openrct2/patches");
   const patches = fs.readdirSync(patchDir).filter((f) => f.endsWith(".patch")).sort();
-  const refBin = builtGui ? config.openrct2PatchedGuiBin : config.openrct2PatchedCliBin;
-  const binTime = Math.min(
-    builtGui ? fs.statSync(config.openrct2PatchedGuiBin).mtimeMs : Infinity,
-    builtCli ? fs.statSync(config.openrct2PatchedCliBin).mtimeMs : Infinity,
-  );
+  const binaries = [config.openrct2PatchedGuiBin, config.openrct2PatchedCliBin]
+    .filter(bin => fs.existsSync(bin))
+    .map(bin => ({ bin, time: fs.statSync(bin).mtimeMs }));
+
   let current = builtGui && builtCli;
   if (!builtGui || !builtCli) {
     console.log("[doctor] NOTE only one patched binary exists; run scripts/build-openrct2.sh to build both openrct2 and openrct2-cli");
@@ -52,12 +51,18 @@ function reportPatchedBuild(config: AppConfig): void {
       current = false;
       continue;
     }
-    // The binaries must be newer than every source file the patch touches.
-    const touched = [...fs.readFileSync(patch, "utf8").matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => path.join(srcDir, m[1]!));
-    const stale = touched.filter((file) => fs.existsSync(file) && fs.statSync(file).mtimeMs > binTime);
-    if (stale.length > 0) {
-      console.log(`[doctor] NOTE ${rel(refBin)} is older than ${stale.length} patched source file(s), e.g. ${rel(stale[0]!)}. Run scripts/build-openrct2.sh`);
-      current = false;
+    // The CLI does not link openrct2-ui. Only shared sources need both binaries rebuilt.
+    const touched = [...fs.readFileSync(patch, "utf8").matchAll(/^\+\+\+ b\/(.+)$/gm)].map(m => m[1]!);
+    for (const { bin, time } of binaries) {
+      const stale = touched.filter(file => {
+        if (bin === config.openrct2PatchedCliBin && file.startsWith("src/openrct2-ui/")) return false;
+        const source = path.join(srcDir, file);
+        return fs.existsSync(source) && fs.statSync(source).mtimeMs > time;
+      });
+      if (stale.length > 0) {
+        console.log(`[doctor] NOTE ${rel(bin)} is older than ${stale.length} patched source file(s), e.g. ${stale[0]}. Run scripts/build-openrct2.sh`);
+        current = false;
+      }
     }
   }
   if (current) {

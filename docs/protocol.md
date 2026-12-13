@@ -1,4 +1,4 @@
-# Neuro-Coaster IPC Protocol (v17)
+# Neuro-Coaster IPC Protocol (v19)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
@@ -8,34 +8,41 @@ The version is `PROTOCOL_VERSION` in that file, sent as `v` in every message. A 
 
 ---
 
+Version 19 separates navigation thoughts in the retention report and counts their overlap with low happiness, hunger, thirst and wanting to go home. Only aggregates and named ride targets are added.
+
+Version 18 adds guarded path edits to `EngineActionCall`. Both query and execution check `pathRemoval` against the closed area, its remaining path geometry, reservations, occupants and owned signs. The occupancy check returns a refusal without exporting guest coordinates. `openFence` checks the selected mesh fence. `relayEdges` checks the footpath and preserves its current surface and railings. Older plugins could ignore these guards, so the orchestrator requires a matching version.
+
 ## 1. Wire Framing
 
 Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin sockets carry strings only, so there is no binary framing.
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":17,"type":"req","id":1,"method":"ping","params":{}}
+{"v":19,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
+
+The ping result below is abbreviated.
+
 ```json
-{"v":17,"type":"res","id":1,"ok":true,"result":{...}}
+{"v":19,"type":"res","id":1,"ok":true,"result":{"protocolVersion":19}}
 ```
 Or on error:
 ```json
-{"v":17,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":19,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":17,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":19,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
 
 ## 2. Conventions
 
-- **Every request completes promptly.** A request is answered on the next game tick (about 25 ms at normal speed). Nothing holds a request open while something plays out on screen.
+- **Every request completes promptly.** Requests are handled on game ticks. Large reads and scratch simulations can take longer than a tick. Nothing holds a request open while something plays out on screen.
 - **Long-running work is paced by the orchestrator** as a series of short requests (an animated build is one short `execute_batch` per step, with the orchestrator's `Stage` deciding the delay), or is started by a request that returns at once and reports completion through an event. Either way, cancelling is "send nothing more" or one more short request. The `motor_*` methods follow the second form.
 - **Coordinates:** tile coordinates (`TileXY`, `TileRect`) for anything about the map grid; world units (32 per tile, `WorldXY`) only where the engine wants them (`GameAction` args, camera targets). Helpers and named engine constants live in `packages/protocol/src/coords.ts` and `openrct2.ts`.
 - **One owner per UI surface:** `set_highlight` is the only writer of the tile-selection overlay; `focus_camera` only moves the viewport; `update_hud` only draws the HUD window.
@@ -48,10 +55,11 @@ Or on error:
 |---|---|---|---|
 | `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name, `networkMode`, and connected multiplayer `players`. |
 | `get_snapshot` | `{}` | `ParkSnapshot` | Park KPIs, date, scenario objective, current weather, ride count and plugin ticks. v17 adds attendance history, admissions, current and previous monthly marketing spend, and campaign rows from patch 0007. An absent campaign list means unavailable. An empty list means none active. v14 adds objectiveLength (metres), objectiveExcitement (hundredths) and objectiveMonthlyIncome (tenths of a dollar) to ScenarioInfo. |
-| `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations, colours, crashed flag, attributed `owner` (`EditActor`), and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
+| `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations (including optional entrance and exit coordinates, heights and directions), optional `maintenance` (inspection interval index, reliability, empty flag, departure flags and waits), colours, crashed flag, attributed `owner` (`EditActor`), and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
 | `get_objects` | `{ objectType }` | `{ objects: LoadedObjectSummary[] }` | Loaded objects of one type (`"ride"`, `"footpath_surface"`, `"footpath_railings"`, `"footpath_addition"`, `"small_scenery"`, `"scenery_group"`, `"terrain_surface"`, `"terrain_edge"`, ...). Scenery carries `flags`, `price`, `height` and its groups; groups carry their `items`. |
 | `get_map_tiles` | `{ x0?, y0?, width?, height? }` | `MapTilesWire` | Columnar tile data for a rectangle (defaults to the whole map). See §5. |
 | `get_guests_summary` | `{}` | `GuestsSummary` | In-park guest needs, navigation complaint counts, top thoughts, 8×8 heat cells, sample guests. v17 adds retention aggregates from visible guest bars, cash and thoughts. v16 replaces litter identity and age fields with a session-local observationId and observedTicks since first sighting. Tile X/Y, world Z and vomit flags remain. |
+| `set_staff_patrol_mode` | `{ id, mode }` | `{ ok }` | Store a staff member’s patrol policy (`auto`, `manual` or `roam`). Patrol tile edits are separate game actions. |
 | `get_staff` | `{}` | `{ staff: StaffSummary[] }` | Hired staff with type, location, and orders. |
 | `get_research` | `{}` | `ResearchSummary` | Research funding/priorities and invented ride objects. |
 | `get_track_segments` | `{ types?: number[] }` | `{ segments: TrackSegmentInfo[] }` | `TrackSegment` geometry for piece walking. |
@@ -86,12 +94,14 @@ These drive the virtual cursor, camera glides and native windows of the patched 
 | `motor_cancel` | `{}` | `{ cancelled: number[], cursor? }` | Stops the running path, pan and idle wander where they are. |
 | `motor_capture` | `{ enabled }` | `{ captured }` | While captured the virtual cursor is the game's pointer: the real mouse is ignored and `motor_cursor` clicks are real clicks. Needs motor API 2. Lapses 5 s after the last request of any kind. |
 | `motor_scenery` | `{ call: EngineActionCall, viewZ: number, checkOnly?: boolean }` | `{ status: "sent" \| "unavailable" \| "changed" }` | Rechecks the planned target and invokes the captured scenery tool or viewport handler. With `checkOnly`, validates the target without clicking. Read the action log for the game result. |
-| `motor_placement` | `{ z: number \| null, pathSlope? }` | `{ captured }` | Pins the height the construction tools build at, so nothing in front of the tile can take the click. `pathSlope` (footpaths) is 0 for flat or 4 + the slope direction. `null` unpins. |
-| `motor_ui_state` | `{}` | `{ state: MotorUiState \| null }` | Active tool (with its window's number), Ride Construction state/direction/chainLift/brakeSpeed and active piece `preview`, track-design placement direction, selected path type, the Footpaths window's mode with its piece-by-piece position, direction, slope and preview piece, the Land tool's `size` and selected `surface`, the view's see-through options, the open dropdown with its entries (`text`, `value`, `checked`, `disabled`, `separator`), the open text prompt (`text`, `maxLength`), error bubble, view rotation, game speed. |
+| `motor_placement` | `{ z: number \| null, pathSlope?, underground? }` | `{ captured }` | Pins the height the construction tools build at, so nothing in front of the tile can take the click. `pathSlope` (footpaths) is 0 for flat or 4 + the slope direction. `null` unpins. The optional boolean `underground` restores the viewport mode when a toolbar click is unavailable. |
+| `motor_ui_state` | `{}` | `{ state: MotorUiState \| null }` | Active tool (with its window's number), Ride Construction state/direction/chainLift/brakeSpeed and active piece `preview`, track-design placement direction, selected path type, the Footpaths window's mode with its piece-by-piece position, direction, slope and preview piece, the Land tool's `size` and selected `surface`, the view's see-through options including `seeThrough.underground`, the open dropdown with its entries (`text`, `value`, `checked`, `disabled`, `separator`), the open text prompt (`text`, `maxLength`), error bubble, view rotation, game speed. |
 | `motor_locate` | `{ kind, rideType?, rideObject?, name?, index?, id?, text?, value?, terrainSurface?, pathObject?, legacy?, viewOption?, sceneryType?, sceneryObject?, tab?, trackType?, scroll? }` | `{ item }` | Rectangle of a New Ride entry, a track-design row, a staff-list or ride-list row (`id`), a Scenery tab (`tab: true`) or grid tile (`sceneryType` + `sceneryObject`), or a dropdown entry (by position, text/value, `terrainSurface`, `trackType` in Ride Construction special pieces, footpath object, or the view menu's see-through option); `scroll` brings it into view first. |
 | `motor_pick` | `{ x, y, entities? }` | `{ type, x?, y?, z?, ghost?, overWorld, window?, windowNumber?, ride?, entity?, entityType? }` | What the main view shows at a pixel (see-through things excluded, preview pieces flagged `ghost`; with `entities`, the ride or the guest or staff member there), whether a click there reaches the world, and which known window covers it if not. |
 | `motor_type_text` | `{ text }` | `{ typed }` | Replaces the contents of the game's open text prompt, as typing would; `false` if none is open. The caller clicks **OK** itself. Needs motor API 3. |
 | `motor_actions` | `{ after }` | `{ seq, entries: MotorActionEntry[] }` | Game actions that really ran since sequence number `after` (construction, landscaping, ride, staff, park, guest and game-speed actions; previews and ghosts are left out), each with its arguments, cost and error. This is how a click is confirmed. The plugin keeps the last 512. |
+
+For `motor_inspect_window`, ride snapshots can include `rideModes` in dropdown order, raw `operationOption`, `numTrains` and `carsPerTrain`. Staff Pickup reports `isDisabled` during falling and pickup as well as normal disabled states. The sign window exposes `no_entry` and `remove_banner` on path banners or `remove_sign` on wall and large scenery signs.
 
 `motor_cursor` and `motor_pan` return at once and are followed by exactly one `motor_done` event carrying their `id`, when the animation ends or is cancelled. Without a motor (stock build, `openrct2-cli`) they answer `accepted: false` and no event follows; the window methods answer `null` / `false`, `motor_capture` answers `captured: false`, and `motor_ui_state` / `motor_locate` answer `null`. Nothing here needs a special case in the caller.
 
@@ -133,12 +143,13 @@ All per-tile arrays are row-major over the requested rectangle (`index = (y - y0
 ```ts
 interface MapTilesWire {
   mapWidth: number; mapHeight: number;
+  construction?: { heightCap: boolean; landscapeLocked: boolean; landPrice: number; rightsPrice: number };
   x0: number; y0: number; width: number; height: number;
   surfaceZ: number[];
   slope: number[];
   waterHeight: number[];
   flags: number[];     // TileFlag bits: owned, rights, path, queue, track, scenery, entrance, park entrance,
-                       // path addition, broken addition, small scenery
+                       // path addition, broken addition, small scenery, bin, land for sale, rights for sale
   pathZ: number[];
   pathBits: number[];  // pathEdges | (pathSlopeDir + 1) << 4 | wallEdges << 8
   upperPaths?: number[]; // triples [tileIndex, baseZ, pathBits] with queue in bit 7
@@ -152,6 +163,8 @@ interface MapTilesWire {
   spans: number[];     // flat quads [tileIndex, kindCode, baseZ, clearanceZ] per stacked element
 }
 ```
+
+The map reader sends prices per tile in tenths of a dollar, zero in no-money parks. Sale bits 4096 and 8192 are independent of current ownership. The land action uses `landbuyrights` with inclusive world coordinates and setting 0 for land or 1 for construction rights. The optional `EngineActionCall.landZ` guides the camera. With the rights tool active, `motor_ui_state.land` includes the selected rectangle (`x1`, `y1`, `x2`, `y2`). The motor checks the active mode and all four coordinates before pressing the mouse.
 
 Patch 0006 adds flags and prices for large scenery and path banners, plus `isSign` on large scenery. Object queries support `large_scenery` and `banner`. A large object's `footprint` lists its world-unit offsets, clearance and corners in sequence order. Every component still appears in `spans`. The `features` record represents the whole object at sequence zero and includes the requesting agent's ownership, height, orientation and colors. Sign records also carry the banner ID and current text. Path banners include the no-entry flag.
 

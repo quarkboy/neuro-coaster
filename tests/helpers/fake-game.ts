@@ -264,8 +264,11 @@ export class FakeGame implements MotorLink, ManagementLink {
         this.captured = (params as IpcParams<"motor_capture">).enabled;
         if (this.captured) this.idle.enabled = false;
         return { captured: this.captured };
-      case "motor_placement":
+      case "motor_placement": {
+        const { underground } = params as IpcParams<"motor_placement">;
+        if (underground !== undefined) this.seeThrough.underground = underground;
         return { captured: this.captured };
+      }
       case "motor_world_to_screen": {
         const p = params as IpcParams<"motor_world_to_screen">;
         return { points: p.points.map((point) => ({ ...this.project(point), visible: true })), screen: this.screen };
@@ -592,7 +595,7 @@ export class FakeGame implements MotorLink, ManagementLink {
         this.rotation = (this.rotation + 1) & 3;
       },
     };
-    const viewOpts: MotorSeeThrough[] = ["rides", "vehicles", "vegetation", "scenery", "paths", "supports"];
+    const viewOpts: MotorSeeThrough[] = ["underground", "rides", "vehicles", "vegetation", "scenery", "paths", "supports"];
     window.widgets["view_menu"] = {
       left: 270,
       top: 0,

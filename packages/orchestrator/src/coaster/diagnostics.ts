@@ -154,10 +154,11 @@ function canBankInPlace(sections: readonly DraftSection[], sectionIndex: number)
 export function analyzeCoasterSimulation(
   draft: CoasterDraftSnapshot,
   sim: CoasterSimResult,
-  opts: { returnRouteFound?: boolean } = {},
+  opts: { returnRouteFound?: boolean; allowFix?: (kind: CoasterFixKind, sectionIndex: number) => boolean } = {},
 ): CoasterAnalysisResult {
   const diagnostics: CoasterDiagnostic[] = [];
   const fixes: CoasterFix[] = [];
+  const allowed = opts.allowFix ?? (() => true);
   const seenFixKeys = new Set<string>();
   const supported = new Set(draft.spec.supportedTrackTypes);
 
@@ -168,7 +169,36 @@ export function analyzeCoasterSimulation(
     fixes.push({ ...fix, fixId: fixes.length + 1 });
   };
 
-  // 1. Stall analysis
+  // Fix IDs follow diagnostic order and are used directly by apply_fix.
+  const ctx = { draft, sim, diagnostics, fixes, allowed, supported, pushFix };
+  checkStall(ctx);
+  checkStation(ctx);
+  checkForces(ctx);
+
+  if (opts.returnRouteFound === false) {
+    diagnostics.push({
+      sectionIndex: Math.max(0, draft.sections.length - 1),
+      severity: "fatal",
+      kind: "no_return_path",
+      message: "No collision-free return path back to the station from current track head — undo recent elements.",
+    });
+  }
+
+  const summaryLines = diagnostics.map((d) => `[${d.severity.toUpperCase()}] ${d.message}`);
+  return { diagnostics, fixes, summaryLines };
+}
+
+interface AnalysisContext {
+  draft: CoasterDraftSnapshot;
+  sim: CoasterSimResult;
+  diagnostics: CoasterDiagnostic[];
+  fixes: CoasterFix[];
+  allowed: (kind: CoasterFixKind, sectionIndex: number) => boolean;
+  supported: ReadonlySet<number>;
+  pushFix: (fix: Omit<CoasterFix, "fixId">) => void;
+}
+
+function checkStall({ draft, sim, allowed, supported, fixes, pushFix, diagnostics }: AnalysisContext) {
   if (sim.stalled) {
     const stallPieceIdx = sim.stallPieceIndex ?? Math.max(0, draft.pieces.length - 1);
     const secIdx = findSectionIndex(draft.sections, stallPieceIdx);
@@ -176,7 +206,7 @@ export function analyzeCoasterSimulation(
     const entryMph = Math.round(sim.pieceStats[sec?.startIndex ?? stallPieceIdx]?.entrySpeedMph ?? 0);
 
     const fixHints: string[] = [];
-    if (hasUnpoweredClimb(sec) && draft.spec.flags.chainLift) {
+    if (allowed("add_chain_lift", secIdx) && hasUnpoweredClimb(sec) && draft.spec.flags.chainLift) {
       fixHints.push("add a chain lift");
       pushFix({
         kind: "add_chain_lift",
@@ -185,7 +215,7 @@ export function analyzeCoasterSimulation(
         preservesGeometry: true,
       });
     }
-    if (canLowerHill(sec)) {
+    if (allowed("lower_hill", secIdx) && canLowerHill(sec)) {
       fixHints.push("lower the hill");
       pushFix({
         kind: "lower_hill",
@@ -194,7 +224,7 @@ export function analyzeCoasterSimulation(
         preservesGeometry: false,
       });
     }
-    if (draft.spec.flags.chainLift && draft.liftSpeed < draft.spec.liftSpeedMax) {
+    if (allowed("boost_lift_speed", 0) && draft.spec.flags.chainLift && draft.liftSpeed < draft.spec.liftSpeedMax) {
       fixHints.push("increase lift speed");
       pushFix({
         kind: "boost_lift_speed",
@@ -204,7 +234,7 @@ export function analyzeCoasterSimulation(
       });
     }
     if (
-      draft.spec.flags.boosters &&
+      allowed("add_booster", secIdx) && draft.spec.flags.boosters &&
       supported.has(E.BOOSTER) &&
       hasPrecedingFlatPieces(draft.pieces, sec?.startIndex ?? stallPieceIdx, 1)
     ) {
@@ -227,13 +257,15 @@ export function analyzeCoasterSimulation(
     });
   }
 
-  // 2. Station overspeed / crash analysis
+}
+
+function checkStation({ draft, sim, allowed, supported, pushFix, diagnostics }: AnalysisContext) {
   const lastPiece = sim.pieceStats[sim.pieceStats.length - 1];
   const exitIntoStationMph = sim.completedCircuit ? (lastPiece?.exitSpeedMph ?? 0) : 0;
   if (sim.stationOverspeed || (sim.completedCircuit && exitIntoStationMph > STATION_OVERSPEED_WARN_MPH)) {
     const lastSecIdx = Math.max(0, draft.sections.length - 1);
     const speedDisplay = Math.round(sim.stationOverspeed ? Math.max(sim.headSpeedMph, exitIntoStationMph) : exitIntoStationMph);
-    const canBrake = draft.spec.flags.brakes && supported.has(E.BRAKES) && hasTrailingFlatBeforeStation(draft.pieces);
+    const canBrake = allowed("add_station_brakes", lastSecIdx) && draft.spec.flags.brakes && supported.has(E.BRAKES) && hasTrailingFlatBeforeStation(draft.pieces);
     if (canBrake) {
       pushFix({
         kind: "add_station_brakes",
@@ -251,7 +283,37 @@ export function analyzeCoasterSimulation(
     });
   }
 
-  // 3. Lateral G & Vertical G scan across visited pieces
+}
+
+function offerTrim({ draft, allowed, supported, pushFix }: AnalysisContext, sectionIndex: number, pieceIndex: number) {
+  const start = draft.sections[sectionIndex]?.startIndex ?? pieceIndex;
+  if (!allowed("add_trim_brakes", sectionIndex) || !draft.spec.flags.brakes || !supported.has(E.BRAKES) ||
+    !hasPrecedingFlatPieces(draft.pieces, start, 1)) return false;
+  pushFix({
+    kind: "add_trim_brakes", sectionIndex,
+    summary: `Add trim brakes before section ${sectionLabel(draft.sections, sectionIndex)}`,
+    preservesGeometry: true,
+  });
+  return true;
+}
+
+function checkVertical(ctx: AnalysisContext, piece: CoasterPieceTelemetry, positive: boolean) {
+  const sectionIndex = findSectionIndex(ctx.draft.sections, piece.pieceIndex);
+  const canTrim = offerTrim(ctx, sectionIndex, piece.pieceIndex);
+  const g = positive ? piece.maxVerticalG : piece.minVerticalG;
+  const fatal = positive ? g > 5.8 : g < -2.4;
+  const label = positive ? "High positive vertical G" : "Strong negative G";
+  const fix = positive ? "Add trim brakes before pullout" : "Add trim brakes before crest";
+  ctx.diagnostics.push({
+    sectionIndex, severity: fatal ? "fatal" : "warning",
+    kind: positive ? "high_vertical_g" : "negative_vertical_g",
+    message: `${label} (${g.toFixed(2)}G at ${Math.round(piece.maxSpeedMph)} mph) in section ${sectionLabel(ctx.draft.sections, sectionIndex)}.`,
+    suggestedFix: canTrim ? fix : undefined,
+  });
+}
+
+function checkForces(ctx: AnalysisContext) {
+  const { draft, sim, diagnostics, allowed, supported, pushFix } = ctx;
   let worstLatPiece: CoasterPieceTelemetry | null = null;
   let worstPosVertPiece: CoasterPieceTelemetry | null = null;
   let worstNegVertPiece: CoasterPieceTelemetry | null = null;
@@ -270,7 +332,7 @@ export function analyzeCoasterSimulation(
     const mph = Math.round(worstLatPiece.maxSpeedMph);
     const hints: string[] = [];
 
-    if (hasBankableTurn(sec) && draft.spec.flags.bankedCurves) {
+    if (allowed("bank_turn", secIdx) && hasBankableTurn(sec) && draft.spec.flags.bankedCurves) {
       hints.push("bank the turn");
       pushFix({
         kind: "bank_turn",
@@ -280,7 +342,7 @@ export function analyzeCoasterSimulation(
       });
     }
     if (
-      hasWidenableTurn(sec) &&
+      allowed("widen_turn", secIdx) && hasWidenableTurn(sec) &&
       supported.has(E.LEFT_QUARTER_TURN_5_TILES) &&
       supported.has(E.RIGHT_QUARTER_TURN_5_TILES)
     ) {
@@ -292,19 +354,7 @@ export function analyzeCoasterSimulation(
         preservesGeometry: false,
       });
     }
-    if (
-      draft.spec.flags.brakes &&
-      supported.has(E.BRAKES) &&
-      hasPrecedingFlatPieces(draft.pieces, sec?.startIndex ?? worstLatPiece.pieceIndex, 1)
-    ) {
-      hints.push("add trim brakes before the turn");
-      pushFix({
-        kind: "add_trim_brakes",
-        sectionIndex: secIdx,
-        summary: `Add trim brakes before section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: true,
-      });
-    }
+    if (offerTrim(ctx, secIdx, worstLatPiece.pieceIndex)) hints.push("add trim brakes before the turn");
 
     diagnostics.push({
       sectionIndex: secIdx,
@@ -315,66 +365,8 @@ export function analyzeCoasterSimulation(
     });
   }
 
-  if (worstPosVertPiece && worstPosVertPiece.maxVerticalG > POS_VERT_G_WARN) {
-    const secIdx = findSectionIndex(draft.sections, worstPosVertPiece.pieceIndex);
-    const sec = draft.sections[secIdx];
-    const canTrim =
-      draft.spec.flags.brakes &&
-      supported.has(E.BRAKES) &&
-      hasPrecedingFlatPieces(draft.pieces, sec?.startIndex ?? worstPosVertPiece.pieceIndex, 1);
-    if (canTrim) {
-      pushFix({
-        kind: "add_trim_brakes",
-        sectionIndex: secIdx,
-        summary: `Add trim brakes before section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: true,
-      });
-    }
-    diagnostics.push({
-      sectionIndex: secIdx,
-      severity: worstPosVertPiece.maxVerticalG > 5.8 ? "fatal" : "warning",
-      kind: "high_vertical_g",
-      message: `High positive vertical G (${worstPosVertPiece.maxVerticalG.toFixed(2)}G at ${Math.round(worstPosVertPiece.maxSpeedMph)} mph) in section ${sectionLabel(draft.sections, secIdx)}.`,
-      suggestedFix: canTrim ? "Add trim brakes before pullout" : undefined,
-    });
-  }
-
-  if (worstNegVertPiece && worstNegVertPiece.minVerticalG < NEG_VERT_G_WARN) {
-    const secIdx = findSectionIndex(draft.sections, worstNegVertPiece.pieceIndex);
-    const sec = draft.sections[secIdx];
-    const canTrim =
-      draft.spec.flags.brakes &&
-      supported.has(E.BRAKES) &&
-      hasPrecedingFlatPieces(draft.pieces, sec?.startIndex ?? worstNegVertPiece.pieceIndex, 1);
-    if (canTrim) {
-      pushFix({
-        kind: "add_trim_brakes",
-        sectionIndex: secIdx,
-        summary: `Add trim brakes before section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: true,
-      });
-    }
-    diagnostics.push({
-      sectionIndex: secIdx,
-      severity: worstNegVertPiece.minVerticalG < -2.4 ? "fatal" : "warning",
-      kind: "negative_vertical_g",
-      message: `Strong negative G (${worstNegVertPiece.minVerticalG.toFixed(2)}G at ${Math.round(worstNegVertPiece.maxSpeedMph)} mph) in section ${sectionLabel(draft.sections, secIdx)}.`,
-      suggestedFix: canTrim ? "Add trim brakes before crest" : undefined,
-    });
-  }
-
-  // 4. Return-to-station reachability check
-  if (opts.returnRouteFound === false) {
-    diagnostics.push({
-      sectionIndex: Math.max(0, draft.sections.length - 1),
-      severity: "fatal",
-      kind: "no_return_path",
-      message: "No collision-free return path back to the station from current track head — undo recent elements.",
-    });
-  }
-
-  const summaryLines = diagnostics.map((d) => `[${d.severity.toUpperCase()}] ${d.message}`);
-  return { diagnostics, fixes, summaryLines };
+  if (worstPosVertPiece && worstPosVertPiece.maxVerticalG > POS_VERT_G_WARN) checkVertical(ctx, worstPosVertPiece, true);
+  if (worstNegVertPiece && worstNegVertPiece.minVerticalG < NEG_VERT_G_WARN) checkVertical(ctx, worstNegVertPiece, false);
 }
 
 function bankPiece(type: number): number | null {

@@ -4,3 +4,31 @@ node_modules/
 dist/
 .env
 *.log
+
+# Local settings, credentials and test artifacts
+.env.*
+!.env.example
+*.pem
+*.key
+*.localstorage
+coverage/
+*.jsonl
+
+# Keep original game content, saves and exported designs out of Git.
+/rct2/
+/rct2-assets/
+/[Oo]bj[Dd]ata/
+/[Dd]ata/
+/[Ss]cenarios/
+/[Tt]racks/
+*.[Ss][Cc][46]
+*.[Ss][Vv][46]
+*.[Tt][Dd][46]
+*.[Dd][Aa][Tt]
+*.[Pp][Aa][Rr][Kk]
+*.parkobj
+*.zip
+*.7z
+*.AppImage
+rct2-part-*
+rct2-small-*

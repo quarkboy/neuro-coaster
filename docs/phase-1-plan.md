@@ -1,5 +1,7 @@
 # Neuro-Coaster — Phase 1 (MVP) Plan
 
+> Historical milestone record. File lists, protocol versions and verification results describe this phase. For current behavior see the [development guide](development-guide.md), [IPC reference](protocol.md) and [action reference](neuro-integration.md).
+
 This document details the Phase 1 (MVP) architecture, repository layout, and milestone breakdown for `neuro-coaster`, designed so Phases 2 and 3 plug in without major refactoring.
 
 ---

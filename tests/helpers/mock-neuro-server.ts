@@ -52,16 +52,20 @@ export class MockNeuroServer {
     const hit = this.frames.slice(fromIndex).find(pred);
     if (hit) return Promise.resolve(hit);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error("Timed out waiting for Neuro frame"));
-      }, timeoutMs);
-      this.waiters.push({
+      const waiter = {
         pred,
-        resolve: (f) => {
+        resolve: (frame: RecordedNeuroFrame) => {
           clearTimeout(timer);
-          resolve(f);
+          resolve(frame);
         },
-      });
+      };
+      const timer = setTimeout(() => {
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+        const recent = this.frames.slice(fromIndex).slice(-5).map(f => f.command);
+        reject(new Error(`Timed out waiting for Neuro frame after ${timeoutMs}ms. Recent commands: ${recent.join(", ") || "none"}`));
+      }, timeoutMs);
+      this.waiters.push(waiter);
     });
   }
 

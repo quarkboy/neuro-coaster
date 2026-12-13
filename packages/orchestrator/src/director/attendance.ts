@@ -86,6 +86,15 @@ export function retentionReport(world: DirectorWorldView, page: number) {
     `Thinking of going home ${f.wantHome}, long waits ${f.longWait}, navigation trouble ${guests.lostCount}. Counts can overlap.`,
     `Needs: hungry ${guests.hungryCount}, thirsty ${guests.thirstyCount}, toilet ${guests.toiletCount}, low energy ${guests.tiredCount}, nauseous ${guests.nauseousCount}.`,
   ];
+  const n = f.navigation;
+  const targets = n.targets.flatMap(t => {
+    const ride = rides.find(r => r.id === t.id);
+    return ride ? [`#${ride.id} ${ride.name} (${t.count})`] : [];
+  });
+  lines.push(`Navigation complaints by thought: lost ${n.lost}, cannot find exit ${n.exit}, cannot find destination ${n.destination}.`);
+  if (targets.length) lines.push("Hard to find: " + targets.slice(0,4).join(", "));
+  if (guests.lostCount) lines.push(`Of those reporting navigation trouble, ${n.unhappy} have low happiness, ${n.hungry} are hungry, ${n.thirsty} are thirsty and ${n.wantHome} want to go home.`);
+  if (f.unhappy) lines.push(`Of ${f.unhappy} guests with low happiness, ${n.unhappyHungry} are hungry and ${n.unhappyHome} want to go home.`);
   if (money) {
     lines.push(`Cash: none ${f.noCash}, under $5 but positive ${f.lowCash}, $5+ ${guests.totalInPark-f.noCash-f.lowCash}.`,
       `Price objections ${f.priceObjections}, unable to afford ${f.cannotAfford}. Thoughts cannot establish why guests left.`);

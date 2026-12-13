@@ -321,11 +321,21 @@ test("diagnostics and applyCoasterFix diagnose stalls, high lateral G, overspeed
   };
 
   const analysis = analyzeCoasterSimulation(draft, sim, { returnRouteFound: false });
-  const kinds = new Set(analysis.diagnostics.map((d) => d.kind));
-  assert.equal(kinds.has("stall"), true);
-  assert.equal(kinds.has("high_lateral_g"), true);
-  assert.equal(kinds.has("station_overspeed"), true);
-  assert.equal(kinds.has("no_return_path"), true);
+  assert.deepEqual(analysis.diagnostics.map((d) => d.kind), [
+    "stall", "station_overspeed", "high_lateral_g", "no_return_path",
+  ]);
+
+  // Three peaks on the same turn share one actionable trim option.
+  const peaks = { ...sim, pieceStats: sim.pieceStats.map((piece, i) =>
+    i === 6 ? { ...piece, maxVerticalG: 5.8, minVerticalG: -2.5 } : piece) };
+  const forces = analyzeCoasterSimulation(draft, peaks);
+  assert.deepEqual(forces.diagnostics.slice(2).map((d) => [d.kind, d.severity]), [
+    ["high_lateral_g", "fatal"], ["high_vertical_g", "warning"], ["negative_vertical_g", "fatal"],
+  ]);
+  assert.equal(forces.fixes.filter((fix) => fix.kind === "add_trim_brakes").length, 1);
+  assert.deepEqual(forces.fixes, analysis.fixes);
+  const filtered = analyzeCoasterSimulation(draft, peaks, { allowFix: (kind) => kind !== "add_trim_brakes" });
+  assert.ok(!JSON.stringify(filtered).includes("trim"));
 
   // Apply add_chain_lift to the stalling climb
   const chainFix = analysis.fixes.find((f) => f.kind === "add_chain_lift");

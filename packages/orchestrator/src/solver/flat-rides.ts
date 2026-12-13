@@ -281,6 +281,7 @@ export function planFlatRideOrStallAtSite(
     : new Set(grid.getReachablePathTiles().map((p) => tileKey(p.x, p.y)));
 
   for (const z of zLevels) {
+    if (site.tiles.some(p => !grid.permits(grid.get(p.x, p.y)!, z, z + 32))) continue;
     if (!spec.needsEntranceExit) {
       const stallPlan = planStallFacing(grid, site, z, reachable!);
       if (stallPlan) return stallPlan;
@@ -292,6 +293,7 @@ export function planFlatRideOrStallAtSite(
     let viable = 0;
     let bestPenalty = Infinity;
     for (const pair of findEntranceExitPairs(grid, site.tiles, z, site, spec.hutSides)) {
+      if ([pair.entrance, pair.exit].some(p => !grid.permits(grid.get(p.x, p.y)!, z, z + 56))) continue;
       const qStart = hutDoorstep({ ...pair.entrance, z });
       const eStart = hutDoorstep({ ...pair.exit, z });
 

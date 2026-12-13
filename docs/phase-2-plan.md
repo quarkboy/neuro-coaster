@@ -1,5 +1,7 @@
 # Neuro-Coaster — Phase 2 Plan: Custom Coaster Engine
 
+> Historical milestone record. File lists, protocol versions and verification results describe this phase. For current behavior see the [development guide](development-guide.md), [IPC reference](protocol.md) and [action reference](neuro-integration.md).
+
 This document specifies **Phase 2** of [PLAN.md](../PLAN.md): custom, piece-by-piece roller coaster design backed by OpenRCT2's real `Vehicle::UpdateTrackMotion` physics and `RideRatings` calculation inside an isolated C++ scratch state.
 
 ---

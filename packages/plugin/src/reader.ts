@@ -60,8 +60,31 @@ export function readPingResult(): PingResult {
   };
 }
 
+function readLedger() {
+  const gate = park.getMonthlyExpenditure("park_entrance_tickets");
+  const running = park.getMonthlyExpenditure("ride_runningcosts");
+  const wages = park.getMonthlyExpenditure("wages");
+  const marketing = park.getMonthlyExpenditure("marketing");
+  const interest = park.getMonthlyExpenditure("interest");
+  const research = park.getMonthlyExpenditure("research");
+  const tickets = park.getMonthlyExpenditure("park_ride_tickets");
+  const sales = park.getMonthlyExpenditure("shop_sales");
+  const stock = park.getMonthlyExpenditure("shop_stock");
+  const food = park.getMonthlyExpenditure("food_drink_sales");
+  const drinks = park.getMonthlyExpenditure("food_drink_stock");
+  return tickets.slice(0, 2).map((value, i) => ({
+    gate: gate[i], running: running[i], wages: wages[i], marketing: marketing[i], interest: interest[i], research: research[i],
+    tickets: value, shopSales: sales[i], shopStock: stock[i], foodSales: food[i], foodStock: drinks[i],
+  }));
+}
+
 export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
   const obj = scenario.objective;
+  const money = !park.getFlag("noMoney");
+  const both = park.getFlag("unlockAllPrices");
+  const free = park.getFlag("freeParkEntry");
+  const flags: ParkFlags[] = ["forbidHighConstruction", "forbidLandscapeChanges", "forbidMarketingCampaigns",
+    "forbidTreeRemoval", "preferLessIntenseRides", "preferMoreIntenseRides"];
   return {
     hasUi: hasGuiUi(),
     gameMode: context.mode,
@@ -76,6 +99,13 @@ export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
     },
     parkName: park.name,
     parkOpen: park.getFlag("open"),
+    rules: {
+      gatePrice: money && (!free || both),
+      ridePrices: money && (free || both),
+      restrictions: flags.filter(f => park.getFlag(f)),
+      warningDays: scenario.parkRatingWarningDays,
+    },
+    ledger: money ? readLedger() : [],
     cash: park.cash,
     bankLoan: park.bankLoan,
     maxBankLoan: park.maxBankLoan,
@@ -126,6 +156,11 @@ export function readRideSummaries(): RideSummary[] {
       totalProfit: ride.totalProfit,
       totalCustomers: ride.totalCustomers,
       downtime: ride.downtime,
+      maintenance: {
+        inspectionInterval: ride.inspectionInterval, reliability: ride.reliability, empty: ride.isEmpty,
+        departFlags: ride.departFlags, minWait: ride.minimumWaitingTime, maxWait: ride.maximumWaitingTime,
+      },
+      lengthMetres: ride.rideLength,
       brokenDown: (ride.flags & RideFlag.BROKEN_DOWN) !== 0,
       ...((ride.flags & RideFlag.CRASHED) !== 0 ? { crashed: true } : {}),
       ...(owner ? { owner } : {}),
@@ -138,7 +173,8 @@ export function readRideSummaries(): RideSummary[] {
           y: st.start.y,
           z: st.start.z,
           hasEntrance: Boolean(st.entrance && st.entrance.x >= 0),
-          ...(st.exit && st.exit.x >= 0 ? { exit: { x: st.exit.x, y: st.exit.y } } : {}),
+          ...(st.entrance && st.entrance.x >= 0 ? { entrance: { ...st.entrance } } : {}),
+          ...(st.exit && st.exit.x >= 0 ? { exit: { ...st.exit } } : {}),
           hasExit: Boolean(st.exit && st.exit.x >= 0),
         }] : []),
       operation: readRideOperation(ride),
@@ -251,7 +287,14 @@ export function readMapTiles(params: GetMapTilesParams, agentId?: string): GetMa
   const width = Math.max(0, Math.min(mapWidth - x0, params.width ?? mapWidth - x0));
   const height = Math.max(0, Math.min(mapHeight - y0, params.height ?? mapHeight - y0));
 
-  const enc = new MapTilesEncoder({ mapWidth, mapHeight, x0, y0, width, height });
+  const enc = new MapTilesEncoder({ mapWidth, mapHeight, x0, y0, width, height,
+    construction: {
+      heightCap: park.getFlag("forbidHighConstruction"),
+      landscapeLocked: park.getFlag("forbidLandscapeChanges"),
+      landPrice: park.getFlag("noMoney") ? 0 : park.landPrice,
+      rightsPrice: park.getFlag("noMoney") ? 0 : park.constructionRightsPrice,
+    },
+  });
   for (let ty = y0; ty < y0 + height; ty++) {
     for (let tx = x0; tx < x0 + width; tx++) {
       const tile = map.getTile(tx, ty);
@@ -275,6 +318,9 @@ export function readMapTiles(params: GetMapTilesParams, agentId?: string): GetMa
           surfaceZ = el.baseZ;
           slope = el.slope;
           waterHeight = el.waterHeight;
+          // OwnershipFlag bits in the pinned scripting API.
+          if (el.ownership & 8) flags |= TileFlag.LAND_FOR_SALE;
+          if (el.ownership & 4) flags |= TileFlag.RIGHTS_FOR_SALE;
           if (el.hasOwnership) flags |= TileFlag.OWNED;
           if (el.hasConstructionRights) flags |= TileFlag.CONSTRUCTION_RIGHTS;
           continue;
@@ -373,10 +419,10 @@ export function readGuestsSummary(): GuestsSummary {
     }
     totalInPark++;
     const thoughts = g.thoughts;
-    feedback.add(g.happiness, g.cash, thoughts);
+    const needs = guestNeeds(g);
+    feedback.add(g.happiness, g.cash, thoughts, needs);
     const reportedLost = thoughts.some(navigationComplaint);
     if (reportedLost) lostCount++;
-    const needs = guestNeeds(g);
     if (needs.hungry) hungryCount++;
     if (needs.thirsty) thirstyCount++;
     if (needs.toilet) toiletCount++;
@@ -413,6 +459,9 @@ export function readGuestsSummary(): GuestsSummary {
       }
       const cell = cellMap[cellKey];
       cell.count++;
+      if (needs.hungry) cell.hungry = (cell.hungry ?? 0) + 1;
+      if (needs.thirsty) cell.thirsty = (cell.thirsty ?? 0) + 1;
+      if (reportedLost) cell.navigation = (cell.navigation ?? 0) + 1;
       if (needs.tired || needs.nauseous) cell.needRest = (cell.needRest ?? 0) + 1;
     }
 
@@ -567,6 +616,8 @@ export function readTrackSegments(types?: number[]): TrackSegmentInfo[] {
 
   return list.map((seg) => ({
     type: seg.type,
+    onlyAboveGround: seg.onlyAllowedAboveGround,
+    onlyUnderwater: seg.onlyAllowedUnderwater,
     beginZ: seg.beginZ,
     endZ: seg.endZ,
     endX: seg.endX,

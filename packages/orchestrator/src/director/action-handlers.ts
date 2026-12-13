@@ -1,3 +1,4 @@
+import { siteRecovery } from "./scenario.ts";
 import { COMPOSITIONS } from "../solver/scenery.ts";
 import type { AdCampaign, ResearchFocus } from "@neuro-coaster/protocol";
 import type {
@@ -47,7 +48,7 @@ import {
   ACTION_FURNISH_AREA,
   ACTION_GUEST_ACTION,
   ACTION_INSPECT_PARK, ACTION_STOP_WORK, ACTION_MANAGE_PATHS,
-  ACTION_MANAGE_FINANCES,
+  ACTION_OPEN_PARK, ACTION_MANAGE_LAND, ACTION_MANAGE_FINANCES,
   ACTION_MANAGE_STAFF,
   ACTION_PREVIEW_SITE,
   ACTION_RESOLVE_EVENT,
@@ -56,7 +57,7 @@ import {
   ACTION_TERRAFORM_ZONE,
   ACTION_TUNE_COASTER,
   ACTION_UNDO_ELEMENTS,
-  ACTION_UPDATE_RIDE,
+  ACTION_UPDATE_RIDE, ACTION_SERVICE_RIDE,
   type BuildCategory,
   type DirectorMode,
   type InspectTopic,
@@ -77,6 +78,7 @@ export type PreparedAction =
 /** The director services a handler may use. Implemented by `ParkDirector`. */
 export interface DirectorOps {
   readonly engine: DirectorEngine;
+  allowParkOpening(): boolean;
   chaosEnabled(): boolean;
   /** Last known world, refreshed only if there is none yet. */
   world(): Promise<DirectorWorldView>;
@@ -164,7 +166,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     prepare(ops,args) {
       if (!ops.engine.managePaths) return { ok: false, message: "Path management unavailable." };
       return engineAction(ops, "Checking guest paths.", () =>
-        ops.engine.managePaths!(args.action as "close" | "reopen", args.id as string));
+        ops.engine.managePaths!(args.action as "close" | "reopen" | "remove" | "reconnect", args.id as string));
     },
   },
   {
@@ -210,6 +212,10 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         return { ok: false, message: "design needs a custom_ride item_number." };
       }
       const syncWithRideId = args.sync_with_ride_id as number | undefined;
+      const preferTunnels = args.prefer_tunnels as boolean | undefined;
+      if (preferTunnels && (category !== "custom_coaster" || itemNumber === undefined || syncWithRideId !== undefined)) {
+        return { ok: false, message: "prefer_tunnels needs a numbered custom_coaster without sync_with_ride_id." };
+      }
       const needsItem = category !== "path_expansion";
       const world = await ops.world();
 
@@ -271,14 +277,14 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
           const latestWorld = await ops.refreshWorld();
           const selection = option && design !== undefined ? { ...option, design } : option;
           const { itemName, proposals, feedback } = await ops.engine.proposeSites(category, selection, latestWorld, {
-            syncWithRideId,
+            syncWithRideId, preferTunnels,
           });
           if (feedback) {
             ops.tell(feedback);
             return;
           }
           if (proposals.length === 0) {
-            await ops.report({ ok: false, message: `No valid build sites found for ${itemName}.` });
+            await ops.report({ ok: false, message: `No valid build sites found for ${itemName}. Try a compact layout or manage_land survey for nearby options.` + (category.endsWith("_coaster") ? siteRecovery(latestWorld) : "") });
             return;
           }
           await ops.openMenu(category, itemName, proposals);
@@ -310,10 +316,14 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   {
     def: ACTION_CHOOSE_SITE,
     modes: PLACE,
-    prepare(ops, args) {
+    async prepare(ops, args) {
       const selected = selectProposal(ops, args);
       if (!selected.ok) return selected;
       const { menu, proposal } = selected;
+      if (args.price_dollars !== undefined && !["shop_stall", "facilities"].includes(menu.category)) {
+        const rules = (await ops.world()).snapshot.rules;
+        if (rules && !rules.ridePrices) return { ok: false, message: "Rides are free. Omit price_dollars." };
+      }
       return {
         ok: true,
         message: `Building ${menu.itemName} at site #${proposal.choice}.`,
@@ -539,10 +549,33 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   },
 
   {
-    def: ACTION_UPDATE_RIDE,
+    def: ACTION_SERVICE_RIDE,
     modes: MANAGE,
     prepare(ops, args) {
+      if (!ops.engine.serviceRide) return { ok:false, message:"Ride service unavailable." };
+      const request = args as unknown as import("./live/service.ts").ServiceRequest;
+      const access = ["repair_entrance","repair_exit","extend_queue"].includes(request.action);
+      if ((request.action === "inspection") !== (request.minutes !== undefined) ||
+          (request.action === "dispatch") !== (request.dispatch !== undefined) ||
+          (request.action === "trains") !== (request.trains !== undefined || request.cars_per_train !== undefined) ||
+          (!access && (request.station !== undefined || (request.action !== "refurbish" && request.max_cost_dollars !== undefined)))) {
+        return { ok:false, message:"Supply only settings for this service. Inspection needs minutes, dispatch needs a profile, trains needs trains or cars_per_train." };
+      }
+      return engineAction(ops, "Checking ride #"+request.ride_id+".", () => ops.engine.serviceRide!(request));
+    },
+  },
+
+  {
+    def: ACTION_UPDATE_RIDE,
+    modes: MANAGE,
+    async prepare(ops, args) {
       const rideId = args.ride_id as number;
+      if (args.price_dollars !== undefined) {
+        const {snapshot, rides} = await ops.world();
+        if (snapshot.attendance?.noMoney || (snapshot.rules && !snapshot.rules.ridePrices &&
+            rides.find(r => r.id === rideId)?.classification === "ride"))
+          return { ok: false, message: "This price is locked by the scenario." };
+      }
       const status = args.status as RideStatusChange | undefined;
       const priceTenths = dollarsToTenths(args.price_dollars);
       const name = args.name as string | undefined;
@@ -597,26 +630,77 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   },
 
   {
+    def: ACTION_MANAGE_LAND,
+    modes: MANAGE,
+    async prepare(ops, args) {
+      if (!ops.engine.manageLand) return { ok: false, message: "Land survey unavailable." };
+      const action = args.action as "survey" | "buy" | "cancel";
+      const quote = args.quote as number | undefined;
+      const cap = args.max_cost_dollars === undefined ? undefined : Math.floor(Number(args.max_cost_dollars) * 10);
+      if (action === "buy" ? quote === undefined || cap === undefined : quote !== undefined || cap !== undefined)
+        return { ok: false, message: "Supply quote and max_cost_dollars only when buying." };
+      const zone = args.zone_id === undefined ? undefined :
+        (await ops.world()).analysis.zones.find(z => z.id === args.zone_id);
+      if (args.zone_id !== undefined && (!zone || action !== "survey"))
+        return { ok: false, message: "Use a valid zone_id with survey only." };
+      const near = zone && { x: zone.centerX, y: zone.centerY };
+      return engineAction(ops, "Land " + action + ".", () => ops.engine.manageLand!({ action, quote, cap, near }));
+    },
+  },
+
+  {
+    def: ACTION_OPEN_PARK,
+    modes: MANAGE,
+    prepare(ops) {
+      if (!ops.allowParkOpening()) return { ok: false, message: "Park opening is operator-only." };
+      return engineAction(ops, "Opening park.", async () => {
+        if (!ops.allowParkOpening()) return { ok: false, message: "Park opening disabled." };
+        if ((await ops.refreshWorld()).snapshot.parkOpen) return { ok: true, message: "Park already open." };
+        const outcome = await ops.engine.setParkOpen(true);
+        if (!outcome.ok) return outcome;
+        return (await ops.refreshWorld()).snapshot.parkOpen ? outcome :
+          { ok: false, message: "Park still closed. Check the entrance." };
+      });
+    },
+  },
+
+  {
     def: ACTION_MANAGE_FINANCES,
     modes: MANAGE,
     async prepare(ops, args) {
       const adCampaign = args.ad_campaign as AdCampaign | undefined;
       const rideId = args.ride_id as number | undefined;
-      if (adCampaign === "ride_voucher" && rideId === undefined) {
-        return { ok: false, message: 'ride_id is required when ad_campaign is "ride_voucher".' };
+      const targeted = adCampaign === "ride_voucher" || adCampaign === "ride_ads";
+      if (args.campaign_weeks !== undefined && !adCampaign)
+        return { ok: false, message: "Specify ad_campaign with campaign_weeks." };
+      if (targeted && rideId === undefined) {
+        return { ok: false, message: 'ride_id is required for ride_voucher or ride_ads.' };
       }
-      if (rideId !== undefined && adCampaign !== "ride_voucher") {
-        return { ok: false, message: 'ride_id can only be used with ad_campaign="ride_voucher".' };
+      if (rideId !== undefined && !targeted) {
+        return { ok: false, message: 'ride_id can only be used with ride_voucher or ride_ads.' };
       }
-      if (adCampaign === "ride_voucher" && rideId !== undefined) {
+      if (targeted && rideId !== undefined) {
         const world = await ops.world();
         if (!world.rides.some((r) => r.id === rideId)) {
-          return { ok: false, message: `Unknown ride #${rideId} for ride_voucher campaign.` };
+          return { ok: false, message: `Unknown ride #${rideId} for ${adCampaign} campaign.` };
         }
       }
+      const { rules, attendance } = (await ops.world()).snapshot;
+      if (attendance?.noMoney && (adCampaign || args.loan_delta_dollars !== undefined || args.park_entry_fee_dollars !== undefined))
+        return { ok: false, message: "No-money park. Only research settings apply." };
+      if (rules && !rules.gatePrice && args.park_entry_fee_dollars !== undefined)
+        return { ok: false, message: "Admission is free. Set ride prices instead." };
+      if (adCampaign && attendance?.marketingForbidden)
+        return { ok: false, message: "Marketing is forbidden here." };
+      if (rules && adCampaign === "ride_voucher" && !rules.ridePrices)
+        return { ok: false, message: "Rides are free. Use gate vouchers instead." };
+      if (rules && !rules.gatePrice && (adCampaign === "free_entry" || adCampaign === "half_price"))
+        return { ok: false, message: "Gate vouchers require paid admission." };
       const change = {
         loanDeltaTenths: dollarsToTenths(args.loan_delta_dollars),
         parkEntryFeeTenths: dollarsToTenths(args.park_entry_fee_dollars),
+        researchFunding: args.research_funding as number | undefined,
+        campaignWeeks: args.campaign_weeks as number | undefined,
         researchFocus: args.research_focus as ResearchFocus | undefined,
         adCampaign,
         rideId,
@@ -625,7 +709,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         return {
           ok: false,
           message:
-            "Provide at least one of loan_delta_dollars, park_entry_fee_dollars, research_focus or ad_campaign.",
+            "Provide at least one of loan_delta_dollars, park_entry_fee_dollars, research_focus, research_funding or ad_campaign.",
         };
       }
       return engineAction(ops, "Updating park finances.", () => ops.engine.manageFinances(change));
@@ -701,13 +785,28 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   {
     def: ACTION_TERRAFORM_ZONE,
     modes: MANAGE,
-    prepare(ops, args) {
+    async prepare(ops, args) {
+      const flags = (await ops.world()).snapshot.rules?.restrictions ?? [];
+      if ((args.operation === "clear_trees" || args.operation === "clear_plants") ? flags.includes("forbidTreeRemoval") : flags.includes("forbidLandscapeChanges"))
+        return { ok: false, message: "Local authority prohibits this terrain operation." };
       const zoneId = args.zone_id as number;
       const operation = args.operation as TerraformOperation;
+      if (operation === "fill_water") {
+        const zones = (await ops.world()).analysis.zones;
+        if (zones.find(z => z.id === zoneId)?.drainableTiles === 0) {
+          const wet = zones.filter(z => z.drainableTiles).map(z => "#" + z.id);
+          return { ok: false, message: `No drainable water in zone #${zoneId}. ` +
+            (wet.length ? "Zones with drainable water: " + wet.join(", ") : "No other drainable zones reported.") };
+        }
+      }
+      const targeted = args.tile_x !== undefined || args.tile_y !== undefined;
+      if (targeted && (operation !== "clear_trees" || typeof args.tile_x !== "number" || typeof args.tile_y !== "number"))
+        return { ok: false, message: "Supply both tile_x and tile_y with clear_trees only." };
+      const plantFocus = targeted ? { x: args.tile_x as number, y: args.tile_y as number } : undefined;
       const groundStyle = args.ground_style as GroundStyle | undefined;
       const budgetCapTenths = dollarsToTenths(args.budget_cap_dollars);
       return engineAction(ops, `Terraforming zone #${zoneId} (${operation}).`, async () =>
-        ops.engine.terraformZone({ zoneId, operation, groundStyle, budgetCapTenths, world: await ops.world() }),
+        ops.engine.terraformZone({ zoneId, operation, groundStyle, plantFocus, budgetCapTenths, world: await ops.world() }),
       );
     },
   },

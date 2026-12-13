@@ -1,3 +1,4 @@
+import { guardPathEdit } from "./path-guard.ts";
 import { PeepPickupType, type EditActor, type EngineActionCall, type EngineActionResult } from "@neuro-coaster/protocol";
 import { freeFootprint, matchesFeature } from "./feature.ts";
 import { borderStillClear, matchesWall } from "./wall.ts";
@@ -40,6 +41,13 @@ function invokeAction(
   done: (result: EngineActionResult) => void,
   actor?: EditActor,
 ): void {
+  try {
+    const reason = guardPathEdit(call, mode === "execute", actor?.id);
+    if (reason) { done({ ok:false, error:1, cost:0, errorMessage:reason }); return; }
+  } catch {
+    done({ ok:false, error:1, cost:0, errorMessage:"Could not verify the path edit." });
+    return;
+  }
   if (sceneryChanged(call, actor?.id, mode === "execute")) {
     done({ ok: false, error: 1, cost: 0, errorMessage: "Decoration changed since planning." });
     return;

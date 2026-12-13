@@ -185,7 +185,8 @@ export class MotorStage extends BaseStage {
       }
       return { results, completedCount };
     }
-    const hasCoaster = steps.some((s) => COASTER_BUILDER_ACTIONS.has(s.call.action));
+    const hasCoaster = steps.some((s) => COASTER_BUILDER_ACTIONS.has(s.call.action)) ||
+      steps.every(s => s.call.action === "footpathplace");
     const release = this.hold(hasCoaster ? "coaster builder" : "landscaping");
     try {
       if (hasCoaster) {
@@ -220,8 +221,8 @@ export class MotorStage extends BaseStage {
     const build = await UiBuild.begin(this.engine, this.choreographer, this.client, plan, this.onNote, signal);
     if (build && (plan.kind === "custom_ride" || plan.kind === "transport_ride")) {
       build.construction = this.coaster;
-      build.settings = this.management;
     }
+    if (build && plan.ride && this.management.active) build.settings = this.management;
     return build;
   }
 

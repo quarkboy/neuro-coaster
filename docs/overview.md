@@ -21,7 +21,7 @@ So the work is split in two:
 - **The AI makes the choices a park owner makes.** Which ride? Which of these spots? What is it called, what colour, what does a ticket cost? Do we borrow money? Do we close the broken ride or send a mechanic?
 - **The software does the surveying and the building.** It finds spots where the ride really fits, works out where the entrance and exit go, and lays the queue and exit paths so guests can reach it.
 
-The AI is never shown a blank map. It is shown a short numbered list of options that have already been checked to work, and it picks a number.
+The AI is never shown a blank map. It is shown a short numbered list of options that have passed preliminary checks, and it picks a number.
 
 ---
 
@@ -41,7 +41,7 @@ The AI is never shown a blank map. It is shown a short numbered list of options 
 2. **The orchestrator.** The middle layer, and most of the project. It keeps a map of the park in memory, plans every build, turns the AI's choices into game steps, and reports back what happened.
 3. **The game with a plugin.** A small add-on inside the game reads the state of the park and carries out the steps it is given. It also tells the orchestrator whenever anything on the map changes, whoever changed it.
 
-Two optional changes to the game itself add what a plugin cannot: an on-screen cursor the software can drive, and a way to test-ride a coaster instantly without building it in the park.
+The cursor and simulation patches add what a plugin cannot: an on-screen cursor the software can drive, and a way to test-ride a coaster instantly without building it in the park.
 
 ---
 
@@ -58,6 +58,8 @@ Two optional changes to the game itself add what a plugin cannot: an on-screen c
 - Plant scenery around a ride or area.
 - Reshape land: flatten it, clear trees, dig or fill a lake, raise a hill, repaint the ground.
 - Point the camera at something for the viewers.
+
+**Draft other rides** with the interactive ride builder. Mini Golf, mazes and boats have different pieces and rules. The [development guide](development-guide.md#building-non-coaster-rides) lists supported designs.
 
 **Design a coaster from scratch**, piece by piece (described below).
 
@@ -132,9 +134,7 @@ Some events interrupt the AI with a question and two answers: a ride breaks down
 
 ## Why it can share a park
 
-Every change the software makes goes through the same channel the game uses for a human player's clicks. Two things follow. The game checks every change exactly as it would a player's, so the software cannot put the park into a state the game would not allow. And the game's multiplayer works, so a human, or a second AI, could build in the same park. The software already assumes it is not alone: it notices changes made by anyone, and re-checks a site before building on it.
-
-Running two AIs in one park is designed for but not built yet.
+The game checks construction through its own actions. The integration notices edits, rechecks changed sites and tracks ride ownership. Two agents can share a game with `--versus`. A shared cursor follows the agent holding the spotlight. Automated coverage uses two clients in one server. Separate human multiplayer sessions still need verification.
 
 ---
 
@@ -142,7 +142,7 @@ Running two AIs in one park is designed for but not built yet.
 
 - **A stand-in for the AI** is built in. It plays a fixed routine: build a few rides, hire staff, borrow money, tidy up, decorate. It talks to the software exactly as Neuro would.
 - **A benchmark** runs that stand-in against a real park for a few game days with no window, then scores the result: were rides built, do they all connect to paths, was staff hired, did anything get refused?
-- **Automated tests**, about a hundred, check the planning logic on small made-up maps and run whole builds in the real game without a window.
+- **Automated tests** check the planning logic on small made-up maps and run whole builds in the real game without a window.
 - **Gary**, an open stand-in for Neuro driven by a language model, is used for a more realistic rehearsal.
 
 ---
@@ -153,7 +153,7 @@ Running two AIs in one park is designed for but not built yet.
 
 **Partly working:** dueling coasters simulate each ride separately (using exact C++ piece entry ticks) rather than stepping both trains concurrently in one C++ simulation.
 
-**Not started:** two AIs sharing one park, with the stream controls that would need.
+**Tested in one game.** Two AI clients can build alongside each other. The console can follow either agent.
 
 ---
 
@@ -165,9 +165,9 @@ Running two AIs in one park is designed for but not built yet.
 | **Neuro SDK** | The standard connection between a game and Neuro. |
 | **Orchestrator** | The program between the AI and the game. |
 | **Plugin** | The small add-on inside the game that reads the park and carries out steps. |
-| **Patch** | A change to the game itself. There are two: the on-screen cursor, and the instant coaster test. |
+| **Patch** | A change to the game itself. The patches cover the cursor, coaster simulation, scenery and marketing data. |
 | **Action** | One thing the AI can ask for, such as "start a build" or "hire a mechanic". |
-| **Mode** | What the AI is in the middle of: running the park, choosing a site, or designing a coaster. Only the actions that make sense are accepted. |
+| **Mode** | What the AI is in the middle of: running the park, choosing a site, or drafting a ride or coaster. Only the actions that make sense are accepted. |
 | **Site** | A spot where a ride has been checked to fit. |
 | **Element** | A chunk of coaster track, such as a drop or a turn, made of several pieces. |
 | **Headless** | Running the game with no window, for tests and benchmarks. |

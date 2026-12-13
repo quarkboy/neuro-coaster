@@ -212,10 +212,12 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     );
     assert.ok(String(catCtx.data?.message).includes("1."), "Expected at least one tracked coaster in catalog");
 
+    // Routing and native departure probes compete with other headless games in the full suite.
+    const stationSearchTimeoutMs = 45_000;
     // 2. Propose verified 4-tile station sites for coaster #1
     idx = srv.frames.length;
-    srv.sendAction("live-propose", "start_build", { category: "custom_coaster", item_number: 1 });
-    await srv.waitForFrame((f) => f.command === "actions/force", idx, 15_000);
+    srv.sendAction("live-propose", "start_build", { category: "custom_coaster", item_number: 1, prefer_tunnels: true });
+    await srv.waitForFrame((f) => f.command === "actions/force", idx, stationSearchTimeoutMs);
     assert.equal(session.director.getMode(), "PLACEMENT_MODE");
     const menu = session.director.getActiveMenu()!;
     assert.ok(menu.proposals.length >= 1, "Expected at least one custom coaster station site on Crazy Castle");
@@ -374,6 +376,8 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     assert.ok(built, "Finished custom coaster should exist in live park rides");
     assert.equal(built.name, "Neuro Express");
     assert.equal(built.status, "open");
+    assert.equal(built.operation?.numCarsPerTrain, draft.numCarsPerTrain);
+    assert.equal(built.operation?.numTrains, draft.numTrains);
     assert.equal(built.stations[0]?.hasEntrance, true);
     assert.equal(built.stations[0]?.hasExit, true);
 
@@ -386,7 +390,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     // 9. Quick scrap_coaster live check
     idx = srv.frames.length;
     srv.sendAction("live-scrap-propose", "start_build", { category: "custom_coaster", item_number: 1 });
-    await srv.waitForFrame((f) => f.command === "actions/force", idx, 15_000);
+    await srv.waitForFrame((f) => f.command === "actions/force", idx, stationSearchTimeoutMs);
     const scrapMenu = session.director.getActiveMenu()!;
 
     idx = srv.frames.length;

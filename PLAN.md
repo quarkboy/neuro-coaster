@@ -6,11 +6,11 @@ An OpenRCT2 integration built for [Neuro-sama](https://www.twitch.tv/vedal987) (
 
 ## 1. Overview & Design Philosophy
 
-Following the engineering patterns established across `evil-boom`, `mario-3`, `neuro-es`, `neuro-scumm`, and `neuro-strudel`:
+The project follows these design principles.
 
 - **Engine-deep integration, zero screen-scraping:** Run inside the real **OpenRCT2** engine with full access to park state, guest thoughts, tile grids, `GameAction` validation, and native coaster physics. Original RCT2 game assets remain user-supplied.
 - **Clear division of labor (Solver vs. AI):**
-  - **The spatial & physics solver** owns 3D geometry, tile clearance, terrain-aware pathfinding, queue hygiene, cumulative coaster energy/momentum simulation, and return-to-station guarantees. Neuro never clicks raw `(x, y, z)` coordinates or fights `"Object in the way"`.
+  - **The spatial & physics solver** owns 3D geometry, tile clearance, terrain-aware pathfinding, queue hygiene, cumulative coaster energy/momentum simulation, and bounded return-to-station searches. Neuro never clicks raw `(x, y, z)` coordinates.
   - **Neuro** owns executive, creative, and comedic choices: what to build, where (from pre-verified site menus), ride names, colors, ticket pricing, economy/staffing, coaster element drafting, and streamer-configured chaos.
 - **Built for streaming & deterministic testing:** Renders directly in OpenRCT2's native cross-platform **SDL2** window (software or OpenGL renderer) with an in-window viewer HUD (matching `evil-boom`'s single-window capture approach), an auto-director camera, a separate web console for the streamer, and a headless `openrct2-cli` mock-director test bench for scenario benchmarks.
 
@@ -45,7 +45,7 @@ Following the engineering patterns established across `evil-boom`, `mario-3`, `n
 1. **OpenRCT2 Plugin / IPC Bridge**
    - Uses OpenRCT2's native JS/TS plugin runtime (`network`, `park`, `map`, `ui.mainViewport`) and `context.queryAction` / `context.executeAction`.
    - `queryAction` provides speculative cost, ownership, and clearance checks without mutating the park.
-   - Routing all mutations through `GameAction` guarantees **native multiplayer compatibility** (human co-op or twin-Neuro vs. Evil in the same park).
+   - Routing all mutations through `GameAction` lets the engine validate changes during multiplayer sessions (human co-op or twin-Neuro vs. Evil in the same park).
 2. **Surgical C++ Patch (kept minimal for easy upstream rebasing)**
    - Exposes a fast headless scratch simulator for `Vehicle::UpdateTrackMotion` + `RideObjectEntry` train specs (length, mass, friction) + `RideRatings` accumulators so partial and complete coasters can be simulated in milliseconds without visual ghost-train flicker.
    - Exports a finished ride as a `.td6` track design. Loading and placing `.td6` files needs no patch: they are parsed in the orchestrator and placed piece by piece.
@@ -67,7 +67,7 @@ The seams below are what later phases extend; each has one owner.
 | **Build executor** | `director/build-executor.ts` | Runs a `BuildPlan`: creates the ride, dry-runs placements with `queryAction`, executes, and rolls back on failure. Never picks a different site. |
 | **Stage** | `stage/` | Camera, tile highlight, and build-step pacing: everything the viewer sees that is not game state. `HeadlessStage` (instant), `ViewportStage` (Phase 1 GUI); the Phase 1.5 motor is another implementation. |
 | **Engine** | `director/engine.ts`, `director/live-engine.ts`, `director/live/` | `DirectorEngine` is everything the director can ask of the game; the live implementation composes the world model, planners, executor and stage. |
-| **Director** | `director/park-director.ts`, `director/action-handlers.ts` | Mode state, the action queue, park events, and reporting. Each Neuro action is one entry in a handler table (schema, valid modes, `prepare`), validated against its registered JSON schema. |
+| **Director** | `director/park-director.ts`, `director/menus.ts`, `director/action-queue.ts`, `director/action-handlers.ts` | Mode state, the action queue, park events, and reporting. Each Neuro action is one entry in a handler table (schema, valid modes, `prepare`), validated against its registered JSON schema. |
 
 **Concurrent edits (second AI player, human co-op).** A placement menu stores the plan for each proposed site together with the world-model revision it was planned against. On `choose_site` the engine checks whether anything changed inside the plan's footprint since then and, if so, replans **at the same site**; the executor's dry-run catches whatever the cache missed, and that triggers one more same-site replan against a fresh read. If the site can no longer take the build, the action fails with a reason. It is never silently built somewhere else, and a failed build removes everything it placed. For a transport route the two stations stay put and the track between them is routed again; for a custom coaster the station stays put and its paths are routed again.
 
@@ -79,7 +79,7 @@ The seams below are what later phases extend; each has one owner.
 - **Semantic Site Selection:** When Neuro triggers a build, the spatial scanner sweeps ownable tiles near existing paths using `queryAction`, scores valid footprints (foot traffic, flatness, duplicate spacing, terraforming cost), and presents **3–5 pre-verified site options** in `PLACEMENT_MODE`.
 - **Auto-Pathing & Hygiene:** Upon selection, the solver places the ride, picks clean entrance/exit orientations, and routes queue + exit paths using a terrain-aware A\* solver (handling slopes, stairs, and bridges automatically) while enforcing RCT2 pathfinding hygiene:
   - Single-wide paths only (avoiding wide plazas that confuse guest AI).
-  - No dead-end traps or orphan loops.
+  - Check connectivity and identify redundant detours in the paths report.
   - Automatic placement of queue/exit connectors and optional bins/benches at exits.
 - **Macro Path Expansion:** Expanding the park network uses the same flow (`start_build(category="path_expansion")`), proposing 3–5 concrete path extensions (e.g., *"Loop path east around the lake"*, *"Connect Carousel exit to Main Midway"*).
 
@@ -88,12 +88,12 @@ Instead of guessing coaster feasibility with naive formulas or limiting Neuro to
 
 - **Live Virtual-Train Pre-Simulation:** Every time an element is proposed or edited, the C++ scratch simulator steps a real multi-car train (`Vehicle::UpdateTrackMotion`) from the station across the *entire* partial track built so far using the ride's actual `RideObjectEntry` friction, mass, and train configuration.
 - **Cumulative Energy & Momentum Budget:** Because energy bleed is tracked end-to-end across every preceding hill, helix, and turn, the state report always reflects exact conditions at the track head (e.g., *"Track head: 35ft above station, arrives at 41 mph — enough momentum for a ~45ft crest or vertical loop; 18 tiles from station"*).
-- **Return-to-Station Reachability Invariant:** Before offering any candidate next element in `add_element`, a fast 3D track-piece A\* search verifies that at least one valid, unobstructed path back to the station *still exists* from the element's exit state (so Neuro can never paint a coaster into an unclosable dead end).
+- **Return routing.** A bounded search checks that circuit extensions leave a geometric way back to the station. A route can still stall or fail live placement. Impulse shuttles use a simulated return along their spike.
 - **Plain-English Diagnostics & Auto-Suggested Fixes (`apply_fix`):**
   - **Stalls:** *"Train loses momentum halfway up hill #2 (0 mph) — lower by 15ft, drop earlier helix, or add a mid-course lift."*
   - **Lateral G / Intensity Spikes:** *"Train enters flat left turn #4 at 52 mph -> 4.3G lateral (Extreme intensity!) — bank the turn, widen radius, or add trim brakes before it."*
   - **Station Crash:** *"Train hits station at 49 mph — add a 3-tile brake run before closing the circuit."*
-- **Instant Virtual Test Lap:** Once the circuit closes, a headless test lap runs OpenRCT2's real `RideRatings` logic immediately, reporting true **Excitement / Intensity / Nausea** (plus which sections triggered penalties) so Neuro can iterate via `apply_fix` / `undo_elements` / `tune_coaster` — or choose to open anyway if chaos toggles allow it.
+- **Test lap.** Treat simulated ratings as estimates. Use the scenario report after testing for measured length, excitement and qualifying count.
 
 ### 3.3 Path Furnishings, Scenery & Terraforming
 Neuro never clicks tile-by-tile for benches, trees, or dirt; instead, actions express ride/zone-level intent:
@@ -122,56 +122,22 @@ All three classic expert RCT2 tactics integrate cleanly without complicating the
 ## 4. Neuro SDK Modes & Action Schemas
 
 Following Neuro SDK best practices:
-- **Stable action registration:** every action is registered once at startup and stays registered (the only change is the operator toggling the optional chaos action). The 3 modes (`PARK_DIRECTOR`, `PLACEMENT_MODE`, `COASTER_BUILDER`) are enforced by the director, which rejects out-of-mode calls with a message saying what to do instead, and steered with `actions/force`. Re-registering per mode was tried and dropped: it churns Neuro's action list on every menu.
+- **Stable action registration:** The director checks four modes locally and uses `actions/force` to offer the next decision. Changing modes keeps the registered list stable. Scenario rules, available scenery and the chaos setting can change definitions or withdraw actions. See the [mode table](docs/neuro-integration.md).
 - **Answer first, then act:** an action is validated against its schema and answered with `action/result` immediately; its effect runs afterwards on a single queue and is reported as context. While a build is in progress further actions are refused rather than queued.
 - Dynamic lists (unlocked rides, candidate sites, coaster elements, fixes) live in numbered prompt state rather than churning schema `enum`s.
 - Stale choices are rejected via `menu_id` / `step_id` guards.
 - Destructive actions (`demolish_ride`, `scrap_coaster`) are separated from routine edits (`update_ride`), and schemas remain flat and unambiguous.
 
-The tables below are the full design. Parameter names match the implemented schemas (`director/schemas.ts`); money is always in dollars with a `_dollars` suffix. Items marked *(planned)* are not implemented yet.
+The [SDK reference](docs/neuro-integration.md#4-actions) lists arguments, examples and replies. [schemas.ts](packages/orchestrator/src/director/schemas.ts) defines the actions and filters them for scenario rules and operator settings. Monetary arguments are in dollars.
 
-### Mode 1: `PARK_DIRECTOR` (Main Management Mode)
-
-| Action | Schema Parameters | Purpose |
+| Mode | Responsibility | Guard |
 |---|---|---|
-| `inspect_park` | `topic: enum["finances", "guests", "rides", "staff", "research", "scenario", "zones", "scenery"]`, `page?: int`, `style?: string`, `search?: string` | Pulls a detailed numbered breakdown on demand (keeps idle context lean). |
-| `start_build` | `category: enum["gentle_ride", "thrill_ride", "shop_stall", "facilities", "prebuilt_coaster", "custom_coaster", "transport_ride", "path_expansion"]`, `item_number?: int`, `sync_with_ride_id?: int` | Lists unlocked items as a numbered catalog (if `item_number` omitted) or scans valid sites for that item and transitions to `PLACEMENT_MODE` (or `COASTER_BUILDER`). |
-| `update_ride` | `ride_id: int`, `status?: enum["open", "close", "test"]`, `price_dollars?: number`, `name?: string` | Open/close/test, reprice, or rename an existing ride or stall. |
-| `demolish_ride` | `ride_id: int` | Tears down a ride/stall (isolated from `update_ride` for safety). |
-| `manage_staff` | `action: enum["hire_handyman", "hire_mechanic", "hire_security", "hire_entertainer", "fire", "assign_patrol", "expand_patrol", "clear_patrol", "auto_patrol", "preview_patrol", "rebalance_cleaners", "clean_litter", "hire_cleanup"]`, `staff_id?: int`, `zone_id?: int` | Hires staff (patrol zones are assigned automatically or pinned to `zone_id`) or fires by ID. Supports patrol previews, balancing and emergency pickup and drop cleanup. |
-| `manage_finances` | `loan_delta_dollars?: number`, `park_entry_fee_dollars?: number`, `research_focus?: enum["coasters", "thrill", "gentle", "shops", "transport", "water", "scenery"]`, `ad_campaign?: enum["free_entry", "ride_voucher", "half_price", "food_voucher", "park_ads"]`, `ride_id?: int` | Macro economy, R&D funding, and marketing campaigns (`ride_id` required for `ride_voucher`). |
-| `furnish_area` | `target_type: enum["ride", "zone", "whole_park"]`, `target_id?: int`, `item: enum["benches", "bins", "benches_and_bins", "lamps", "queue_tvs", "repair_vandalism"]`, `budget_cap_dollars?: number` | Places/repairs path furnishings around a ride, zone, or entire park. |
-| `decorate_area` | `target_type: enum["ride", "zone", "entrance"]`, `target_id?: int`, `style: string` (enum of unlocked scenario themes when loaded), `mode?: enum["add", "restyle", "recolor", "remove"]`, `color_theme?: ColorTheme`, `layout?: enum["auto", "border", "clusters", "centerpiece", "grove", "flowerbed", "avenue", "garden", "plaza", "promenade", "statue_garden", "gateway"]`, `creativity?: enum["coordinated", "playful", "eccentric"]`, `object_id?: string`, `quantity?: int (1–32)`, `placement?: enum["auto", "ground", "under", "above", "water", "stacked"]`, `sign_text?: string (1–32 characters)`, `density: enum["light", "medium", "lush"]`, `budget_cap_dollars?: number` | Arranges themed small scenery, borders, large landmarks, decorative buildings, signs and passable banners. |
-| `terraform_zone` | `zone_id: int`, `operation: enum["flatten_for_building", "clear_trees", "dig_lake", "fill_water", "raise_hill", "paint_ground"]`, `ground_style?: enum["grass", "sand", "rock", "dirt", "ice", "checkerboard"]`, `budget_cap_dollars?: number` | Macro terrain, water, and ground-texture operations. |
-| `focus_camera` | `target_type: enum["ride", "zone", "guest", "entrance"]`, `target_id?: int` | Pans `ui.mainViewport` for the stream and returns a local snapshot. |
-| `guest_action` *(optional)* | `guest_id: int`, `action: enum["rename", "drop_in_water", "move_to_zone"]`, `name?: string`, `zone_id?: int` | Streamer-toggleable chaos hook (naming VIPs after chat/Vedal, moving to zones, or dropping complainers). |
+| `PARK_DIRECTOR` | Management, land, maintenance, reports and starting a build | Current park permissions and operator settings |
+| `PLACEMENT_MODE` | Preview, accept or cancel a proposed site | Menu ID for numbered choices |
+| `COASTER_BUILDER` | Add, undo, tune, fix, finish or scrap track | Step ID for elements and fixes |
+| `RIDE_BUILDER` | Draft supported non-coaster rides with `edit_ride` | Step ID for each edit |
 
-### Mode 2: `PLACEMENT_MODE` (Sites, Prebuilts, Stalls, Transport & Paths)
-
-| Action | Schema Parameters | Purpose |
-|---|---|---|
-| `choose_site` | `menu_id: int`, `choice: int`, `name?: string`, `price_dollars?: number`, `color_theme?: enum["classic", "neon", "pastel", "goth", "wood", "random"]` | Commits the chosen site, builds ride/station + auto-connected queue/exit paths, and returns to `PARK_DIRECTOR`. |
-| `preview_site` | `menu_id: int`, `choice: int` | Pans the camera directly over candidate `#choice` so Neuro and chat can inspect it first. |
-| `cancel_build` | `{}` | Aborts placement and returns to `PARK_DIRECTOR`. |
-
-A `resolve_event(event_id, choice)` action, valid in any mode, answers the event prompts described below.
-
-### Mode 3: `COASTER_BUILDER` (Live Custom Coaster Drafting & Tuning)
-
-| Action | Schema Parameters | Purpose |
-|---|---|---|
-| `add_element` | `step_id: int`, `choice: int` | Appends one pre-simulated macro element (or starred attractor/duel/interlock move) to the track. |
-| `undo_elements` | `count: int` *(1..5)* | Removes recent elements to backtrack and try another branch. |
-| `tune_coaster` | `lift_speed_mph?: int`, `launch_speed_mph?: int`, `trains?: int`, `cars_per_train?: int`, `mode?: enum["continuous_circuit", "powered_launch", "reverse_incline"]` | Updates train/launch config and immediately re-runs the C++ virtual sim. |
-| `apply_fix` | `step_id: int`, `fix_id: int` | Applies a simulator-diagnosed repair (e.g., bank turn, add trim brakes, lower crest). |
-| `finish_coaster` | `name: string`, `price_dollars?: number`, `color_theme?: enum[...]`, `open_immediately: bool`, `save_td6?: bool` | Runs final full-lap E/I/N simulation, connects entrance/exit paths, optionally saves `.td6`, and returns to `PARK_DIRECTOR`. *(Unfinished launch allowed only if chaos toggle is enabled.)* |
-| `scrap_coaster` | `{}` | Demolishes the draft coaster and returns to `PARK_DIRECTOR`. |
-
-### Event-Driven `actions/force` Triggers
-High-drama events trigger timed `actions/force` prompts with sensible defaults without requiring a separate mode:
-- **Weather:** Rain begins -> prompt to raise umbrella prices or open/close outdoor rides.
-- **Emergencies:** Ride breakdown/crash or stuck train -> inspect, fix, or demolish/reopen.
-- **Economy:** Park rating drops below threshold or loan nears cap.
+Inspection remains available during construction. Maintenance cancellation waits for a safe point. See [events](docs/neuro-integration.md#6-park-events) for interruptions and defaults.
 
 ---
 
@@ -180,7 +146,7 @@ High-drama events trigger timed `actions/force` prompts with sensible defaults w
 - **Native SDL2 Window & In-Window Viewer HUD (`evil-boom` style):** OpenRCT2 renders directly in its native cross-platform SDL2 window (software or OpenGL), so OBS captures one window cleanly with zero browser video streaming. Neuro's live status, active menus, action feed, guest-thought ticker, and coaster telemetry (`COASTER_BUILDER` speed, G-forces, E/I/N) render inside the native window (via OpenRCT2's built-in `ui.openWindow` retro panel and/or a docked SDL2/OpenGL stream column), working identically on Linux, Windows, and macOS for both local viewing and single-window OBS capture.
 - **Auto-Director Camera:** Automatically pans `ui.mainViewport` to active builds, coaster test runs, VIP guests, or breaking incidents when Neuro isn't explicitly overriding with `focus_camera`.
 - **Streamer Web Console (+ Optional Overlay):** Browser-based operator console (mirroring `evil-boom console`) for setup, chaos toggles, sim pacing (auto-pause or slow during modal builds), inspecting what Neuro is told and does, and manual overrides — plus an optional transparent OBS browser-source overlay URL if richer CSS/canvas graphics are ever desired on top.
-- **Multiplayer (Co-op & Neuro vs. Evil):** Because all edits execute via OpenRCT2 `GameAction`, a human player or a second Neuro instance (e.g., Evil Neuro via `--versus` / `--attach`) can build in the same park simultaneously — competing on ride profits/guest counts or building dueling coasters side-by-side. The plugin attributes every `map_dirty` rectangle and created ride to its acting agent or OpenRCT2 player (`register_agent` + `e.player`/`network.players`), soft-reserves tiles while an agent's placement menu, build, or coaster draft is open (`reserve_site` / `list_reservations` with automatic disconnect cleanup), and keeps `WorldModel.changedSince` + same-site replanning (`commit.ts`, reporting who edited a lost site via `actorsSince`) as the hard safety net. The streamer web console and overlay show per-agent rides/riders/profits, independent chaos/nudge/override controls, and camera spotlight switching (`Auto` or per-agent).
+- **Multiplayer (Co-op & Neuro vs. Evil):** A human player or a second Neuro instance (e.g., Evil Neuro via `--versus` / `--attach`) can build in the same park simultaneously — competing on ride profits/guest counts or building dueling coasters side-by-side. The plugin attributes every `map_dirty` rectangle and created ride to its acting agent or OpenRCT2 player (`register_agent` + `e.player`/`network.players`), soft-reserves tiles while an agent's placement menu, build, or coaster draft is open (`reserve_site` / `list_reservations` with automatic disconnect cleanup), and keeps `WorldModel.changedSince` + same-site replanning (`commit.ts`, reporting who edited a lost site via `actorsSince`) as the hard safety net. The streamer web console and overlay show per-agent rides/riders/profits, independent chaos/nudge/override controls, and camera spotlight switching (`Auto` or per-agent).
 - **Headless Test Bench (`openrct2-cli`):** Automated mock-director runs against an RCT2 scenario (*Crazy Castle* today) with a scorecard of checks: attractions built, every ride connected, staff hired, park rating, no lost-guest trap, a transport loop, furnished paths, scenery, and no rejected actions. Measuring win rate and coaster E/I/N quality over multi-year runs is *(planned)*; at the game's top speed three years take about 21 minutes.
 
 ---
@@ -200,7 +166,7 @@ High-drama events trigger timed `actions/force` prompts with sensible defaults w
 
 ### Phase 2 — Custom Coaster Engine (Surgical C++ Patch + Live Drafting)
 - Minimal C++ patch exposing headless scratch `Vehicle::UpdateTrackMotion` + `RideRatings` pre-simulation across partial and full tracks.
-- 3D track-piece A\* return-to-station solver guaranteeing closable circuits.
+- 3D track-piece A\* return-to-station solver for candidate closures.
 - `COASTER_BUILDER` mode (`add_element`, `undo_elements`, `tune_coaster`, `apply_fix`, `finish_coaster`) with real-time speed/G-force/stall diagnostics and `.td6` export.
 
 ### Phase 3 — Advanced Tactics, Polish & Multiplayer ([phase-3-plan.md](docs/phase-3-plan.md))

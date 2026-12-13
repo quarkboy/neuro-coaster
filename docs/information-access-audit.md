@@ -2,6 +2,10 @@
 
 The evidence and recommendations below describe the December 12, 2026 working tree before the changes, based on `cf1a51d` plus local changes at IPC v15.
 
+## Current scope
+
+The current [IPC reference](protocol.md) covers the patrol policy, guarded path edits and aggregate navigation reports. The latter expose counts and named destinations. Path removal checks occupancy locally. Engineering remains the default simulator setting. Both modes share safety and placement checks. Assisted feedback does not remove information already sent. The historical file positions below refer to the original review.
+
 ## Implemented policy at IPC v16
 
 - **Coasters.** Engineering is the default gameplay exception. Assisted shares the solver, choices, fixes and safety checks and gives qualitative feedback. Change the setting live in **Stream Controls → Coaster simulator**. It changes future feedback, including the current choice on reconnect. It cannot erase past observations.
@@ -33,9 +37,9 @@ I also reviewed the earlier Crazy Castle SDK log. Among 487 context frames, 45 f
 
 To reproduce, run `npm run build:plugin`, then `node scripts/audit-information.ts /path/to/recovery.park > run/audit.jsonl`. The script sends only inspection requests, records the outbound frames and closes the isolated session. The game may continue ticking between reports. Omit the path to use the configured default scenario. Keep raw captures local.
 
-## What to change first
+## Original recommendations
 
-| Priority | Current behavior and evidence | Recommended treatment |
+| Priority | Behavior at the time of review | Recommended treatment |
 | --- | --- | --- |
 | 1. Litter | `reader.ts:458` reads creation ticks. `world/cleaning-history.ts`, `world/handyman.ts` and `director/live/cleanup.ts` use the engine's exact 7,680-tick boundary for reports, route weights, eligibility and oldest-first drops. `director/presenter.ts:105` calculates the penalty. The director also warns above 40 old items. | Keep the map of messes, sweeps, bins and emergency pickup. Record when each item was first observed and rank persistent clusters. On loading an unfamiliar save, report unknown age and permit urgent cleanup immediately. Keep entity identity for verification. Hide the penalty, exact age and cutoff. An optional recovery aid could use true age internally on load. |
 | 2. Guest state | `reader.ts:367–373` combines flags with `isLost`, which tests an internal countdown in `ScGuest.cpp:507`. This affects the count, sample order, labels, alerts and potential camera or pickup targets. Raw hunger, thirst, toilet, energy and nausea thresholds also affect heat maps, furnishing and transport prompts. | Use actual navigation complaints and repeated observed wandering. Label the result “reported lost” or “possibly lost”. Reconstruct the visible guest bars before grouping them, or explicitly allow the current thresholds as approximations. Avoid claiming walking caused low energy. |

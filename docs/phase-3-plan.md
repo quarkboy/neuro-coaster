@@ -1,5 +1,7 @@
 # Neuro-Coaster Phase 3 Plan — Advanced Tactics, Polish & Multiplayer
 
+> Historical milestone record. File lists, protocol versions and verification results describe this phase. For current behavior see the [development guide](development-guide.md), [IPC reference](protocol.md) and [action reference](neuro-integration.md).
+
 > Phase 1 delivered MVP park building & management; Phase 1.5 added the human cursor & native UI motor; Phase 2 added the C++ scratch coaster simulator, 3D A\* return-to-station solver, and live `COASTER_BUILDER` mode. Phase 3 expands Neuro's repertoire with landscaping, transport rides, spatial attractors & dueling coasters, palette polish, and multiplayer attribution.
 
 ---

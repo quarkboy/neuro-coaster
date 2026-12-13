@@ -8,6 +8,7 @@ import { MockNeuroServer } from "../tests/helpers/mock-neuro-server.ts";
 process.env.SDL_VIDEODRIVER = "dummy";
 process.env.SDL_RENDER_DRIVER = "software";
 process.env.SDL_AUDIODRIVER = "dummy";
+assert.ok(process.argv[2], "Supply a park save with large, unbalanced automatic patrols.");
 const srv = await MockNeuroServer.start();
 const session = createSession({
   config: loadConfig({ defaultScenario: path.resolve(process.argv[2]) }),

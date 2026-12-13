@@ -18,30 +18,17 @@ Contents:
 
 ## 1. Phase 3 status
 
-Phase 3 is in progress. Milestone numbers refer to [phase-3-plan.md](phase-3-plan.md).
+The [phase plans](phase-3-plan.md) are historical. Phase 3 delivered landscaping, transport, coaster presentation and shared sessions. Subsequent work added interactive non-coaster drafting, tunnels, staffing, path management, scenario restrictions and maintenance. See the [maintenance review](maintenance-review.md) for remaining work.
 
-| Milestone | Status | Summary |
+| Area | Current behavior | Boundary |
 |---|---|---|
-| 3.1 Upkeep, scenery, terraforming | Done | All three actions are registered, planned by pure functions and tested offline and live. Supported square/single-tile edits run through the native `clear_scenery`, `land`, `water`, and `scenery` windows (`UiLandscaping`), falling back cleanly on non-square shapes or unsupported removals. Scenery planning uses visible surroundings and reports changes to the published ride rating. |
-| 3.2 Transport, attractors, dueling | Partly done | Two-station transport loops work (Monorail verified live). Attractors and dueling are heuristic labels, not the verified, simulated features PLAN.md describes. |
-| 3.3 Colour themes, motor-driven coaster building | Done | Themes work on `choose_site` and `finish_coaster`. Draft pieces, fixes and tuning all go through the stage. |
-| 3.4 Multiplayer and twin-Neuro | Done | IPC v17 edit attribution, ride ownership, TTL/disconnect-safe soft site reservations, `createMultiAgentSession` (`ScopedStage`), CLI `--versus`/`--attach`, and multi-agent Versus console + `/overlay` (verified offline & live headless). |
+| Transport | Two-station loops and point-to-point chairlifts, with live Monorail, Miniature Railway and Chairlift tests | Routes still need clear approaches and connected access. |
+| Attractors | The builder scores existing macros and searches short approaches to paths, water and track. | Star bonuses are estimates. Actual ratings can change after testing. |
+| Dueling | Parallel stations, mirrored or offset layouts and predicted near misses use individual train simulations. | `computePieceTimeline` can use measured entry ticks. The engine does not step both trains concurrently in a shared scratch park. |
+| Multiplayer | Two clients share a server, with edit attribution, site reservations and a shared spotlight. | Testing multiple IPC clients is distinct from testing separate human multiplayer clients. |
+| Simulation | Engineering is the default. Assisted feedback hides precise predictions. | Read the [information access audit](information-access-audit.md) before exposing new data. |
 
-Milestone 3.4 is wholly outstanding and 3.2 is partly delivered. PLAN.md marks what is unbuilt as *(planned)*. When a feature lands, remove its marker and update the milestone's open list in phase-3-plan.md in the same change.
-
-### What 3.2 delivers compared with the plan
-
-| PLAN.md §3.4 says | As built |
-|---|---|
-| The C++ scratch simulator ticks both trains simultaneously from t = 0 | Each ride is simulated alone. `computePieceTimeline` in [dueling.ts](../packages/orchestrator/src/coaster/dueling.ts) then estimates timing in TypeScript from per-piece entry and exit speeds, using a nominal 3 m per track element. |
-| Attractor approaches are 3 to 6 pieces, verified with `queryAction` and the simulator | No approach search exists. A macro already on offer gets a ★ label if its tiles happen to overlap an attractor box ([attractors.ts](../packages/orchestrator/src/coaster/attractors.ts)). |
-| Options show an estimated Excitement gain ("+0.6 est.") | No estimate is computed. The score only orders the options. |
-| A self-interlocking loop macro | No such macro exists. The groundwork is there: the track list is re-read every step, and a loop's eye is an attractor even on the draft's own ride. |
-| Mirrored and offset twin coasters | Only a parallel station next to the partner is planned. Nothing mirrors a layout. |
-| Miniature Railway, Monorail, Chairlift | The catalog requires `LEFT_QUARTER_TURN_3_TILES`. Only Monorail is tested live. Check Chairlift and Miniature Railway against `coaster_ride_spec` before relying on them. |
-| Proactive transport prompt on "My feet hurt" | Not implemented. |
-
-### Smaller gaps in 3.1 and 3.3
+### Landscaping and verification
 
 - `inspect_park` with topic `scenery` reads the live object catalogue. The planner rechecks each requested identifier at build time. Small scenery roles in `solver/scenery-roles.ts` use object IDs, flags and English names. Test custom sets for misclassified parts. Keep variation deterministic across budget queries and count only executed steps in the result. Run `node --test tests/creative-scenery.test.ts` for the catalogue and planner checks.
 - `decorate_area` shows a change in published excitement only if the game recalculates in time. The patched graphical client selects objects, rotates them, sets colors, and uses the scenery tool or sign window for placement, repainting, replacement, lettering and removal. The native tool receives an exact target so overlapping scenery can be selected by height, quadrant or edge. Headless runs and clients without the necessary motor controls retain direct execution.
@@ -58,13 +45,15 @@ Neuro SDK server (Neuro, Gary, or the built-in MockDirector)
         │ WebSocket
         ▼
 orchestrator (Node 22, runs TypeScript directly)
-  cli.ts ─► session/session.ts  createSession(): the only place components are wired
+  cli.ts ─► session/session.ts  single-agent wiring (versus uses multi-session.ts)
      ├─ neuro/client.ts          SDK transport
-     ├─ director/park-director   modes, ack and exec queues, crises, HUD and feed
+     ├─ director/park-director   validation, crisis detection, HUD and feed
+     │    ├─ menus.ts            mode transitions, modal pause and forced decisions
+     │    ├─ action-queue.ts     acknowledgement order and game execution
      │    ├─ schemas.ts          action definitions (JSON schema)
      │    ├─ action-handlers.ts  one table entry per action: validate, then run
      │    ├─ presenter.ts        briefs, reports and menus
-     │    ├─ messages.ts         every action result sentence
+     │    ├─ messages.ts         shared action result messages
      │    └─ engine.ts           DirectorEngine: what the director can ask of the game
      ├─ director/live-engine     DirectorEngine over a real game (facade)
      │    ├─ director/live/*     its parts: proposals, commit, drafts, management, landscaping
@@ -75,7 +64,7 @@ orchestrator (Node 22, runs TypeScript directly)
      ├─ world/world-model        map cache kept fresh by plugin dirty events (with actor attribution)
      ├─ bridge/ipc-client        typed NDJSON client; bridge/launcher starts the game
      └─ console/*                streamer web console and overlay (single & Versus multi-agent)
-        │ TCP 127.0.0.1:11753, NDJSON, protocol v17
+        │ TCP 127.0.0.1:11753, NDJSON, protocol v19
         ▼
 plugin (packages/plugin, bundled to dist/plugin/neuro-coaster.js, ES2020)
   main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ multiplayer.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts
@@ -101,11 +90,11 @@ Using `furnish_area` as the example:
 1. `NeuroClient` receives the action call and hands it to `ParkDirector.handleActionCall`.
 2. The director looks up the `ActionHandler`, checks the current mode against `handler.modes`, and validates the arguments against `handler.def.schema` ([validate.ts](../packages/orchestrator/src/director/validate.ts)).
 3. `handler.prepare(ops, args)` does every check that needs no slow work and returns a `PreparedAction`. Its `message` is sent to Neuro at once as the `action/result`.
-4. If `prepare` returned a `run` function, the director queues it on a single execution chain. One action runs at a time; while a build is in progress further actions are refused.
+4. Mutations queue for execution. Inspections use a separate read path. A maintenance stop can request cancellation while the current gesture completes. See [queue semantics](neuro-integration.md#one-thing-at-a-time).
 5. `run` calls one `DirectorEngine` method. `LiveDirectorEngine` passes it to a module in `director/live/`, which fetches the grid and catalog, calls a pure planner, dry-runs with `query_batch`, executes with `execute_batch`, and returns `{ ok, message }`.
 6. `ops.report(feedback)` refreshes the world, then pushes the message to Neuro as context, to the activity log, to the HUD and to the feed.
 
-Build actions add a menu step. `start_build` calls `engine.proposeSites`, which returns `SiteProposal`s; the director opens a `PlacementMenu` and enters `PLACEMENT_MODE`. `choose_site` calls `engine.commitSite`, which either executes the stored `BuildPlan` or, for `custom_coaster`, starts a `CoasterDraftSession` and enters `COASTER_BUILDER`.
+Build actions add a menu step. `start_build` calls `engine.proposeSites`, which returns `SiteProposal`s; `DirectorMenus` opens a `PlacementMenu` and enters `PLACEMENT_MODE`. `choose_site` calls `engine.commitSite`, which either executes the stored `BuildPlan` or, for `custom_coaster`, starts a `CoasterDraftSession` and enters `COASTER_BUILDER`.
 
 ### Building non-coaster rides
 
@@ -181,7 +170,7 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `build-plan.ts` | `BuildPlan`, `BuildStep`, `bindStep`, `withRideOptions`, `planBounds` | The plan data model. |
 | `track-steps.ts` | `trackPlaceStep`, `trackRemoveStep`, `hutStep`, `hutDoorstep`, `pathSteps` | The one place a track piece, hut or path becomes a `BuildStep`. |
 | `area-plan.ts` | `AreaPlan`, `areaStep`, `emptyAreaPlan` | The shape every landscaping planner returns. |
-| `pathfinder.ts` | `findPath`, `findQueue`, `pathTileToActionCall` | Terrain-aware A\* and a bounded search for queue switchbacks and bridges. |
+| `pathfinder.ts` | `findPath`, `findQueue`, `pathTileToActionCall` | Terrain-aware A* and a bounded search for queue switchbacks and bridges. `path-scoring.ts` owns the distance field, heuristic and movement penalties. Keep clearance checks in the search. |
 | `queue-length.ts` | `queueTarget`, `queuePenalty`, `rankQueueSites` | Ride-specific queue lengths and site ranking with a short lookahead. |
 | `footprints.ts` | `findCandidateSites` | Scored footprints for flat rides and stalls. |
 | `flat-rides.ts` | `planFlatRideSites`, `planFlatRideAt`, `FLAT_RIDE_SPECS` | Plans for flat rides and stalls. |
@@ -192,7 +181,7 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `path-expansion.ts` | `planPathExpansions` | Path network extensions. |
 | `upkeep.ts` (3.1) | `planFurnishArea`, `resolveAreaScope`, `classifyPathAdditions` | An `AreaPlan` (`FurnishPlan`). Repairs place the original item in one step. |
 | `furnishing-demand.ts` | `furnishingDemand`, `walkPaths` | Ranks sites by guest needs and queue waits. Demand and spacing use the same path connections. |
-| `scenery.ts` (3.1) | `planDecorateArea`, `listAvailableSceneryStyles` | An `AreaPlan` (`DecoratePlan`). |
+| `scenery.ts` (3.1) | `planDecorateArea`, `listAvailableSceneryStyles` | A `DecoratePlan`. `scenery-sites.ts` surveys occupancy and orders candidates. `director/live/decoration-budget.ts` reprices the plan after each query. Only accepted poses consume space and coverage. |
 | `terraform.ts` (3.1) | `planTerraformZone` | An `AreaPlan` (`TerraformPlan`); `dig_lake` adds water as `followUpSteps`. |
 | `object-kinds.ts` (shared in `packages/protocol/src`) | `classifyObject`, `isStockObject`, `identifierStem` | How loaded objects are told apart: stock ones by identifier, custom ones by whole words in the name. |
 | `color-themes.ts` (3.3) | `COLOR_THEMES`, `buildRideAppearanceCalls`, `buildRideAppearanceSteps` | Palettes as `ridesetappearance` calls or steps. |
@@ -203,16 +192,20 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 |---|---|
 | `catalog.ts` | `MACRO_ELEMENT_CATALOG`, macro walking, occupied Z spans, `isTrackFootprintClear`. |
 | `router.ts` | `findReturnToStationPath` and `canCloseCircuit`: 3D track-piece A\*. Also used by `transport.ts`. |
-| `transport.ts` (3.2) | `planTransportRideRoutes`, `planTransportRouteAt`: two-station loops as `BuildPlan`s of kind `transport_ride`. It lives here because it is a client of the track router. |
-| `messages.ts` | `draftMessages`, `optionMessages`, `describeStationSite`: every sentence and label the builder shows Neuro. |
-| `diagnostics.ts` | `analyzeCoasterSimulation` turns a simulation into diagnostics and fixes; `applyCoasterFix` rewrites the piece list. |
+| `transport.ts` (3.2) | `planTransportRideRoutes`, `planTransportRouteAt`: two-station loops and point-to-point routes as `BuildPlan`s of kind `transport_ride`. It lives here because it is a client of the track router. |
+| `messages.ts` | `draftMessages`, `optionMessages`, `describeStationSite`: shared draft messages and labels. |
+| `diagnostics.ts` | `analyzeCoasterSimulation` checks stalls, station speed, forces and return access in order. Keep fix IDs stable and offer a single trim per section. `applyCoasterFix` rewrites the piece list. |
 | `station-sites.ts` | `planCustomCoasterStationSites`, `replanCustomCoasterStationSite`, `stationStillFits`, `routeStationPaths`, `stationRunwayKeys`, `stationPiecesAt`, `hutClearanceSpans`, `CUSTOM_STATION_TYPES`, and the hut placement helpers (`clearStationGround`, `findHutGround`, `lowestHutStationZ`, `hutPairAt`) shared with `dueling.ts` and `transport.ts`. |
-| `session.ts` | `CoasterDraftSession`: the stateful live draft. Owns pieces, sections, head, tuning, the last simulation and the current option list. |
+| `session.ts` | `CoasterDraftSession`: owns live track edits, rollback, tuning, simulation, step IDs and the current option list. |
+| `draft-history.ts` | Builds a new history of sections, pieces, endpoint and closure state. Undo plans retain the station. Commit only after the live operations succeed. |
+| `draft-options.ts` | `DraftOptions` checks candidate clearance, simulates shuttles and macros, ranks offers and validates returns for menus and finishing. It has no access to live editing. |
+| `operating-modes.ts` | Maps supported ride modes to and from SDK labels. |
+| `tunnels.ts` | Finds and describes buried track candidates and crossings. |
 | `ranking.ts` | `rankMacroCandidates`: the pure ordering of macros offered next. |
 | `attractors.ts` (3.2) | `scanSpatialAttractors`, `evaluateMacroAttractors`. |
 | `dueling.ts` (3.2) | `orderRideTrackPieces`, `computePieceTimeline`, `findDuelingNearMisses`, `planSyncedParallelStationSites`. |
 
-`CoasterDraftSession.refreshState` is the centre of the builder. It re-simulates the track and runs diagnostics, then calls `findCloseRoute` (the return route), `buildMacroOptions` (for each ranked macro: `fitsAndCanStillClose`, a pre-simulation, and `starFor` for the ★ badge) and `buildCloseOption`. That is up to ten simulator round trips per Neuro action: one for the current track, up to eight macro previews, and one for the closing route. The search budgets are the named constants at the top of the file.
+`CoasterDraftSession.refreshState` simulates the current track, runs `DraftOptions.validatedReturn`, checks diagnostic fixes and builds the next menu. The eight ordinary menu slots do not cap the number of simulator calls. Rejected previews, shuttles, return alternatives and fix checks also cost requests.
 
 ### 4.6 Director (`director/`)
 
@@ -220,7 +213,9 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 |---|---|
 | `schemas.ts` | `ACTION_*` definitions, `BuildCategory`, `getStableActions`. |
 | `action-handlers.ts` | `ACTION_HANDLERS`, `DirectorOps`, `PreparedAction`. |
-| `park-director.ts` | Mode state machine, ack and exec chains, crises, HUD sync, operator overrides. |
+| `park-director.ts` | Action validation, crisis detection and resolution, HUD sync and operator overrides. |
+| `menus.ts` | `DirectorMenus` owns mode transitions, menu IDs, active drafts, event prompts, HUD choice lines and modal pause ownership. Consume a choice synchronously, then clean up the placement and pause in queued work. |
+| `action-queue.ts` | `ActionQueue` orders acknowledgements separately from writes. Operator overrides and timeouts share the writer queue. Reports and stop requests can run immediately. |
 | `engine.ts` | The `DirectorEngine` interface and its shared types. |
 | `live-engine.ts` | `LiveDirectorEngine`: a facade. It builds the `LiveContext`, holds the placement-menu stage hold and the `CoasterDrafts`, and delegates every method. |
 | `live/context.ts` | `LiveContext` (client, world, stage, catalog, scenes) and `SceneRunner`: `scene()` holds the stage and settles it; `act()` runs management calls through the motor where it can. |
@@ -228,6 +223,10 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `live/proposals.ts` | `PROPOSERS`, one entry per `BuildCategory` (`list`, `propose`); `makeProposal`; the tagged `ProposalPayload`. |
 | `live/commit.ts` | `commitBuildPlan`, plus `currentStationSite` and `stationPlacementFailure` for coaster stations. All replanning lives here. |
 | `live/coaster-drafts.ts` | `CoasterDrafts`: the one open `CoasterDraftSession`, its stage hold, and its results as engine feedback. |
+| `live/service.ts`, `live/cleanup.ts` | Ride service and urgent litter response. |
+| `live/land.ts`, `live/path-edits.ts`, `live/vegetation.ts` | Land quotes, guarded path changes and priced clearance. |
+| `live/ride-draft.ts`, `live/work.ts` | Interactive non-coaster edits and maintenance progress. |
+| `scenario.ts`, `attendance.ts` | Objective pace, eligibility, attendance and retention reports. |
 | `live/management.ts` | Rides, staff, finances, guests, crises, game clock. |
 | `live/patrols.ts` | Applies patrol tile differences, verifies the result and places handymen inside their assignments. The motor opens the staff patrol tool and sizes the brush to solid blocks of changed tiles up to 16×16. Narrow edges and gaps use one-tile strokes. The first tile determines whether a stroke adds or erases. It rechecks the game mask before retrying missed tiles. Headless, instant and older builds without the brush support use direct actions. |
 | `live/landscaping.ts` | `furnishArea`, `decorateArea`, `terraformZone`, all through `runAreaPlan`. |
@@ -247,12 +246,26 @@ Optional `Stage` methods mark what only the motor can do: `beginBuild`, `perform
 
 `stage/run-steps.ts` holds `executeStagedSteps`, which runs steps that are not part of a `BuildPlan` (coaster draft pieces, landscaping): the stage presents each step, then it executes; an instant stage gets one batch.
 
-Inside `motor/`: `engine.ts` serialises cursor work, `choreographer.ts` composes gestures, `ui-operator.ts` operates widgets, `world-sight.ts` resolves window/terrain/scenery occlusion generically for any world click, `ui-builder.ts` builds plans through the game's windows, `ui-management.ts` performs management actions through windows, `ui-landscaping.ts` operates `clear_scenery`/`land`/`water`/`scenery` windows, `ui-coaster-builder.ts` operates the `ride_construction` track builder, and `controls.ts` is the registry behind [window-audit.md](window-audit.md).
+Use these boundaries when adding a workflow under `motor/`.
+
+| Modules | Responsibility |
+| --- | --- |
+| `motor-stage.ts`, `engine.ts`, `choreographer.ts` | Connect stage calls to serialised cursor operations and compose gestures. |
+| `ui-operator.ts`, `ui-gestures.ts`, `controls.ts` | Operate widgets, share list and grid targeting, and register controls for the [window audit](window-audit.md). |
+| `world-sight.ts`, `construction-view.ts` | Resolve occlusion at world targets and manage temporary construction views. |
+| `ui-management.ts`, `management-controls.ts` | Preserve batch order, group paired actions and patrol strokes, decide fallback and share spinner and action matching helpers. |
+| `management-rides.ts`, `management-people.ts`, `management-park.ts` | Own the ride, staff and guest, and park window sequences respectively. |
+| `ui-builder.ts`, `build-tools.ts` | Own one build's capture, step dispatch and teardown. Share placement checks across tools. |
+| `build-rides.ts`, `build-paths.ts` | Select and place rides, designs and huts, or lay paths and queues. Keep tool state local to the build. |
+| `ui-coaster-builder.ts`, `ui-landscaping.ts` | Operate track construction and the scenery, land and water tools. |
+
+A build already owns the cursor inside `engine.run`. Reuse `buildSetting` for ride settings there. Starting a second queued operation inside the first can deadlock. Return an action result for a confirmed click, including a rejected click. Return `null` only when direct execution is safe. For an unconfirmed paid refurbishment, report uncertainty and require inspection before retrying. Release capture and restore temporary views even on cancellation. Repeated teardown must leave a later build alone.
 
 ### 4.8 Session, console, bench, scripts
 
+- `session/runtime.ts` shares client configuration, the version handshake, agent registration, stage selection and motor status. `console/ui.html.ts` assembles the styles, setup, panels and render scripts. The OBS view lives in `overlay.html.ts`.
 - `session/session.ts`, `session/multi-session.ts`, `session/stream-manager.ts`: `createSession()` (single-agent), `createMultiAgentSession()` (Twin-Neuro `--versus` with `ScopedStage` cursor/camera spotlight arbitration), and `StreamManager` (remote Start/Stop/Restart stream lifecycle for the web console) construct and wire everything. `settings.ts` (beside `config.ts`) holds operator settings that components subscribe to (`consoleHost`/`consoleToken`), and `errors.ts` holds `errorText`.
-- `console/`: HTTP and WebSocket server (`server.ts`, with optional bearer token auth and `/api/game/{start,stop,restart}`), `controller.ts` (`SessionController` + `ConsoleBackend`), and the single-file UI in `ui.html.ts` (Stream Control Deck, Pause/Speed controls, HUD/Versus controls).
+- `console/`: HTTP and WebSocket server (`server.ts`, with optional bearer token auth and `/api/game/{start,stop,restart}`), `controller.ts` (`SessionController` + `ConsoleBackend`), and the UI assembled by `ui.html.ts` (Stream Control Deck, Pause/Speed controls, HUD/Versus controls).
 - `bench/runner.ts`: the headless scorecard run.
 - `scripts/`: `doctor.ts` (environment check), `build-openrct2.sh` (patched build), `setup-openrct2.sh`, `motor-selftest.sh`, `gary.sh`, `window-audit.ts`.
 
@@ -293,7 +306,7 @@ Add a `MacroElementDef` to `MACRO_ELEMENT_CATALOG` in `coaster/catalog.ts`. `get
 
 ### 5.5 Add a diagnostic or fix
 
-Add the detection to `analyzeCoasterSimulation` and the rewrite to `applyCoasterFix` in `coaster/diagnostics.ts`. A fix returns a whole new piece list; the session diffs it against the live track and replaces the differing suffix.
+Add detection to `analyzeCoasterSimulation` and a pure rewrite to `applyCoasterFix` in `coaster/diagnostics.ts`. Respect the `allowFix` filter for both suggestions and prose. `previewFix` checks reserved access and simulates the full replacement before listing and again before mutation. Test a stale conflict, contiguous choice IDs, a valid edit and rollback.
 
 ### 5.6 Add a spatial attractor kind
 
@@ -305,16 +318,16 @@ Add the name to `COLOR_THEMES` and a palette to `COLOR_THEME_PALETTES` in `solve
 
 ### 5.8 Change the C++ patch
 
-Edit `vendor/openrct2-src`, rebuild with `scripts/build-openrct2.sh`, and re-export the patch as described in README.md. `npm run doctor` reports whether the build is older than the patch. A source build needs nlohmann/json pinned to 3.11.3.
+When changing the pin, update the AppImage SHA-256 in `scripts/setup-openrct2.sh` from the upstream release and verify the downloaded file. Use a clean checkout of the tag in `openrct2/PIN.txt`. Apply the earlier numbered patches in order, then stage that baseline in the vendor checkout. Apply and edit the intended patch, mark new files with `git add -N`, and export only the difference against that index. Check later patches still apply. Never write the combined diff into patch 0001. Rebuild and run `npm run doctor` plus the affected tests.
 
 ---
 
 ## 6. Conventions and invariants
 
 - **Answer first, then act.** `prepare` must not wait on the game for anything slow. The result message goes out before `run` starts.
-- **Actions stay registered.** Modes are enforced by the director, never by re-registering actions.
-- **Stale choices are refused.** `menu_id` guards placement menus and `step_id` guards coaster options and fixes.
-- **Never relocate a build.** A changed site is replanned at the same site or fails with a reason. A failed build removes what it placed.
+- **Mode switches preserve registration.** Modes are enforced by the director, never by re-registering actions.
+- **Stale choices are refused.** `menu_id` guards placement menus and `step_id` guards coaster options, fixes and interactive ride edits.
+- **Never relocate a build.** A changed site is replanned at the same site or fails with a reason. On failure, attempt rollback of placed steps and report any incomplete recovery. Paid clearance and completed maintenance may persist.
 - **All mutation goes through `GameAction`.** That is what keeps the map cache and multiplayer correct.
 - **Planners are pure.** They take a `TileGrid` and data, and return a plan. They do not call the client.
 - **Money is tenths of a dollar internally** and dollars at the Neuro boundary, converted by `dollarsToTenths`.
@@ -322,7 +335,7 @@ Edit `vendor/openrct2-src`, rebuild with `scripts/build-openrct2.sh`, and re-exp
 - **Stage holds.** Anything scripted takes `stage.hold(reason)` and releases it in `finally`. Management actions run inside `scene()` so their windows are closed afterwards.
 - **TypeScript runs directly on Node.** `erasableSyntaxOnly` is on, so no enums, parameter properties or namespaces. Imports carry the `.ts` extension.
 - **No dead code.** `noUnusedLocals` and `noUnusedParameters` are on in both tsconfigs, so `npm run check` fails on unused imports and locals. Prefix a parameter with `_` when an interface forces it on you. Unused exports are not caught; do not export what only its own file uses.
-- **Wording has a home.** A sentence Neuro reads is a named function of the facts it mentions: action results in `director/messages.ts`, coaster draft results and option labels in `coaster/messages.ts`, briefs and menus in `director/presenter.ts`. Code that does the work calls them and builds no prose of its own. Still inline: the validation replies in `action-handlers.ts` and `park-director.ts`, the planners' `missingReason` and `description` texts, and diagnostics.
+- **Wording has a home.** Keep reusable replies in named message functions. Use action results in `director/messages.ts`, coaster draft results and option labels in `coaster/messages.ts`, briefs and menus in `director/presenter.ts`. Keep orchestration separate from formatting. Still inline: the validation replies in `action-handlers.ts` and `park-director.ts`, the planners' `missingReason` and `description` texts, and diagnostics.
 - **Folders are layers.** `config`/`errors`/`settings` < `bridge`, `neuro` < `world` < `solver` < `stage` < `coaster`, `motor` < `director` < `console`, `session` < `bench` < `cli`. A folder imports only from its own row or below; `tests/layering.test.ts` fails otherwise. `DirectorWorldView` lives in `world/world-view.ts` for that reason.
 
 ---
@@ -331,8 +344,10 @@ Edit `vendor/openrct2-src`, rebuild with `scripts/build-openrct2.sh`, and re-exp
 
 | Command | What it proves |
 |---|---|
+| `npm run check:docs` | Local links, headings, SDK actions and top-level arguments, IPC rows, protocol version and generated control audit. |
+| `npm run audit:source` | Reports the largest modules and functions and exact duplicate bodies for review. |
 | `npm run check` | Both TypeScript projects compile. |
-| `npm test` | All suites, offline and live (104 tests). About 10 seconds. |
+| `npm test` | All suites, offline and live. Runs two test files concurrently to limit simultaneous game processes. |
 | `npm run build:plugin` | The plugin bundles. Required before live tests after plugin or protocol edits. |
 | `npm run doctor` | Binaries, data, plugin bundle, patch freshness, and a live ping. |
 | `npm run bench` | Five-day headless `MockDirector` run with a scorecard. |
@@ -341,20 +356,35 @@ Edit `vendor/openrct2-src`, rebuild with `scripts/build-openrct2.sh`, and re-exp
 Test layers:
 
 - **Planner unit tests** build a `TileGrid` by hand and assert on the plan. Fast, and the right place for most new logic.
-- **Director tests** use `tests/helpers/stub-engine.ts` and `mock-neuro-server.ts` to check registration, mode rules and argument handling.
-- **Fake-game tests** use `tests/helpers/fake-game.ts`, a 900-line in-memory plugin stand-in.
-- **Shared fixtures:** `tests/helpers/offline-world.ts` (flat grids, basic track segments, a plain coaster spec), `menu.ts` (`parseOptions` for numbered choices in a state text) and `live-session.ts` (`withLiveDirector`, which launches a headless game with the director on a mock Neuro server and closes both). A new live test needs its own user folder and ports.
-- **Live tests** launch headless OpenRCT2 on Crazy Castle through `createSession()`. They are part of `npm test`, so the suite needs the game and its data in place (`npm run doctor` checks both).
+- **Director tests** include `director-lifecycle.test.ts` for queue recovery and modal cleanup. Integration tests use `tests/helpers/stub-engine.ts` and `mock-neuro-server.ts` to check registration, mode rules and argument handling.
+- **Fake-game tests** use `tests/helpers/fake-game.ts`, an in-memory plugin stand-in.
+- **Shared fixtures:** `tests/helpers/offline-world.ts` (flat grids, basic track segments, a plain coaster spec), `menu.ts` (`parseOptions` for numbered choices in a state text) and `live-session.ts` (`withLiveDirector`, which launches a headless game with the director on a mock Neuro server and closes both). `tunnel-site.ts` prepares the same ridge for graphical and headless crossings. A new live test needs its own user folder and ports.
+- **Live tests** launch headless OpenRCT2 on multiple scenarios through `createSession()`. They are part of `npm test`, so the suite needs the game and its data in place (`npm run doctor` checks both).
 
 By area: `landscaping.test.ts` covers furnishing, scenery and terraforming; `tactics.test.ts` covers transport, attractors and dueling; `polish.test.ts` covers colour themes and the draft on a stage; `layering.test.ts` and `wording.test.ts` hold the two conventions in §6.
 
-What is not covered: landscaping and coaster drafting under `MotorStage` in the GUI, `terraform_zone` in the benchmark, Chairlift and Miniature Railway routes, and partners of a different ride type in dueling. GUI behaviour can be checked by running the game under Xvfb and taking screenshots.
+Headless tests cannot verify gestures. Run the patched graphical client with `node scripts/test-build-motor.ts` to exercise a Crazy Castle flat ride from selection through placement, entrances, paths, naming, pricing and opening. The check fails on direct execution, lingering capture, an active tool or an open footpath window.
+
+The [graphical fixture](../tests/helpers/motor-session.ts) launches an offscreen game, runs the motor at speed 8 and settles the stage before shutdown. Append `--visible` on a desktop to watch. Use `node scripts/test-<name>-motor.ts` with these names.
+
+- `build`, `draft`, `patrol`, `path`, `tunnel`, `grounds`, `guest` and `scenery` use Crazy Castle.
+- `courses` runs Crazy Castle (maze and Jungle Racers TD6), Ghost Town (mini golf) and Alpine Adventures (boat hire). Install the matching Tracks directory.
+- `finance` uses Crazy Castle, Factory Capers and Infernal Views for loans, research, admission and advertising.
+- `land` uses Japanese Coastal Reclaim. `service` loads `Europe - Renovation.SC6`.
+- `cleanup` needs a save path as the first argument with reachable litter.
+- `maintenance` needs a save path with large, unbalanced automatic patrols. It runs a separate offscreen SDK session to check cancellation and speed restoration. It has no visible mode.
+
+Use [motor checks](../tests/helpers/motor-checks.ts) to block direct batches after setup, read uncached tiles and verify cleanup. Keep guarded direct edits in separate tests. Coordinate arguments for guest drops can already be centred. Compare destination tiles and height against the placement receipt before checking the guest's subsequent position.
+
+The draft check follows a custom coaster through opening. It allows one direct tertiary vehicle colour action for a missing control. When adding operating controls, use the ride window's filtered mode order and raw operation value. Displayed launch speeds use different units. For staff pickup, check the tool owner before retrying a missing receipt. A second press can put the employee down.
+
+Run the [full UI sweep](ui-sweep.md) after changes to native widget bindings. It compares the patched client source with the registry and records named clicks separately from game actions. The benchmark exercises a smaller surface than the full test suite.
 
 ---
 
 ## 8. Open work
 
-Unbuilt features are listed in §1. This section is what remains in the code that is there.
+See the [maintenance review](maintenance-review.md) for the current priorities.
 
 ### Behaviour to know about
 
@@ -362,11 +392,11 @@ Unbuilt features are listed in §1. This section is what remains in the code tha
 - **Two meanings of "water".** `hasWater` in `world/tile-grid.ts` (water level above the land) is what terraforming, attractors and the drowning-crisis lookup use. `isClearForBuilding` and `effectiveGroundZ` treat any water level as water, deliberately: they err towards not building.
 - **The first `get_ride_tracks` call scans the map.** The plugin keeps placed track in a per-tile cache (`refreshTrackCache` in `reader.ts`) and re-reads only dirtied tiles, but a load or an unbounded action such as `ridedemolish` forces one full scan.
 - **The draft re-reads its surroundings every step.** Other rides' track and guest heat come through `CoasterDraftDeps.readSurroundings`, about 25 ms per step on a 100x100 map.
-- **A failed fix rolls back instantly.** Every other draft edit, including the fix itself, goes through the stage piece by piece.
+- **Failed placement.** Manual additions and automatic closures share `placeTrack`. A partial placement removes the placed prefix in reverse order. A failed track rewrite attempts to restore the original suffix.
 
 ### Not verified
 
-- The cursor on the patched GUI build for landscaping, `apply_fix` and `tune_coaster`.
+- End-to-end GUI coverage of every `apply_fix` and `tune_coaster` variant.
 - Dueling partners of a different ride type.
 - The benchmark's count of furnished path tiles varies by a tile or two between runs; the cause has not been looked for.
 
@@ -374,7 +404,7 @@ Unbuilt features are listed in §1. This section is what remains in the code tha
 
 - **Wording.** Still inline, and worth moving into message functions when those files are next touched: validation replies in `action-handlers.ts` and `park-director.ts` (about 70 strings), the landscaping planners' `missingReason` and `description`, and `coaster/diagnostics.ts`. `DirectorEngine` methods return `{ ok, message }`, not structured results.
 - **Proposers.** The three proposers in `live/proposals.ts` that dry-run paths share `pathsAccepted`, but each assembles its own proposals.
-- **Import cycles.** `tests/layering.test.ts` checks folders, not cycles inside one; a lint rule would.
+- **Import cycles.** `tests/layering.test.ts` checks folders, not cycles inside one; check runtime imports when splitting modules.
 - **Benchmark coverage.** `terraform_zone` is not exercised: it needs a zone the mock would have to choose with care, since clearing trees in the entrance zone would undo the scenery check. The custom coaster is not either: the mock can build one (`customCoaster: true`) but the benchmark does not turn it on.
 
 ### Where 3.4 attached (done)

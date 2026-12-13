@@ -41,7 +41,7 @@ export function presentDraft(raw: CoasterBuilderView, mode: Guidance) {
     ...geometry,
     diagnostics: alerts,
     fixes: fixes.map(f => ({ ...f, summary: clean(f.summary) })),
-    options: options.map(o => ({
+    options: options.map(({ projected: _projection, ...o }) => ({
       ...o, label: clean(o.label),
       preview: o.preview.match(/[+-]?\d+ft, \d+ pcs$/)?.[0] ?? "",
       warning: o.warning?.split(" (")[0],

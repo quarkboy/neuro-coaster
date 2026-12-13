@@ -3,7 +3,7 @@
 This document describes the current compatibility of all **44** OpenRCT2 rollercoaster types (`vendor/openrct2-src/src/openrct2/ride/rtd/coaster/*.h`) with Neuro Coaster's `custom_coaster` (`COASTER_BUILDER`) system, C++ scratch simulator (`NeuroCoaster.cpp`), and native `ride_construction` cursor driver (`UiCoasterBuilder`).
 
 > [!NOTE]
-> **Prebuilt `.td6` coasters (`prebuilt_coaster`)** bypass `custom_coaster` eligibility and macro composition. Any unlocked coaster type with a matching `.td6` track design can be placed directly via `start_build(category="prebuilt_coaster")`.
+> **Prebuilt `.td6` coasters (`prebuilt_coaster`)** bypass `custom_coaster` eligibility and macro composition. An unlocked vehicle with a compatible `.td6` design can be proposed for site and clearance checks via `start_build(category="prebuilt_coaster")`.
 
 ---
 
@@ -16,6 +16,44 @@ This document describes the current compatibility of all **44** OpenRCT2 rollerc
 | **Initial Support** | **3** | Spiral and Flying circuits and a single-spike Inverted Impulse shuttle. |
 | **Excluded** | **3** | Require dedicated tower or transfer geometry. |
 | **Total Audited** | **44** | — |
+
+### From eligibility to a working ride
+
+The matrix covers the pinned ride definitions. A park also needs an unlocked compatible vehicle, suitable land, access and a usable departure. Normal and parallel stations check actual starter geometry, reserved paths and huts. If a proposal requires vegetation removal, the planner checks the priced footprint and repeats the live simulator check after clearing. If the first menu is empty after placement, the builder attempts to demolish the draft.
+
+The builder previews the full replacement for each suggested fix, preserving closed circuits, then checks again before removing track. A live edit can still collide with the same ride. See the [repeat runs](scenario-readiness.md#repeat-runs-through-the-sdk). A successful preview also cannot guarantee the measured rating, train configuration or length.
+
+[Operating modes](../packages/orchestrator/src/coaster/operating-modes.ts) map onto the ride’s supported modes. Continuous circuit can use its block-sectioned variant. A launch-only ride refuses that request. See [tuning](neuro-integration.md#44-coaster-builder-coaster_builder).
+
+### Tunnels through existing terrain
+
+Custom track elements and automatic circuit closure can cross a ridge underground. The planner checks each tile against the land, existing objects and reserved space. The entire clearance envelope must fit below the lowest point of the land on that tile. Water adds no cover. The planner keeps each multi-tile element on one side of the surface, so a portal can fall between two pieces of the same draft selection.
+
+The standard station search keeps an ordinary choice first and looks for one tunnel alternative. To prioritize up to three tunnel sites, use `start_build(category="custom_coaster", item_number=1, prefer_tunnels=true)` with the desired catalog number. Ordinary sites fill the remaining slots. Synchronized stations follow their partner's alignment and cannot use this preference.
+
+A **Possible tunnel** label gives the opening sequence and estimated covered length. The planner checks that the coaster supports the pieces, that the track clears the station, paths and huts, and that a return route exists after each section. The search samples nearby ridges and short openings, so it can miss a more distant route. Speed and safety checks happen during drafting. Choose the starter marked **toward tunnel** to try the advertised crossing. The builder still offers other choices.
+
+After the first section, the draft menu looks ahead for tunnels along the current heading, after a supported turn or drop, and on lifts out of a hill. The planner looks up to eight straight pieces ahead for an entrance. Once underground it can continue to daylight within a total of 24 pieces per suggestion. The planner prefers a complete crossing that ends just outside the hill. For a longer ridge it can suggest entering first, then look for an exit on the next turn. Every suggestion must leave room for a return to the station and pass the simulator without a warning.
+
+If a straight run or drop ends underground without an exit, the planner can step back along the buried track and try one supported tight turn, climb, lift or gentle descent. It tests up to 32 such alternatives. This can route around an obstruction or drop below a shallow lakebed. The planner gives extra weight to complete crossings under lakes, paths and other track. A lakebed crossing must clear the solid bottom of the lake along the entire route. The planner never places exposed rails in water.
+
+Station hints, draft choices and circuit closure identify what the tunnel passes under. Both assisted and engineering modes show the portal direction and the number of covered tiles in the proposed section. At most one tunnel suggestion receives priority in the existing eight-element menu. Choose it with `add_element` and undo the whole section with `undo_elements`. Ordinary elements can also pass through a hill and carry the same terrain labels.
+
+The return search slightly favors surface track. The builder checks the proposed closure in OpenRCT2’s scratch simulator with park terrain and clearance checks enabled. If placement fails on a route containing a tunnel, it tries a surface return. The close-circuit option marks a route that includes a tunnel.
+
+Regular footpaths, ride exits and queues can also run through existing land, including ramps with enough overhead clearance. A queue below a midway can join the path network only at a compatible edge height. The custom coaster builder checks buried access routes with OpenRCT2 before placing the entrance and exit.
+
+Stations and entrance buildings stay above ground. The planner does not reshape the landscape to create portals. A gentle hillside can still require a detour if no legal transition fits.
+
+### Watching underground construction
+
+With the graphical motor enabled, the camera follows the construction height. Neuro uses Underground View for buried track, track removal, walkways and queues. At the end of a build or undo, the motor restores the previous underground setting. It may close the construction window when the next ghost preview would force the wrong view. The next choice reopens it if needed.
+
+Custom coaster exits and queues use the Footpaths window. The motor checks the direction and slope of each continuation and keeps the planned direction when a queue passes beside another path. If the tool cannot place a directed piece, the planned game action handles it. Instant and headless builds continue to run in batches.
+
+Run `node scripts/test-tunnel-motor.ts` after `npm run build:plugin` for an offscreen graphical test, or append `--visible` to watch it. The test sets up a station and ridge, then checks track construction, undo, rebuilding and both path types without direct placement fallback.
+
+Run `node --test tests/tunnels.test.ts` to check clearance, routing and a live OpenRCT2 crossing. The tests create a ridge, water and an elevated path in isolated parks.
 
 ---
 
@@ -31,7 +69,7 @@ This document describes the current compatibility of all **44** OpenRCT2 rollerc
    - Requires at least one 90° quarter-turn (`LEFT_QUARTER_TURN_1_TILE`, `LEFT_QUARTER_TURN_3_TILES`, or `LEFT_QUARTER_TURN_5_TILES`).
    - Requires `UP_25` and `DOWN_25` 25° slopes.
    - Requires at least one propulsion source such as `chainLift`, `curvedLift`, `boosters`, `poweredTrains`, or station launch (`supportsStationLaunch()` checking `RideMode.POWERED_LAUNCH`, `POWERED_LAUNCH_PASSTHROUGH`, or `POWERED_LAUNCH_BLOCK_SECTIONED`).
-3. **Flat-to-flat macro composition & circuit closure (`catalog.ts`, `router.ts`, `session.ts`, `ranking.ts`):**
+3. **Flat-to-flat macro composition & circuit closure (`catalog.ts`, `router.ts`, `draft-options.ts`, `ranking.ts`):**
    - Every macro element in `MACRO_ELEMENT_CATALOG` begins and ends level, unbanked, and orthogonal (`(direction & 4) === 0`), so any two macros chain cleanly and the 3D A* circuit closer (`findReturnToStationPath()`) always knows how to bring the track back to the station.
    - On station-launched rides (`isStationLaunchMode(defaultMode)`), `CoasterDraftSession` sets `RideSetSetting.OPERATION` on launch (`22`, matching ~50 mph on LIM Launched) in both the live game and the scratch simulator, and `rankMacroCandidates()` prioritizes hills, inversions, and banked elements right out of the station (`headSpeedMph >= 20`).
    - On powered-train coasters (`poweredTrains`), `buildMacroOptions()` skips `minEntrySpeedMph` gating so powered climbs and hills can follow immediately out of the station.

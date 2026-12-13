@@ -41,6 +41,7 @@ export interface ParsedTd6 {
   numCircuits: number;
   spaceRequiredX: number;
   spaceRequiredY: number;
+  lengthMetres?: number;
   excitement: number;
   intensity: number;
   nausea: number;
@@ -221,6 +222,7 @@ export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string)
     numCircuits,
     spaceRequiredX,
     spaceRequiredY,
+    lengthMetres: view.getUint16(0x53, true) || undefined,
     excitement,
     intensity,
     nausea,

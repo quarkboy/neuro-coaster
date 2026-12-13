@@ -1,5 +1,7 @@
 import {
   DIR_DELTAS,
+  rotateXY,
+  type TrackSegmentInfo,
   TrackPlaceFlag,
   dirDelta,
   reverseDir,
@@ -52,6 +54,15 @@ export function trackPlaceCall(piece: CoasterSimPieceInput, rideType: number, ri
       isFromTrackDesign: false,
     },
   };
+}
+
+// trackplace takes the drawing origin, but trackremove looks up an actual
+// sequence on the map. In particular, a descending helix starts above its origin.
+export function removalOrigin(piece: CoasterSimPieceInput, segment: TrackSegmentInfo): CoasterSimPieceInput {
+  const first = segment.elements[0];
+  if (!first) return piece;
+  const offset = rotateXY(first.x, first.y, piece.direction);
+  return { ...piece, x: piece.x + offset.x, y: piece.y + offset.y, z: piece.z + first.z };
 }
 
 export function trackRemoveCall(piece: CoasterSimPieceInput): EngineActionCall {

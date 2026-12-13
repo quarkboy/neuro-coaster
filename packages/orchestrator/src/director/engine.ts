@@ -119,8 +119,8 @@ export interface CommitSiteOptions {
  * The live implementation is `LiveDirectorEngine`; tests substitute stubs.
  */
 export interface DirectorEngine {
-  listPaths?(): Promise<ReturnType<typeof import("../world/path-access.ts").pathAccess>>;
-  managePaths?(action: "close" | "reopen", id: string): Promise<ActionExecutionFeedback>;
+  listPaths?(): Promise<Awaited<ReturnType<typeof import("./live/paths.ts").listPaths>>>;
+  managePaths?(action: "close" | "reopen" | "remove" | "reconnect", id: string): Promise<ActionExecutionFeedback>;
   readonly work?: import("./live/work.ts").ParkWork;
   refreshWorld(): Promise<DirectorWorldView>;
   listBuildCatalog(category: BuildCategory, world: DirectorWorldView): Promise<BuildMenuOption[]>;
@@ -129,7 +129,7 @@ export interface DirectorEngine {
     category: BuildCategory,
     option: BuildMenuOption | null,
     world: DirectorWorldView,
-    opts?: { syncWithRideId?: number },
+    opts?: { syncWithRideId?: number; preferTunnels?: boolean },
   ): Promise<{ itemName: string; proposals: SiteProposal[]; feedback?: string }>;
   /** Moves the camera to one proposal of the open menu. */
   previewSite(proposal: SiteProposal): Promise<void>;
@@ -172,6 +172,8 @@ export interface DirectorEngine {
   manageFinances(opts: {
     loanDeltaTenths?: number;
     parkEntryFeeTenths?: number;
+    campaignWeeks?: number;
+    researchFunding?: number;
     researchFocus?: ResearchFocus;
     adCampaign?: AdCampaign;
     rideId?: number;
@@ -198,6 +200,7 @@ export interface DirectorEngine {
     zoneId: number;
     operation: TerraformOperation;
     groundStyle?: GroundStyle;
+    plantFocus?: TileXY;
     budgetCapTenths?: number;
     world: DirectorWorldView;
   }): Promise<ActionExecutionFeedback>;
@@ -220,6 +223,8 @@ export interface DirectorEngine {
   ): Promise<ActionExecutionFeedback>;
   setGameSpeed(speed: GameSpeed): Promise<ActionExecutionFeedback>;
   setPaused(paused: boolean): Promise<ActionExecutionFeedback>;
+  serviceRide?(request: import("./live/service.ts").ServiceRequest): Promise<ActionExecutionFeedback>;
+  manageLand?(request: import("./live/land.ts").LandRequest): Promise<ActionExecutionFeedback>;
   setParkOpen(open: boolean): Promise<ActionExecutionFeedback>;
   updateHud(params: HudStateParams): Promise<void>;
 }

@@ -2,7 +2,22 @@ import type { TileRect, TileXY, WorldXY } from "./coords.ts";
 import type { MapTilesWire } from "./map-codec.ts";
 import type { LoadedObjectSummary, RideTrackPieceInfo, TrackSegmentInfo } from "./state.ts";
 
+export const PATH_OCCUPIED = "Guests or staff still inside. Wait until the entire section is empty.";
+
 export interface EngineActionCall {
+  /** Recheck the complete closed area immediately before each permanent edit. */
+  pathRemoval?: {
+    area: Array<TileXY & { z: number; edges: number; slope: number | null }>;
+    signs: import("./state.ts").SceneryFeature[];
+  };
+  relayEdges?: number;
+  openFence?: import("./state.ts").WallSummary;
+  /** Use the ride window for service or custom draft settings. */
+  rideService?: boolean;
+  /** Targeted clearance, restricted to verified multi-tile trees. */
+  clearLargeTree?: boolean;
+  /** Centre surface height for aiming the land rights brush. */
+  landZ?: number;
   /** Requires exact height, rotation or quadrant selection. */
   exactScenery?: boolean;
   /** Optimistic guards for edits to a single agent-owned element. */

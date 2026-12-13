@@ -19,6 +19,10 @@ export interface DirectorWorldView {
   staff: StaffSummary[];
   research: ResearchSummary;
   analysis: ParkAnalysis;
+  operations?: string[];
+  overdueTests?: number[];
+  litterAccess?: string;
+  pathWarning?: string;
   sanitation?: ReturnType<import("./cleaning-history.ts").CleaningHistory["report"]>;
   cleaning?: ReturnType<typeof import("./handyman.ts").cleaningCoverage>;
   /** Scenario-unlocked scenery style keys accepted by `decorate_area` (sorted, `"auto"` first). */

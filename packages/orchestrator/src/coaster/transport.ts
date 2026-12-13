@@ -130,7 +130,7 @@ function findStationCandidates(
 
         const ahead = grid.get(stationTiles[3]!.x + fwd.dx, stationTiles[3]!.y + fwd.dy);
         const behind = grid.get(stationTiles[0]!.x - fwd.dx, stationTiles[0]!.y - fwd.dy);
-        if (!ahead || !ahead.owned || ahead.isParkEntrance || !behind || !behind.owned || behind.isParkEntrance) {
+        if (!ahead || ahead.isParkEntrance || !behind || behind.isParkEntrance) {
           continue;
         }
 

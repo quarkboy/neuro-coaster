@@ -312,6 +312,8 @@ export async function manageFinances(
   opts: {
     loanDeltaTenths?: number;
     parkEntryFeeTenths?: number;
+    campaignWeeks?: number;
+    researchFunding?: number;
     researchFocus?: keyof typeof ResearchCategoryBit;
     adCampaign?: keyof typeof AdCampaignType;
     rideId?: number;
@@ -327,10 +329,17 @@ export async function manageFinances(
   if (opts.parkEntryFeeTenths !== undefined) {
     calls.push({ action: "parksetentrancefee", args: { value: Math.max(0, opts.parkEntryFeeTenths) } });
   }
-  if (opts.researchFocus) {
+  if (opts.researchFocus || opts.researchFunding !== undefined) {
+    // Preserve the player's category mix when adjusting only the budget.
+    const categories = ["transport", "gentle", "rollercoaster", "thrill", "water", "shop", "scenery"];
+    const priorities = opts.researchFocus ? ResearchCategoryBit[opts.researchFocus]
+      : (await ctx.client.getResearch()).priorities.reduce((mask, name) => {
+          const bit = categories.indexOf(name);
+          return bit < 0 ? mask : mask | (1 << bit);
+        }, 0);
     calls.push({
       action: "parksetresearchfunding",
-      args: { priorities: ResearchCategoryBit[opts.researchFocus], fundingAmount: RESEARCH_FUNDING_NORMAL },
+      args: { priorities, fundingAmount: opts.researchFunding ?? RESEARCH_FUNDING_NORMAL },
     });
   }
   if (opts.adCampaign) {
@@ -338,8 +347,8 @@ export async function manageFinances(
       action: "parkmarketing",
       args: {
         type: AdCampaignType[opts.adCampaign],
-        item: opts.adCampaign === "ride_voucher" ? (opts.rideId ?? 0) : 0,
-        duration: AD_CAMPAIGN_WEEKS,
+        item: opts.adCampaign === "ride_voucher" || opts.adCampaign === "ride_ads" ? (opts.rideId ?? 0) : 0,
+        duration: opts.campaignWeeks ?? AD_CAMPAIGN_WEEKS,
       },
     });
   }
@@ -348,9 +357,13 @@ export async function manageFinances(
     return { ok: false, message: financeMessages.nothingToChange() };
   }
   const res = await ctx.scenes.scene("finances", () => ctx.scenes.act(calls, false));
-  return res.results.some((r) => r.ok)
-    ? { ok: true, message: financeMessages.updated() }
-    : { ok: false, message: financeMessages.updateFailed(describeEngineError(res.results)) };
+  const failed = calls.flatMap((call, i) => {
+    const result = res.results[i];
+    return result?.ok ? [] : [call.action + " " + (result ? describeEngineError([result]) : "not executed")];
+  });
+  return failed.length
+    ? { ok: false, message: financeMessages.updateFailed(failed.join(", ") + ". Check finances before retrying successful changes.") }
+    : { ok: true, message: financeMessages.updated() };
 }
 
 export async function guestAction(
@@ -470,7 +483,15 @@ export async function resolveCrisis(
   }
   if (crisis.kind === "ride_breakdown") {
     if (choice === 1) {
-      const hired = await manageStaff(ctx, { action: "hire_mechanic" });
+      const ride = world.rides.find(r => r.id === crisis.rideId);
+      // Timeouts can fire long after the breakdown. Never hire repeatedly
+      // when the game can already dispatch someone to the exit.
+      const mechanic = world.staff.find(s => s.staffType === "mechanic" && (s.orders & 2) && s.x >= 0 &&
+        (!s.patrol?.length || ride?.stations.some(st => st.exit && s.patrol?.some(p =>
+          p.x === worldToTile(st.exit!.x) && p.y === worldToTile(st.exit!.y)))));
+      const hired = !ride?.brokenDown ? {ok:true,message:"No active breakdown. No hire."}
+        : mechanic ? {ok:true,message:"Existing repair coverage from mechanic #"+mechanic.id+". Check progress in rides."}
+        : await manageStaff(ctx, { action: "hire_mechanic" });
       let focusedMessage: string | undefined;
       if (crisis.rideId !== undefined) {
         const cam = await focusCamera(ctx, { targetType: "ride", targetId: crisis.rideId, world }).catch(() => null);
@@ -557,7 +578,7 @@ export async function setPaused(ctx: LiveContext, paused: boolean): Promise<Acti
 }
 
 export async function setParkOpen(ctx: LiveContext, open: boolean): Promise<ActionExecutionFeedback> {
-  const res = await ctx.client.executeBatch([
+  const res = await ctx.scenes.act([
     {
       action: "parksetparameter",
       args: { parameter: open ? ParkParameter.OPEN : ParkParameter.CLOSE, value: 0 },

@@ -1,6 +1,5 @@
 import path from "node:path";
 import {
-  PROTOCOL_VERSION,
   type CameraFocusParams,
   type EngineActionCall,
   type ExecuteBatchResult,
@@ -21,12 +20,11 @@ import { formatDollars } from "../director/presenter.ts";
 import { PresenceDirector } from "../director/presence-director.ts";
 import { errorText } from "../errors.ts";
 import { MotorEngine } from "../motor/engine.ts";
-import { MotorStage } from "../motor/motor-stage.ts";
+import { connectAgent, createGameClient, createPresentation } from "./runtime.ts";
 import { NeuroClient } from "../neuro/client.ts";
 import { SettingsStore, type SessionSettings } from "../settings.ts";
 import type { BuildStep } from "../solver/build-plan.ts";
 import {
-  HeadlessStage,
   type BuildStepContext,
   type FocusSource,
   type HoldKind,
@@ -211,37 +209,11 @@ export class ScopedStage implements Stage {
   }
 }
 
-const AGENT_ACCENTS = ["#ff5ca8", "#a855f7", "#38bdf8", "#f59e0b"];
-
-export function createMultiAgentSession(options: MultiAgentSessionOptions): MultiAgentSession {
-  if (options.agents.length === 0) {
-    throw new Error("createMultiAgentSession requires at least one agent.");
-  }
-
-  const { config, headless } = options;
-  const attachOnly = options.attachOnly ?? false;
-  const log = options.onLog ?? (() => {});
-  const ipcPort = options.launch?.ipcPort ?? config.ipcPort;
-
-  const settings = new SettingsStore(options.settings);
-  const launcher = new OpenRct2Launcher(config);
-  const primaryIpc = new IpcClient({
-    host: config.ipcHost,
-    port: ipcPort,
-    ...(options.ipcRequestTimeoutMs ? { requestTimeoutMs: options.ipcRequestTimeoutMs } : {}),
-  });
-  const motor = new MotorEngine({ client: primaryIpc, getSpeed: () => settings.get().motorSpeed });
-  const sharedStage: Stage = headless
-    ? new HeadlessStage()
-    : new MotorStage(primaryIpc, motor, {
-        getParkBounds: () => agents[0]?.world.peekGrid()?.getOwnedBounds() ?? null,
-        onNote: (m) => log("session", "shared", m),
-      });
-
+/** The console and the session API must revoke a previous holder identically. */
+function createSpotlight(agentIds: string[], notifyLeaseChange: () => void) {
   let cameraFocus = "auto";
   let spotlightHolder: string | null = null;
   let spotlightDepth = 0;
-  let notifyLeaseChange = (): void => {};
 
   const lease: SpotlightLease = {
     getFocus: () => cameraFocus,
@@ -274,6 +246,39 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     },
   };
 
+  function setFocus(target: string) {
+    if (target !== "auto" && !agentIds.includes(target)) return;
+    cameraFocus = target;
+    if (target !== "auto" && spotlightHolder !== target) {
+      spotlightHolder = null;
+      spotlightDepth = 0;
+    }
+    notifyLeaseChange();
+  }
+  return { ...lease, setFocus };
+}
+
+const AGENT_ACCENTS = ["#ff5ca8", "#a855f7", "#38bdf8", "#f59e0b"];
+
+export function createMultiAgentSession(options: MultiAgentSessionOptions): MultiAgentSession {
+  if (options.agents.length === 0) {
+    throw new Error("createMultiAgentSession requires at least one agent.");
+  }
+
+  const { config, headless } = options;
+  const attachOnly = options.attachOnly ?? false;
+  const log = options.onLog ?? (() => {});
+
+  const settings = new SettingsStore(options.settings);
+  const launcher = new OpenRct2Launcher(config);
+  const primaryIpc = createGameClient(options);
+  const { motor, stage: sharedStage, getMotorStatus, initMotor } = createPresentation(
+    primaryIpc, headless, settings, () => agents[0]?.world, m => log("session", "shared", m),
+  );
+
+  let notifyLeaseChange = (): void => {};
+  const lease = createSpotlight(options.agents.map(agent => agent.id), () => notifyLeaseChange());
+
   let closed = false;
   let refreshTimer: NodeJS.Timeout | null = null;
   const subscriptions: Array<() => void> = [];
@@ -284,14 +289,7 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
   const tracksDir = path.join(config.rct2DataPath, "Tracks");
 
   const agents: ManagedAgentHandle[] = options.agents.map((spec, idx) => {
-    const ipc =
-      idx === 0
-        ? primaryIpc
-        : new IpcClient({
-            host: config.ipcHost,
-            port: ipcPort,
-            ...(options.ipcRequestTimeoutMs ? { requestTimeoutMs: options.ipcRequestTimeoutMs } : {}),
-          });
+    const ipc = idx === 0 ? primaryIpc : createGameClient(options);
     const world = new WorldModel(ipc);
     const agentSettings = new SettingsStore({
       ...options.settings,
@@ -352,33 +350,16 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
       settings: a.settings,
       neuro: a.neuro,
     })),
-    cameraFocus: {
-      get: () => cameraFocus,
-      getActiveHolder: () => spotlightHolder,
-      set: (target: string) => {
-        if (target === "auto" || agents.some((a) => a.id === target)) {
-          cameraFocus = target;
-          if (target !== "auto" && spotlightHolder !== null && spotlightHolder !== target) {
-            spotlightHolder = null;
-            spotlightDepth = 0;
-          }
-          notifyLeaseChange();
-        }
-      },
-    },
+    cameraFocus: { get: lease.getFocus, getActiveHolder: lease.getHolder, set: lease.setFocus },
     getReservations: () => cachedReservations,
     getPlayers: () => cachedPlayers,
-    getMotorStatus: () => {
-      if (!motor.available) return { state: "off", reason: motor.unavailableReason ?? "unknown" };
-      const detail = { version: motor.version, management: motor.canOperate };
-      if (motor.speed === 0) return { state: "instant", ...detail };
-      return { state: motor.busy ? "working" : "ready", ...detail };
-    },
+    getMotorStatus,
   });
 
   const getCameraWorld = (): DirectorWorldView | null => {
     const base = agents[0]?.director.getWorldView() ?? null;
     if (!base) return null;
+    const cameraFocus = lease.getFocus();
     if (cameraFocus === "auto") return base;
     const focused = agents.find((a) => a.id === cameraFocus);
     if (!focused) return base;
@@ -477,16 +458,8 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     camera,
     presence,
 
-    getCameraFocus(): string {
-      return cameraFocus;
-    },
-
-    setCameraFocus(focus: string): void {
-      if (focus === "auto" || agents.some((a) => a.id === focus)) {
-        cameraFocus = focus;
-        controller.broadcastState();
-      }
-    },
+    getCameraFocus: lease.getFocus,
+    setCameraFocus: lease.setFocus,
 
     async connect(): Promise<PingResult> {
       if (!attachOnly) {
@@ -495,30 +468,13 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
       let primaryPing: PingResult | null = null;
       for (let i = 0; i < agents.length; i++) {
         const agent = agents[i]!;
-        await agent.ipc.connect();
-        const ping = await agent.ipc.ping();
-        if (ping.protocolVersion !== PROTOCOL_VERSION) {
-          throw new Error(
-            `Plugin speaks IPC protocol v${ping.protocolVersion}, orchestrator expects v${PROTOCOL_VERSION}. Run "npm run build:plugin".`,
-          );
-        }
-        await agent.ipc.registerAgent({ agentId: agent.id, agentName: agent.name });
-        agent.world.attach();
+        const ping = await connectAgent(agent.ipc, agent.world, agent.id, agent.name);
         if (i === 0) {
           primaryPing = ping;
           cachedPlayers = ping.players ?? [];
         }
       }
-      if (!headless) {
-        const capabilities = await motor.init();
-        log(
-          "session",
-          "shared",
-          capabilities.available
-            ? `Motor available (neuroMotor v${capabilities.version})`
-            : `No motor (${capabilities.reason ?? "unknown"}); using plain viewport stage`,
-        );
-      }
+      await initMotor();
       return primaryPing!;
     },
 

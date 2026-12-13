@@ -14,6 +14,7 @@ export interface SessionSettings {
   /** Pauses the simulation while a placement menu is open. */
   autoPauseOnModal: boolean;
   slowMaintenance: boolean;
+  allowParkOpening: boolean;
   coasterMode: "engineering" | "assisted";
   /** Requested simulation speed. */
   gameSpeed: GameSpeed;
@@ -38,6 +39,7 @@ export const DEFAULT_SETTINGS: SessionSettings = {
   hudVisible: true,
   autoPauseOnModal: false,
   slowMaintenance: false,
+  allowParkOpening: true,
   coasterMode: "engineering",
   gameSpeed: 1,
   motorSpeed: 1,

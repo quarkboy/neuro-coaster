@@ -1,3 +1,4 @@
+import { executeBuildPlan } from "../build-executor.ts";
 import { CoasterDraftSession, type CoasterTuneOptions } from "../../coaster/index.ts";
 import type { ColorTheme } from "../../solver/color-themes.ts";
 import type {
@@ -60,6 +61,9 @@ export class CoasterDrafts {
           client: ctx.client,
           getGrid: () => ctx.world.getGrid(),
           stage: ctx.stage,
+          buildStation: ctx.stage.beginBuild && !ctx.stage.instant
+            ? plan => executeBuildPlan(ctx.client, plan, ctx.stage)
+            : undefined,
           segmentsByType: catalog.segmentsByType,
           pathStyle: catalog.pathStyle,
           readSurroundings: async () => {

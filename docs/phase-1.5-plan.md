@@ -1,5 +1,7 @@
 # Neuro-Coaster — Phase 1.5 Plan: Human Motor & Visual Presence Engine
 
+> Historical milestone record. File lists, protocol versions and verification results describe this phase. For current behavior see the [development guide](development-guide.md), [IPC reference](protocol.md) and [action reference](neuro-integration.md).
+
 This document specifies **Phase 1.5**, inserted between Phase 1 (MVP) and Phase 2 (Custom Coaster Engine) in [PLAN.md](../PLAN.md). Its goal is to turn Neuro's instant, behind-the-scenes `GameAction` mutations into a natural, readable, human-paced *RollerCoaster Tycoon 2* viewing experience on stream.
 
 ---

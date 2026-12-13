@@ -1,8 +1,14 @@
-import { pathAccess } from "../world/path-access.ts";
-import { managePaths } from "./live/paths.ts";
+import { clearForBuild, clearingLabel } from "./live/vegetation.ts";
+import { countZoneBuildableTiles } from "../solver/terraform.ts";
+import { CoasterTestWatch } from "./scenario.ts";
+import { RideWatch } from "../solver/ride-operations.ts";
+import { serviceRide, type ServiceRequest } from "./live/service.ts";
+import { LandDesk, type LandRequest } from "./live/land.ts";
+
+import { pathWarning, listPaths, managePaths, type PathHistory } from "./live/paths.ts";
 import { ParkWork } from "./live/work.ts";
 import { CleaningHistory } from "../world/cleaning-history.ts";
-import { cleaningGraph, cleaningCoverage } from "../world/handyman.ts";
+import { cleaningGraph, cleaningCoverage, litterAccess } from "../world/handyman.ts";
 import { RideDraft } from "./live/ride-draft.ts";
 import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
@@ -100,20 +106,26 @@ export class LiveDirectorEngine implements DirectorEngine {
       world.getGrid(),
     ]);
     const analysis = analyzePark(snapshot, rides, guests, grid);
+    for (const zone of analysis.zones) zone.drainableTiles = countZoneBuildableTiles(grid, zone).drainableTiles;
     const availableSceneryStyles = loadedCatalog
       ? listAvailableSceneryStyles(loadedCatalog.smallScenery, loadedCatalog.sceneryGroups, loadedCatalog.walls, loadedCatalog.features)
       : [];
-    return {
+    const view: DirectorWorldView = {
       snapshot,
       rides,
       guests,
       staff,
       research,
       analysis,
+      operations: this.rideWatch.report(grid, rides, snapshot),
+      pathWarning: pathWarning(this.pathHistory, grid, snapshot.parkName, snapshot.date.ticksElapsed, guests),
       sanitation: this.cleaningHistory.report(snapshot.parkName, snapshot.date.ticksElapsed, guests, staff, analysis.zones),
+      litterAccess: litterAccess(grid, guests, analysis.zones),
       cleaning: cleaningCoverage(cleaningGraph(grid,rides,guests),staff,analysis.zones),
       availableSceneryStyles,
     };
+    view.overdueTests = this.testWatch.observe(view);
+    return view;
   }
 
   // --- Placement -----------------------------------------------------------
@@ -126,7 +138,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     category: BuildCategory,
     option: BuildMenuOption | null,
     world: DirectorWorldView,
-    opts?: { syncWithRideId?: number },
+    opts?: { syncWithRideId?: number; preferTunnels?: boolean },
   ): Promise<{ itemName: string; proposals: SiteProposal[]; feedback?: string }> {
     const result = await proposeSites(this.ctx, category, option, world, opts);
     if (result.proposals.length > 0) {
@@ -163,8 +175,13 @@ export class LiveDirectorEngine implements DirectorEngine {
     await this.ctx.stage.setHighlight([]);
   }
 
-  commitSite(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): Promise<CommitSiteFeedback> {
+  async commitSite(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): Promise<CommitSiteFeedback> {
     const payload = payloadOf(proposal);
+    if (payload.clearance) {
+      const reason = await clearForBuild(this.ctx,payload.clearance,payload.revision,proposal.tiles);
+      if (reason) return {ok:false,message:reason};
+      payload.revision = this.ctx.world.getRevision();
+    }
     if (payload.kind === "build_plan" && payload.interactive) {
       if (this.rideDraft) return Promise.resolve({ok:false,message:"Finish or scrap the current ride."});
       return RideDraft.start(this.ctx,payload,opts).then(({session,feedback}) => {
@@ -172,9 +189,11 @@ export class LiveDirectorEngine implements DirectorEngine {
         return feedback;
       }).catch(error => ({ok:false,message:String(error)}));
     }
-    return payload.kind === "custom_coaster_station"
+    const result = await (payload.kind === "custom_coaster_station"
       ? this.coaster.start(menu, proposal, payload, opts)
-      : commitBuildPlan(this.ctx, menu, proposal, payload, opts);
+      : commitBuildPlan(this.ctx, menu, proposal, payload, opts));
+    if (payload.clearance) result.message += " Land cleared first ("+clearingLabel(payload.clearance)+").";
+    return result;
   }
 
   async editRideDraft(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback> {
@@ -221,12 +240,14 @@ export class LiveDirectorEngine implements DirectorEngine {
     return management.demolishRide(this.ctx, rideId);
   }
 
+  private readonly pathHistory: PathHistory = new Map();
+
   async listPaths() {
-    return pathAccess(await this.ctx.world.getGrid(), await this.ctx.client.getRides());
+    return listPaths(this.ctx, this.pathHistory);
   }
 
-  managePaths(action: "close" | "reopen", id: string) {
-    return this.ctx.scenes.scene("paths", () => managePaths(this.ctx, action, id));
+  managePaths(action: "close" | "reopen" | "remove" | "reconnect", id: string) {
+    return this.ctx.scenes.scene("paths", () => managePaths(this.ctx, action, id, this.pathHistory));
   }
 
   manageStaff(opts: Parameters<DirectorEngine["manageStaff"]>[0]): Promise<ActionExecutionFeedback> {
@@ -251,6 +272,19 @@ export class LiveDirectorEngine implements DirectorEngine {
 
   setPaused(paused: boolean): Promise<ActionExecutionFeedback> {
     return management.setPaused(this.ctx, paused);
+  }
+
+  private readonly rideWatch = new RideWatch();
+  private readonly testWatch = new CoasterTestWatch();
+
+  serviceRide(request: ServiceRequest) {
+    return serviceRide(this.ctx, request);
+  }
+
+  private readonly land = new LandDesk();
+
+  manageLand(request: LandRequest): Promise<ActionExecutionFeedback> {
+    return this.land.run(this.ctx, request);
   }
 
   setParkOpen(open: boolean): Promise<ActionExecutionFeedback> {

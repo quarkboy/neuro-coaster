@@ -47,11 +47,14 @@ type Feedback = Retention["rideFeedback"][number];
 
 export class GuestFeedback {
   private rides = new Map<number, Feedback>();
+  private targets = new Map<number, number>();
+  private navigation = { lost: 0, exit: 0, destination: 0, unhappy: 0, hungry: 0, thirsty: 0, wantHome: 0,
+    unhappyHungry: 0, unhappyHome: 0 };
   private products = new Map<string, number>();
   private counts = { unhappy: 0, happy: 0, noCash: 0, lowCash: 0, wantHome: 0, longWait: 0,
     cannotAfford: 0, priceObjections: 0 };
 
-  add(happiness: number, cash: number, thoughts: { type: string; item: number }[]) {
+  add(happiness: number, cash: number, thoughts: { type: string; item: number }[], needs: { hungry: boolean; thirsty: boolean }) {
     const c = this.counts;
     const mood = bar(happiness, 255, 3);
     if (mood <= 25) c.unhappy++;
@@ -82,6 +85,22 @@ export class GuestFeedback {
       row[field]++;
       this.rides.set(item, row);
     }
+    const n = this.navigation;
+    const lost = thoughts.some(t => t.type === "lost");
+    const exit = thoughts.some(t => t.type === "cant_find_exit");
+    const targets = new Set(thoughts.filter(t => t.type === "cant_find").map(t => t.item));
+    if (lost) n.lost++;
+    if (exit) n.exit++;
+    if (targets.size) n.destination++;
+    for (const id of targets) this.targets.set(id,(this.targets.get(id) ?? 0)+1);
+    if (lost || exit || targets.size) {
+      if (mood <= 25) n.unhappy++;
+      if (needs.hungry) n.hungry++;
+      if (needs.thirsty) n.thirsty++;
+      if (home) n.wantHome++;
+    }
+    if (mood <= 25 && needs.hungry) n.unhappyHungry++;
+    if (mood <= 25 && home) n.unhappyHome++;
     if (expensive) c.priceObjections++;
     if (broke) c.cannotAfford++;
     if (home) c.wantHome++;
@@ -89,7 +108,9 @@ export class GuestFeedback {
   }
 
   result(): Retention {
-    return { ...this.counts, rideFeedback: [...this.rides.values()],
+    return { ...this.counts, navigation: { ...this.navigation,
+      targets: [...this.targets].sort((a,b) => b[1]-a[1]).map(([id,count]) => ({id,count})) },
+      rideFeedback: [...this.rides.values()],
       products: [...this.products].sort((a,b) => b[1]-a[1]).slice(0,3)
         .map(([type, count]) => ({ product: type.slice(0,-5), count })) };
   }

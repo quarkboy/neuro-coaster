@@ -592,6 +592,7 @@ test("ParkDirector answers at once, runs accepted actions in order, and refuses 
 
     assert.equal((await result("q1")).data?.success, true);
     assert.equal((await result("q2")).data?.success, true);
+    assert.match(String((await result("q2")).data?.message), /Wait for done #q2/);
     assert.equal((await result("q3")).data?.success, true);
     assert.equal((await result("q4")).data?.success, true);
     await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("Rides"), idx);
@@ -606,6 +607,7 @@ test("ParkDirector answers at once, runs accepted actions in order, and refuses 
     await srv.waitForFrame((f) => f.command === "actions/force", idx);
     await director.idle();
     assert.deepEqual(engine.staffActions, ["hire_mechanic"]);
+    await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("manage_staff done #q2"), idx);
     assert.equal(director.getActiveMenu()?.menuId, 1, "the queued second start_build did not open another menu");
     const skipped = srv.frames
       .slice(idx)
@@ -859,6 +861,15 @@ test("Action handlers validate facilities, manage_staff.zone_id, manage_finances
       (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-extra", idx)).data?.success,
       false,
     );
+    for (const [id, args] of Object.entries({
+      "missing-target": { ad_campaign: "ride_ads" },
+      "missing-campaign": { campaign_weeks: 4 },
+      "long-campaign": { ad_campaign: "park_ads", campaign_weeks: 7 },
+      "invalid-funding": { research_funding: 4 },
+    })) {
+      srv.sendAction(id, "manage_finances", args);
+      assert.equal((await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === id, idx)).data?.success, false);
+    }
     srv.sendAction("m-ok", "manage_finances", { ad_campaign: "ride_voucher", ride_id: 1 });
     assert.equal(
       (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-ok", idx)).data?.success,
@@ -882,6 +893,8 @@ test("Action handlers validate facilities, manage_staff.zone_id, manage_finances
     assert.deepEqual(engine.financeCalls.at(-1), {
       loanDeltaTenths: undefined,
       parkEntryFeeTenths: undefined,
+      researchFunding: undefined,
+      campaignWeeks: undefined,
       researchFocus: undefined,
       adCampaign: "ride_voucher",
       rideId: 1,
@@ -924,6 +937,7 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
   const focuses: Array<{ x: number; y: number }> = [];
   let pinned = false;
   const client = {
+    getResearch: async () => ({ priorities: ["rollercoaster", "shop"], funding: 2 }),
     getRides: async () => world.rides,
     getStaff: async () => executed.some(c=>c.action==="staffhire" && c.args.staffType===0) ? [{
       id:55,staffType:"handyman",x:16*32,y:16*32,orders:7,
@@ -959,7 +973,9 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
     scenes: new SceneRunner(client, stage),
   };
 
-  // 1. ride_breakdown choice 1 hires a mechanic AND focuses camera on broken ride
+  // A delayed breakdown response should focus the ride without repeated hires.
+  world.rides[0]!.brokenDown = true;
+  world.staff = [];
   const bd = await liveManagement.resolveCrisis(
     ctx,
     { eventId: 1, kind: "ride_breakdown", summary: "Broke", options: [], defaultChoice: 1, rideId: 7 },
@@ -969,6 +985,17 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
   assert.equal(bd.ok, true);
   assert.equal(bd.message.includes("Focused camera"), true);
   assert.equal(focuses.length >= 1, true);
+
+  assert.ok(executed.some(c => c.action === "staffhire"));
+  executed.length = 0;
+  const event = {eventId:2, kind:"ride_breakdown" as const, summary:"Broke", options:[], defaultChoice:1, rideId:7};
+  world.staff = [{ id:1, name:"Joe", staffType:"mechanic", orders:2, x:100,y:100,z:112 }];
+  await liveManagement.resolveCrisis(ctx,event,1,world);
+  assert.ok(!executed.some(c=>c.action==="staffhire"));
+  world.staff = [];
+  world.rides[0]!.brokenDown = false;
+  await liveManagement.resolveCrisis(ctx,event,1,world);
+  assert.ok(!executed.some(c=>c.action==="staffhire"));
 
   // 2. vehicle_crash choice 1 closes crashed ride twice and resets it
   executed.length = 0;
@@ -1018,6 +1045,13 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
     action: "parkmarketing",
     args: { type: AdCampaignType.ride_voucher, item: 7, duration: 2 },
   });
+
+  executed.length = 0;
+  await liveManagement.manageFinances(ctx, { researchFunding: 0, adCampaign: "ride_ads", rideId: 7, campaignWeeks: 6 });
+  assert.deepEqual(executed, [
+    { action: "parksetresearchfunding", args: { priorities: 36, fundingAmount: 0 } },
+    { action: "parkmarketing", args: { type: 5, item: 7, duration: 6 } },
+  ]);
 
   // 6. guest_action move_to_zone picks up and places guest onto reachable zone path tile
   executed.length = 0;
