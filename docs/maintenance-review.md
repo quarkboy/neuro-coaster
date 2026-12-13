@@ -1,11 +1,11 @@
 # Maintenance and publication review
 
-Reviewed 13 December 2026 at commit `44b0020` against OpenRCT2 v0.5.7 and IPC v19. Recheck the final branch and publication settings before changing visibility.
+Reviewed 13 December 2026 at commit `e2c3a99` against OpenRCT2 v0.5.7 and IPC v19. Recheck the final branch and publication settings before changing visibility.
 
 ## Before making the repository public
 
-1. **Decide on licensing and attribution.** The root has no licence or third-party notice file. Confirm the rights to the project code and choose terms for it. [OpenRCT2's licence statement](https://github.com/OpenRCT2/OpenRCT2/blob/v0.5.7/readme.md#6-licence) specifies GPLv3 or later. Preserve applicable notices and review obligations for the patches and any binary distribution, including corresponding source. Keep commercial game files out of releases.
-2. **Approve the public history.** Two distinct author or committer email addresses in local history are outside GitHub's noreply service. Check privately with `git log --all --format='%an <%ae>%n%cn <%ce>' | sort -u`. Decide whether those identities should be public before publishing. Future Git settings leave old commits intact. Coordinate any history changes with collaborators.
+1. **Review attribution before distribution.** Neuro Coaster uses [GPLv3 or later](../README.md#license). Confirm the rights to all contributions. [OpenRCT2's licence statement](https://github.com/OpenRCT2/OpenRCT2/blob/v0.5.7/readme.md#6-licence) specifies GPLv3 or later. Preserve applicable notices and review obligations for the patches and any binary distribution, including corresponding source. Keep commercial game files out of releases.
+2. **Check contributor identities.** The author and committer fields now use the approved contributor address. Check privately with `git log --all --format='%an <%ae>%n%cn <%ce>' | sort -u`. Decide whether those identities should be public before publishing. Future Git settings leave old commits intact. Coordinate any history changes with collaborators.
 3. **Review the hosted repository.** Verify the intended default branch contains the reviewed work. Inspect remote-only branches and tags, release attachments, issues, pull requests, Actions logs and artifacts for private information or assets. The local review cannot cover these. Check repository permissions and enable available secret scanning and push protection.
 4. **Harden remote control.** The [console](../packages/orchestrator/src/console/server.ts) defaults to loopback but accepts remote binding without a token after a warning. Require authentication for non-loopback binds and validate browser origins on WebSocket upgrades and state-changing HTTP requests. Cover these boundaries with tests. Keep IPC local, use encrypted transport for remote access and protect token-bearing OBS URLs. The optional Gary helper copies a complete preferences database. Review `GARY_DIR` and `GARY_SEED_STORE` before use.
 

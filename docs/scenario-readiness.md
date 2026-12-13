@@ -2,7 +2,7 @@
 
 **57 installed parks. Nine verified wins across all eight objective families.** The remaining 48 parks have no verified win in this survey. A successful opening or an available vehicle establishes only that part of the run.
 
-The original survey at `6d0e66f` covered 15 original challenges, five operating Six Flags parks, six Build Your Own maps, 17 Wacky Worlds and 14 Time Twister scenarios. A fresh headless check loaded all 57 starts. Every gate state, pricing model and opening custom vehicle count matched the table below. The objective family totals also matched.
+The original survey at `6669813` covered 15 original challenges, five operating Six Flags parks, six Build Your Own maps, 17 Wacky Worlds and 14 Time Twister scenarios. A fresh headless check loaded all 57 starts. Every gate state, pricing model and opening custom vehicle count matched the table below. The objective family totals also matched.
 
 The initial check also reloaded six saved games in isolated headless sessions. All six reported completed. Two were copies of the Crazy Castle run. The later Sherwood Forest, Crater Carnage and Rollercoaster Heaven saves also reported completed after reloading. The Bumbly Bazaar SDK log also records completion of its monthly food objective. From the Ashes continued from a Year 3 recovery save. These are operator-directed runs using Neuro’s controls.
 

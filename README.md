@@ -145,3 +145,9 @@ When running `console`, `watch`, or `headless`:
 - `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator, scenery availability, ratings, wall and sign metadata, active campaigns), and the `neuroMotor` self-test plugin
 - `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests; shared fixtures in `tests/helpers/`
 - `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the custom coaster compatibility guide, the IPC protocol, per-phase plans, and the generated window audit
+
+## License
+
+Neuro Coaster is free software. You may redistribute it and modify it under the terms of the [GNU General Public License](LICENSE) as published by the Free Software Foundation, either version 3 of the License or, at your option, any later version (`GPL-3.0-or-later`). It comes without any warranty, including the implied warranties of merchantability or fitness for a particular purpose.
+
+The [OpenRCT2 patches](openrct2/patches) modify [OpenRCT2](https://github.com/OpenRCT2/OpenRCT2/tree/v0.5.7), which its contributors license under [GPLv3 or later](https://github.com/OpenRCT2/OpenRCT2/blob/v0.5.7/readme.md#6-licence). Third-party dependencies retain their respective licenses. The project license excludes the original RollerCoaster Tycoon 2 game files and expansion assets. Supply those from your own licensed installation.
