@@ -46,7 +46,15 @@ Keep profiles, `.env` and any benchmark output private. Back up saves before upg
 
 ## Build
 
-On GitHub, once the workflow is on the default branch, choose **Actions → Portable test builds → Run workflow**. The manual workflow builds both platforms from the same pinned upstream commit and ordered patches. Each successful job uploads both formats with checksums for seven days. It creates no tag or GitHub Release. People with read access to the repository may download artifacts. Review the [distribution checklist](maintenance-review.md#release-checklist) before sharing builds, including corresponding source, notices and dependency licenses.
+Push an annotated `vMAJOR.MINOR.PATCH` tag on a tested commit to trigger **Desktop and portable builds**. The tag must match the root `package.json` version. Update the package versions and lockfile together before tagging a new version. From the intended commit, run the following once per version.
+
+```bash
+tag="v$(node -p "require('./package.json').version")"
+git tag -a "$tag" -m "Neuro Coaster $tag"
+git push origin "refs/tags/$tag"
+```
+
+Each successful platform job uploads a versioned artifact containing both formats and their checksums. Tagged builds are retained for 30 days. For a seven-day test build without a new tag, choose **Actions → Desktop and portable builds → Run workflow**. Neither trigger publishes a GitHub Release. People with read access to the repository may download artifacts. Review the [distribution checklist](maintenance-review.md#release-checklist) before sharing builds, including corresponding source, notices and dependency licenses.
 
 For a local build use a fresh checkout, official Node 24 x64, npm, Git, curl and Python 3.10+ with its standard library. Install the native toolchain and dependencies listed in [the workflow](../.github/workflows/portable.yml). Run these commands at the project root.
 
@@ -65,7 +73,7 @@ python scripts/portable/package.py --installers
 python scripts/portable/smoke.py
 ```
 
-Omit `--installers` to build just the portable archive. Building the desktop editions also requires squashfs-tools and binutils on Linux, or NSIS 3 on Windows. Linux reuses the Type 2 runtime from the verified OpenRCT2 AppImage, clears its original digest and signing metadata, and packs a new filesystem. The manual workflow runs `python scripts/portable/test-desktop.py` after the portable smoke test. On Linux this exercises extraction, startup and external profiles. The Windows test performs a silent install, reinstall and removal and checks that the profile and unrelated files survive. Run that test only on a disposable Windows Actions runner.
+Omit `--installers` to build just the portable archive. Building the desktop editions also requires squashfs-tools and binutils on Linux, or NSIS 3 on Windows. Linux reuses the Type 2 runtime from the verified OpenRCT2 AppImage, clears its original digest and signing metadata, and packs a new filesystem. The workflow runs `python scripts/portable/test-desktop.py` after the portable smoke test. On Linux this exercises extraction, startup and external profiles. The Windows test performs a silent install, reinstall and removal and checks that the profile and unrelated files survive. Run that test only on a disposable Windows Actions runner.
 
 The staging directory is new for every build. The packager verifies the upstream resource archive, copies selected resource directories and checks for native scripting markers. The bundled CLI resolves paths from its own location. The smoke test extracts the resulting archive under a path with spaces, runs the launcher, checks the native version, checks the local setup page, tests missing assets and plugin installation, and queries the local console. No licensed assets are required in CI. Test the real game and motor separately on a trusted desktop before release. Output goes under `dist/portable/`.
 

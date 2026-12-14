@@ -1,6 +1,8 @@
-name: Portable test builds
+name: Desktop and portable builds
 on:
   workflow_dispatch:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
@@ -28,6 +30,15 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Check release version
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag must match package.json (expected v$version)"
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - run: npm run build:plugin
       - name: Linux native build
@@ -56,8 +67,8 @@ jobs:
           python scripts/portable/test-desktop.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: NeuroCoaster-${{ matrix.target }}-x64
+          name: NeuroCoaster-${{ steps.version.outputs.tag }}-${{ matrix.target }}-x64
           path: dist/portable/NeuroCoaster-*
           compression-level: 0
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.ref_type == 'tag' && 30 || 7 }}

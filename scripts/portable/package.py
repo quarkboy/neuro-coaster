@@ -1,6 +1,7 @@
 """Stage a private x64 test build from explicit inputs. Run from the checkout root."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -114,10 +115,11 @@ def stage(out, temp):
     (out / launcher).chmod(0o755)
     shutil.copyfile(HERE / "START-HERE.txt", out / "START-HERE.txt")
     (out / ".env").write_bytes(b"# RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n")
+    release = json.loads((ROOT / "package.json").read_text())["version"]
     revision = output("git", "rev-parse", "HEAD")
     upstream = output("git", "-C", VENDOR / "openrct2-src", "rev-parse", "HEAD")
     (out / "BUILD.txt").write_text(
-        f"Neuro Coaster {revision} (working tree)\nOpenRCT2 {PIN} {upstream} + Neuro Coaster patches\n"
+        f"Neuro Coaster v{release} ({revision})\nOpenRCT2 {PIN} {upstream} + Neuro Coaster patches\n"
         f"Node.js {version} {PLATFORM}-x64\n{libraries}\n")
 
 

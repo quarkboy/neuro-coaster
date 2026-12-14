@@ -20,6 +20,8 @@ def smoke(base):
     archive = ROOT / "dist/portable" / (NAME + (".zip" if WIN else ".tar.gz"))
     shutil.unpack_archive(archive, base)
     root = base / NAME
+    release = json.loads((ROOT / "package.json").read_text())["version"]
+    assert (root / "BUILD.txt").read_text().startswith(f"Neuro Coaster v{release} (")
     assert not any((root / "rct2").iterdir())
     assert (root / ".env").read_bytes() == b"# RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n"
     assert not any((root / d).exists() for d in ("profile", "run", "vendor", "node_modules"))

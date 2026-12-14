@@ -13,7 +13,7 @@ An independent integration. Bring your own licensed RCT2 files. The built-in moc
 
 Use the Linux AppImage or the per-user Windows installer. For a portable setup, extract the archive and run `./NeuroCoaster` on Linux or double-click `NeuroCoaster.cmd` on Windows. The local setup page finds game files and lets you choose a player and park. Demo works offline.
 
-See [Linux and Windows portable builds](docs/portable-builds.md) for the manual GitHub Actions workflow, local packaging instructions and how to run an extracted build. These experimental packages require your own RCT2 data.
+See [Linux and Windows portable builds](docs/portable-builds.md) for tagged and manual GitHub Actions builds, local packaging instructions and how to run an extracted build. These experimental packages require your own RCT2 data.
 
 ## Prerequisites
 
