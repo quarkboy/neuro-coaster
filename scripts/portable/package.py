@@ -106,7 +106,7 @@ def stage(out, temp):
     shutil.copyfile(HERE / launcher, out / launcher)
     (out / launcher).chmod(0o755)
     shutil.copyfile(HERE / "START-HERE.txt", out / "START-HERE.txt")
-    (out / ".env").write_text("RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n")
+    (out / ".env").write_bytes(b"RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n")
     revision = output("git", "rev-parse", "HEAD")
     upstream = output("git", "-C", VENDOR / "openrct2-src", "rev-parse", "HEAD")
     (out / "BUILD.txt").write_text(

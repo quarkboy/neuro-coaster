@@ -44,10 +44,10 @@ jobs:
       - name: Windows native build
         if: runner.os == 'Windows'
         run: bash scripts/portable/build-windows.sh
-      - name: Package and test outside the checkout
-        run: |
-          python scripts/portable/package.py
-          python scripts/portable/smoke.py
+      - name: Package portable archive
+        run: python scripts/portable/package.py
+      - name: Test outside the checkout
+        run: python scripts/portable/smoke.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: NeuroCoaster-${{ matrix.target }}-x64
