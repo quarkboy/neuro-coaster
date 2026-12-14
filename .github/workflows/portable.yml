@@ -36,18 +36,24 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: 3
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake pkg-config libsdl2-dev libcurl4-openssl-dev \
+          sudo apt-get install -y squashfs-tools ninja-build cmake pkg-config libsdl2-dev libcurl4-openssl-dev \
             libfontconfig1-dev libfreetype6-dev libpng-dev libssl-dev libzip-dev libicu-dev \
             libflac-dev libogg-dev libvorbis-dev libzstd-dev libgl-dev
           bash scripts/setup-openrct2.sh
           bash scripts/build-openrct2.sh
       - name: Windows native build
         if: runner.os == 'Windows'
-        run: bash scripts/portable/build-windows.sh
-      - name: Package portable archive
-        run: python scripts/portable/package.py
+        run: |
+          if ! command -v makensis && [[ ! -f '/c/Program Files (x86)/NSIS/makensis.exe' ]]; then
+            choco install nsis --version=3.11 -y --no-progress
+          fi
+          bash scripts/portable/build-windows.sh
+      - name: Package portable and desktop builds
+        run: python scripts/portable/package.py --installers
       - name: Test outside the checkout
-        run: python scripts/portable/smoke.py
+        run: |
+          python scripts/portable/smoke.py
+          python scripts/portable/test-desktop.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: NeuroCoaster-${{ matrix.target }}-x64

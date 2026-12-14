@@ -1,0 +1,21 @@
+Neuro Coaster | Desktop test build
+
+Windows: Launch Neuro Coaster from Start. Uninstall through Settings.
+Linux: Make the AppImage executable and run it in a terminal.
+If FUSE is unavailable, pass --appimage-extract-and-run.
+
+Keep the terminal open. If the browser stays closed, open the printed
+local link on this computer. Select the folder containing Data and
+ObjData from your licensed RollerCoaster Tycoon 2 installation.
+Choose Demo for offline play. Other modes require an existing SDK
+server and may incur charges. Never enter API keys in the launcher.
+Choose a park and click Start game. Press Ctrl+C in the terminal to quit.
+
+Back up your profile before upgrading. The default profile locations are
+Windows  %LOCALAPPDATA%\NeuroCoaster\profile
+Linux    $XDG_DATA_HOME/neuro-coaster/profile
+         or ~/.local/share/neuro-coaster/profile
+The profile is private and stays on disk after removing the app.
+
+See BUILD.txt and licenses/ for components. This unofficial build
+includes OpenRCT2 with the Neuro Coaster patches.

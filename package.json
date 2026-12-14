@@ -23,7 +23,7 @@
     "console": "node packages/orchestrator/src/cli.ts console",
     "demo:coaster": "node packages/orchestrator/src/cli.ts watch --mock --coaster-demo --think-ms=1200",
     "start": "node packages/orchestrator/src/cli.ts",
-    "test:offline": "node --test --test-concurrency=2 tests/attendance.test.ts tests/coaster-challenge.test.ts tests/console-camera.test.ts tests/construction-view.test.ts tests/director-lifecycle.test.ts tests/handyman.test.ts tests/information-access.test.ts tests/layering.test.ts tests/runtime-layout.test.ts tests/management.test.ts tests/motor.test.ts tests/patrol-strokes.test.ts tests/wording.test.ts tests/world-stage-build.test.ts"
+    "test:offline": "node --test --test-concurrency=2 tests/attendance.test.ts tests/coaster-challenge.test.ts tests/console-camera.test.ts tests/construction-view.test.ts tests/director-lifecycle.test.ts tests/handyman.test.ts tests/information-access.test.ts tests/layering.test.ts tests/runtime-layout.test.ts tests/setup.test.ts tests/management.test.ts tests/motor.test.ts tests/patrol-strokes.test.ts tests/wording.test.ts tests/world-stage-build.test.ts"
   },
   "dependencies": {
     "ws": "^8.18.0"

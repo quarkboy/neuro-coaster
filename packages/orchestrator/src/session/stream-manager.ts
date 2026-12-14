@@ -1,3 +1,4 @@
+import { gameEntry } from "../game-files.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { isGameSpeed } from "@neuro-coaster/protocol";
@@ -37,15 +38,15 @@ export interface StreamManagerOptions {
   createRuntime?: (launchConfig: StreamLaunchConfig) => Promise<ManagedRuntime>;
 }
 
-const SCENARIO_EXTENSIONS = new Set([".sc6", ".park"]);
+const SCENARIO_EXTENSIONS = new Set([".sc6", ".park", ".sv6"]);
 
 function isWithinDir(baseDir: string, candidatePath: string): boolean {
   const rel = path.relative(path.resolve(baseDir), path.resolve(candidatePath));
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
-/** Discovers `.sc6` / `.park` scenario files available under `config.rct2DataPath/Scenarios`. */
-export function listScenarios(config: AppConfig): StreamScenarioOption[] {
+/** Discovers `.sc6`, `.sv6` and `.park` scenario files available under `config.rct2DataPath/Scenarios`. */
+export function listScenarios(config: Pick<AppConfig, "rct2DataPath" | "defaultScenario">): StreamScenarioOption[] {
   const out: StreamScenarioOption[] = [];
   const seen = new Set<string>();
 
@@ -62,7 +63,7 @@ export function listScenarios(config: AppConfig): StreamScenarioOption[] {
 
   addFile(config.defaultScenario);
 
-  const scenariosDir = path.join(config.rct2DataPath, "Scenarios");
+  const scenariosDir = gameEntry(config.rct2DataPath, "Scenarios");
   if (fs.existsSync(scenariosDir)) {
     const walk = (dir: string, depth: number): void => {
       if (depth > 2) return;

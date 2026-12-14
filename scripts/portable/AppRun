@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
+: "${OPENRCT2_USER_DATA_PATH:=${XDG_DATA_HOME:-$HOME/.local/share}/neuro-coaster/profile}"
+export OPENRCT2_USER_DATA_PATH
+exec "$root/NeuroCoaster" "$@"

@@ -10,7 +10,7 @@ import test from "node:test";
  * `errors.ts`, `settings.ts`) or the entry point (`cli.ts`).
  */
 const LAYERS: ReadonlyArray<readonly string[]> = [
-  ["config.ts", "runtime-layout.ts", "errors.ts", "settings.ts"],
+  ["config.ts", "runtime-layout.ts", "game-files.ts", "launch-settings.ts", "errors.ts", "settings.ts"],
   ["bridge", "neuro"],
   ["world"],
   ["solver"],
@@ -18,7 +18,7 @@ const LAYERS: ReadonlyArray<readonly string[]> = [
   ["coaster", "motor"],
   ["director"],
   ["console", "session"],
-  ["bench"],
+  ["bench", "setup"],
   ["cli.ts"],
 ];
 

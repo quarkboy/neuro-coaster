@@ -1,3 +1,4 @@
+import { openBrowser, startSetup } from "./setup/server.ts";
 import os from "node:os";
 import { parseArgs } from "node:util";
 import { isGameSpeed } from "@neuro-coaster/protocol";
@@ -13,6 +14,7 @@ Usage:
   npm start -- <command> [options]
 
 Commands:
+  setup [--no-browser]    Find RCT2, choose a player and start a park in the local launcher
   console [options]   Launch the remote Stream Console web server (start/stop/pause/speed from a browser)
   watch [options]     Launch OpenRCT2 native SDL2 GUI + Neuro director + Stream Console
   headless [options]  Launch headless OpenRCT2 + Neuro director + Stream Console
@@ -54,6 +56,7 @@ Bench options:
 `;
 
 const FLAGS = {
+  "no-browser": { type: "boolean" },
   scenario: { type: "string" },
   sdk: { type: "string" },
   "evil-sdk": { type: "string" },
@@ -139,7 +142,7 @@ function buildConfigFromFlags(flags: Flags): AppConfig {
   });
 }
 
-async function runConsoleCommand(flags: Flags): Promise<void> {
+async function runConsoleCommand(flags: Flags, config = buildConfigFromFlags(flags)): Promise<string> {
   const headless = flags.headless ?? false;
   const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
   const ipcPort = intFlag(flags, "ipc-port");
@@ -147,7 +150,6 @@ async function runConsoleCommand(flags: Flags): Promise<void> {
   const coasterDemo = flags["coaster-demo"] ?? false;
   const mock = flags.mock ?? !flags.sdk;
   const mockEvil = Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"]));
-  const config = buildConfigFromFlags(flags);
 
   let shuttingDown = false;
   const manager = new StreamManager({
@@ -193,10 +195,14 @@ async function runConsoleCommand(flags: Flags): Promise<void> {
     process.exit(exitCode);
   };
 
+  try {
+    await consoleServer.start();
+  } catch (error) {
+    manager.dispose();
+    throw error;
+  }
   process.on("SIGINT", () => void shutdown(0));
   process.on("SIGTERM", () => void shutdown(0));
-
-  await consoleServer.start();
   logConsoleUrls(config.consoleHost, consoleServer.getPort(), config.consoleToken);
 
   if (flags.autostart) {
@@ -207,6 +213,20 @@ async function runConsoleCommand(flags: Flags): Promise<void> {
   } else {
     console.log("Stream Console standing by. Open the URL above and click Start Game to launch OpenRCT2.");
   }
+  return consoleServer.getUrl();
+}
+
+async function runSetup(flags: Flags) {
+  const config = buildConfigFromFlags(flags);
+  const setup = await startSetup(config, async choice => {
+    return runConsoleCommand({ mock: choice.player === "demo", autostart: true }, {
+      ...config, consoleHost: "127.0.0.1",
+      rct2DataPath: choice.assets, defaultScenario: choice.park,
+      neuroSdkWsUrl: choice.sdk || config.neuroSdkWsUrl,
+    });
+  });
+  console.log("Local setup " + setup.url);
+  if (!flags["no-browser"]) openBrowser(setup.url);
 }
 
 async function runSession(headless: boolean, flags: Flags): Promise<void> {
@@ -321,8 +341,11 @@ async function main(): Promise<void> {
     case "-h":
       console.log(HELP);
       return;
+    case "setup":
+      return runSetup(parseFlags(rest));
     case "console":
-      return runConsoleCommand(parseFlags(rest));
+      await runConsoleCommand(parseFlags(rest));
+      return;
     case "headless":
       return runSession(true, parseFlags(rest));
     case "watch":

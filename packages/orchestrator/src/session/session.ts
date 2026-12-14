@@ -1,3 +1,4 @@
+import { gameEntry } from "../game-files.ts";
 import path from "node:path";
 import { type PingResult } from "@neuro-coaster/protocol";
 import { IpcClient } from "../bridge/ipc-client.ts";
@@ -84,7 +85,7 @@ export function createSession(options: SessionOptions): Session {
     client: ipc,
     world,
     stage,
-    tracksDir: path.join(config.rct2DataPath, "Tracks"),
+    tracksDir: gameEntry(config.rct2DataPath, "Tracks"),
     savedTracksDir: path.join(options.launch?.userDataPath ?? config.userDataPath, "track"),
     agentId,
     agentName,

@@ -1,3 +1,4 @@
+import { gameEntry } from "../game-files.ts";
 import path from "node:path";
 import {
   type CameraFocusParams,
@@ -286,7 +287,7 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
   let cachedPlayers: Array<{ id: number; name: string }> = [];
 
   const savedTracksDir = path.join(options.launch?.userDataPath ?? config.userDataPath, "track");
-  const tracksDir = path.join(config.rct2DataPath, "Tracks");
+  const tracksDir = gameEntry(config.rct2DataPath, "Tracks");
 
   const agents: ManagedAgentHandle[] = options.agents.map((spec, idx) => {
     const ipc = idx === 0 ? primaryIpc : createGameClient(options);

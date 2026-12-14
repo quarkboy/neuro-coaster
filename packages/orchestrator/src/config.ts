@@ -1,3 +1,5 @@
+import { loadLaunch } from "./launch-settings.ts";
+import { gameEntry } from "./game-files.ts";
 import { portable, runtimeLayout } from "./runtime-layout.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -93,9 +95,16 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const dotEnv = parseDotEnv(path.join(rootDir, ".env"));
   const read = (k: string): string | undefined => process.env[k] ?? dotEnv[k];
 
+  const userDataPath = resolveFromRoot(
+    rootDir,
+    overrides.userDataPath ??
+      read("OPENRCT2_USER_DATA_PATH") ??
+      layout.profile,
+  );
+  const saved = portable ? loadLaunch(rootDir, userDataPath) : undefined;
   const rct2DataPath = resolveFromRoot(
     rootDir,
-    overrides.rct2DataPath ?? read("RCT2_DATA_PATH") ?? layout.assets,
+    overrides.rct2DataPath ?? read("RCT2_DATA_PATH") ?? saved?.assets ?? layout.assets,
   );
   // The patched build (scripts/build-openrct2.sh) is what gives the session a cursor, so it is
   // used whenever it has been built. Naming a binary explicitly still wins.
@@ -127,12 +136,6 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       read("OPENRCT2_DATA_PATH") ??
       layout.data,
   );
-  const userDataPath = resolveFromRoot(
-    rootDir,
-    overrides.userDataPath ??
-      read("OPENRCT2_USER_DATA_PATH") ??
-      layout.profile,
-  );
   const pluginBundlePath = resolveFromRoot(
     rootDir,
     overrides.pluginBundlePath ?? layout.plugin,
@@ -141,7 +144,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     rootDir,
     overrides.defaultScenario ??
       read("DEFAULT_SCENARIO") ??
-      path.join(rct2DataPath, "Scenarios", "Crazy Castle.SC6"),
+      (saved?.assets === rct2DataPath ? saved.park : undefined) ??
+      gameEntry(gameEntry(rct2DataPath, "Scenarios"), "Crazy Castle.SC6"),
   );
 
   return {
@@ -160,7 +164,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ipcPort: overrides.ipcPort ?? parseIntOrDefault(read("IPC_PORT"), 11753),
     hostPort: overrides.hostPort ?? parseIntOrDefault(read("HOST_PORT"), 11799),
     neuroSdkWsUrl:
-      overrides.neuroSdkWsUrl ?? read("NEURO_SDK_WS_URL") ?? "ws://127.0.0.1:8000",
+      overrides.neuroSdkWsUrl ?? read("NEURO_SDK_WS_URL") ?? (saved?.sdk || "ws://127.0.0.1:8000"),
     consoleHost: overrides.consoleHost ?? read("CONSOLE_HOST") ?? "127.0.0.1",
     consolePort:
       overrides.consolePort ?? parseIntOrDefault(read("CONSOLE_PORT"), 4185),

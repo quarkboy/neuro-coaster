@@ -32,3 +32,6 @@ coverage/
 *.AppImage
 rct2-part-*
 rct2-small-*
+
+# Python packaging helpers
+__pycache__/

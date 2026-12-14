@@ -1,18 +1,18 @@
 Neuro Coaster | Portable test build
 
 1. Extract the entire archive to a new, writable folder.
-2. Point the game at your licensed RollerCoaster Tycoon 2 installation.
-   Either copy Data, ObjData, Scenarios and Tracks into the rct2 folder
-   or edit the RCT2_DATA_PATH line in the included .env file.
-   Use the parent of Data. Forward slashes work on Windows too.
-   If needed, set DEFAULT_SCENARIO to the full path of an installed .SC6.
-3. Double-click NeuroCoaster.cmd on Windows. On Linux run ./NeuroCoaster
-   in a terminal. This starts the offline demo. The terminal prints
-   the address of the Stream Console. Press Ctrl+C to stop.
+2. Double-click NeuroCoaster.cmd on Windows or run ./NeuroCoaster in a
+   Linux terminal. If the browser stays closed, open the printed local
+   setup link on this computer. Keep the terminal open while playing.
+3. Check the detected installation or browse to the parent of Data and
+   ObjData in your licensed RollerCoaster Tycoon 2 installation.
+4. Choose Demo to play offline. For Gary, Neuro-sama or Custom, start
+   your SDK server separately. Live providers may charge for use.
+   Never enter API keys in the launcher.
+5. Choose a scenario or save and click Start. The browser switches to
+   the Stream Console. Press Ctrl+C in the terminal to quit.
 
-For a live SDK session, start your SDK server separately and run
-NeuroCoaster.cmd watch on Windows or ./NeuroCoaster watch on Linux.
-Gary is optional. Live providers may charge for use.
+The launcher remembers your choices in profile/launcher.json.
 Run the same launcher with help to see all commands.
 
 Your profile, saves and settings stay in this folder. Keep the profile

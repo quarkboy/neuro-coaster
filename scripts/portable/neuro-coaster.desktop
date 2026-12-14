@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Neuro Coaster
+Comment=Choose a park and watch an SDK player run OpenRCT2
+Exec=NeuroCoaster
+Icon=neuro-coaster
+Categories=Game;Simulation;
+Terminal=true

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import urlsplit
 
 WIN = sys.platform == "win32"
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ def smoke(base):
     shutil.unpack_archive(archive, base)
     root = base / NAME
     assert not any((root / "rct2").iterdir())
-    assert (root / ".env").read_bytes() == b"RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n"
+    assert (root / ".env").read_bytes() == b"# RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n"
     assert not any((root / d).exists() for d in ("profile", "run", "vendor", "node_modules"))
     assert (root / "game/data/g2.dat").stat().st_size > 0
     assert (root / "app/neuro-coaster.js").stat().st_size > 0
@@ -37,6 +38,33 @@ def smoke(base):
     assert pin.encode() in version, version
     help_text = subprocess.check_output([launcher, "help"], cwd=base, env=env, timeout=20)
     assert b"neuro-coaster CLI" in help_text, help_text
+    # Use the bundled runtime directly so termination also stops the server on Windows.
+    with (base / "setup.log").open("wb") as log:
+        proc = subprocess.Popen([node, root / "app/cli.mjs", "setup", "--no-browser"],
+                                cwd=base, env=env, stdout=log)
+        try:
+            for _ in range(100):
+                lines = (base / "setup.log").read_text().splitlines()
+                links = [line.split()[-1] for line in lines if line.startswith("Local setup ")]
+                if links:
+                    break
+                if proc.poll() is not None:
+                    raise RuntimeError("Launcher exited early")
+                time.sleep(.1)
+            else:
+                raise RuntimeError("Setup did not start")
+            url = links[0]
+            assert urlsplit(url).hostname == "127.0.0.1"
+            with urllib.request.urlopen(url, timeout=5) as page:
+                assert b"Park setup" in page.read()
+            request = urllib.request.Request(url, json.dumps({"action": "check", "assets": str(root / "rct2")}).encode(),
+                                             {"Content-Type": "application/json", "Origin": url.rsplit("/", 1)[0]})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                assert len(json.load(response)["errors"]) == 2
+            assert not (root / "profile/launcher.json").exists()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]

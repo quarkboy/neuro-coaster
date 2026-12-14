@@ -1,4 +1,5 @@
 """Stage a private x64 test build from explicit inputs. Run from the checkout root."""
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+
+import installers
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "vendor"
@@ -37,11 +40,15 @@ def resources(temp):
         with zipfile.ZipFile(archive) as z:
             z.extractall(temp)
         return temp / "data"
-    setup = (ROOT / "scripts/setup-openrct2.sh").read_text()
-    digest = re.search(r'expected="([0-9a-f]{64})"', setup)[1]
-    archive = verified(VENDOR / f"OpenRCT2-{PIN}-linux-x86_64.AppImage", digest)
+    archive = linux_image()
     subprocess.run([archive, "--appimage-extract"], cwd=temp, stdout=subprocess.DEVNULL, check=True)
     return temp / "squashfs-root/usr/share/openrct2"
+
+
+def linux_image():
+    setup = (ROOT / "scripts/setup-openrct2.sh").read_text()
+    digest = re.search(r'expected="([0-9a-f]{64})"', setup)[1]
+    return verified(VENDOR / f"OpenRCT2-{PIN}-linux-x86_64.AppImage", digest)
 
 
 def linux_libraries(game, notices):
@@ -106,7 +113,7 @@ def stage(out, temp):
     shutil.copyfile(HERE / launcher, out / launcher)
     (out / launcher).chmod(0o755)
     shutil.copyfile(HERE / "START-HERE.txt", out / "START-HERE.txt")
-    (out / ".env").write_bytes(b"RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n")
+    (out / ".env").write_bytes(b"# RCT2_DATA_PATH=./rct2\n# DEFAULT_SCENARIO=\n")
     revision = output("git", "rev-parse", "HEAD")
     upstream = output("git", "-C", VENDOR / "openrct2-src", "rev-parse", "HEAD")
     (out / "BUILD.txt").write_text(
@@ -115,6 +122,9 @@ def stage(out, temp):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--installers", action="store_true", help="also build AppImage or Windows Setup")
+    args = parser.parse_args()
     os.chdir(ROOT)
     if sys.platform not in ("linux", "win32"):
         raise SystemExit("Expected Linux or Windows")
@@ -125,7 +135,17 @@ def main():
         root = Path(tmp)
         stage(root / name, root)
         archive = Path(shutil.make_archive(str(dest / name), "zip" if WIN else "gztar", root, name))
-        print(archive, hashlib.sha256(archive.read_bytes()).hexdigest())
+        artifacts = [archive]
+        if args.installers:
+            # Only the portable archive owns a writable, in-place .env.
+            (root / name / ".env").unlink()
+            shutil.copyfile(HERE / "DESKTOP.txt", root / name / "START-HERE.txt")
+            artifacts.append(installers.windows(root / name, dest) if WIN else
+                             installers.appimage(root / name, dest, linux_image()))
+        for artifact in artifacts:
+            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            artifact.with_name(artifact.name + ".sha256").write_bytes(f"{digest}  {artifact.name}\n".encode())
+            print(artifact, digest)
 
 
 if __name__ == "__main__":

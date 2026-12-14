@@ -1,7 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
 if "%~1"=="" (
-  "%~dp0app\node.exe" "%~dp0app\cli.mjs" watch --mock
+  "%~dp0app\node.exe" "%~dp0app\cli.mjs" setup
 ) else (
   "%~dp0app\node.exe" "%~dp0app\cli.mjs" %*
 )

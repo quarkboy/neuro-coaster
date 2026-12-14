@@ -9,7 +9,9 @@ An independent integration. Bring your own licensed RCT2 files. The built-in moc
 - For coverage see [coasters](docs/coaster-compatibility.md), [57 scenarios](docs/scenario-readiness.md), [UI sweep and motor gaps](docs/ui-sweep.md), [window controls](docs/window-audit.md), [information access](docs/information-access-audit.md) and the [Crazy Castle retrospective](docs/crazy-castle-retrospective.md).
 - See [contributing](CONTRIBUTING.md), [security and private reporting](SECURITY.md) and the [maintenance review](docs/maintenance-review.md).
 
-## Portable test builds
+## Desktop and portable test builds
+
+Use the Linux AppImage or the per-user Windows installer. For a portable setup, extract the archive and run `./NeuroCoaster` on Linux or double-click `NeuroCoaster.cmd` on Windows. The local setup page finds game files and lets you choose a player and park. Demo works offline.
 
 See [Linux and Windows portable builds](docs/portable-builds.md) for the manual GitHub Actions workflow, local packaging instructions and how to run an extracted build. These experimental packages require your own RCT2 data.
 
