@@ -1,0 +1,40 @@
+diff --git a/src/openrct2-ui/libopenrct2ui.vcxproj b/src/openrct2-ui/libopenrct2ui.vcxproj
+index 54d0ec8..958ef4b 100644
+--- a/src/openrct2-ui/libopenrct2ui.vcxproj
++++ b/src/openrct2-ui/libopenrct2ui.vcxproj
+@@ -87,6 +87,7 @@
+     <ClInclude Include="scripting\CustomListView.h" />
+     <ClInclude Include="scripting\CustomMenu.h" />
+     <ClInclude Include="scripting\CustomWindow.h" />
++    <ClInclude Include="scripting\NeuroMotor.h" />
+     <ClInclude Include="scripting\ScGraphicsContext.hpp" />
+     <ClInclude Include="scripting\ScImageManager.hpp" />
+     <ClInclude Include="scripting\ScTileSelection.hpp" />
+@@ -157,6 +158,7 @@
+     <ClCompile Include="scripting\CustomListView.cpp" />
+     <ClCompile Include="scripting\CustomMenu.cpp" />
+     <ClCompile Include="scripting\CustomWindow.cpp" />
++    <ClCompile Include="scripting\NeuroMotor.cpp" />
+     <ClCompile Include="scripting\ScWindow.cpp" />
+     <ClCompile Include="scripting\UiExtensions.cpp" />
+     <ClCompile Include="ProvisionalElements.cpp" />
+diff --git a/src/openrct2/libopenrct2.vcxproj b/src/openrct2/libopenrct2.vcxproj
+index d3140f3..451f605 100644
+--- a/src/openrct2/libopenrct2.vcxproj
++++ b/src/openrct2/libopenrct2.vcxproj
+@@ -689,6 +689,7 @@
+     <ClInclude Include="scripting\bindings\world\ScTileElement.hpp" />
+     <ClInclude Include="scripting\bindings\world\ScWeather.hpp" />
+     <ClInclude Include="scripting\HookEngine.h" />
++    <ClInclude Include="scripting\NeuroCoaster.h" />
+     <ClInclude Include="scripting\IconNames.hpp" />
+     <ClInclude Include="scripting\Plugin.h" />
+     <ClInclude Include="scripting\ScriptEngine.h" />
+@@ -1280,6 +1281,7 @@
+     <ClCompile Include="scripting\bindings\world\ScTile.cpp" />
+     <ClCompile Include="scripting\bindings\world\ScTileElement.cpp" />
+     <ClCompile Include="scripting\HookEngine.cpp" />
++    <ClCompile Include="scripting\NeuroCoaster.cpp" />
+     <ClCompile Include="scripting\Plugin.cpp" />
+     <ClCompile Include="scripting\ScriptEngine.cpp" />
+     <ClCompile Include="TrackImporter.cpp" />

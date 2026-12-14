@@ -1,0 +1,22 @@
+Neuro Coaster | Portable test build
+
+1. Extract the entire archive to a new, writable folder.
+2. Point the game at your licensed RollerCoaster Tycoon 2 installation.
+   Either copy Data, ObjData, Scenarios and Tracks into the rct2 folder
+   or edit the RCT2_DATA_PATH line in the included .env file.
+   Use the parent of Data. Forward slashes work on Windows too.
+   If needed, set DEFAULT_SCENARIO to the full path of an installed .SC6.
+3. Double-click NeuroCoaster.cmd on Windows. On Linux run ./NeuroCoaster
+   in a terminal. This starts the offline demo. The terminal prints
+   the address of the Stream Console. Press Ctrl+C to stop.
+
+For a live SDK session, start your SDK server separately and run
+NeuroCoaster.cmd watch on Windows or ./NeuroCoaster watch on Linux.
+Gary is optional. Live providers may charge for use.
+Run the same launcher with help to see all commands.
+
+Your profile, saves and settings stay in this folder. Keep the profile
+and .env private and back them up before replacing the folder.
+Linux needs an x86-64 glibc desktop at least as recent as the build host.
+See BUILD.txt and licenses/ for components. The modified OpenRCT2 build
+includes the Neuro Coaster patches. This is an unofficial test build.

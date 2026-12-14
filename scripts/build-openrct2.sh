@@ -10,10 +10,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PIN_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/openrct2/PIN.txt")"
 SRC_DIR="$ROOT_DIR/vendor/openrct2-src"
 BUILD_DIR="$ROOT_DIR/vendor/openrct2-build"
-PATCH_DIR="$ROOT_DIR/openrct2/patches"
 
 JSON_VERSION="3.11.3"
 JSON_DIR="$ROOT_DIR/vendor/deps/nlohmann-json-$JSON_VERSION"
@@ -22,33 +20,7 @@ for tool in git cmake ninja curl sha256sum; do
   command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 
-if [ ! -d "$SRC_DIR/.git" ]; then
-  echo "Cloning OpenRCT2 ${PIN_VERSION} into $SRC_DIR..."
-  git clone --depth 1 --branch "$PIN_VERSION" https://github.com/OpenRCT2/OpenRCT2.git "$SRC_DIR"
-fi
-
-actual="$(git -C "$SRC_DIR" describe --tags --exact-match HEAD 2>/dev/null || true)"
-if [ "$actual" != "$PIN_VERSION" ]; then
-  echo "vendor/openrct2-src is at '${actual:-unknown}', expected ${PIN_VERSION} (openrct2/PIN.txt)." >&2
-  exit 1
-fi
-
-# Apply each patch unless the tree already contains it. A patch that neither
-# applies nor reverse-applies means the tree has other edits; stop rather than guess.
-shopt -s nullglob
-for patch in "$PATCH_DIR"/*.patch; do
-  name="$(basename "$patch")"
-  if git -C "$SRC_DIR" apply --reverse --check "$patch" 2>/dev/null; then
-    echo "Patch already applied: $name"
-  elif git -C "$SRC_DIR" apply --check "$patch" 2>/dev/null; then
-    echo "Applying patch: $name"
-    git -C "$SRC_DIR" apply "$patch"
-  else
-    echo "Patch $name does not apply to vendor/openrct2-src." >&2
-    echo "Reset the tree (git -C vendor/openrct2-src status) or refresh the patch." >&2
-    exit 1
-  fi
-done
+bash "$ROOT_DIR/scripts/prepare-openrct2.sh"
 
 # OpenRCT2 includes <nlohmann/json.hpp> without a CMake check, and builds with
 # -fno-char8_t, which nlohmann/json 3.12 (the version distros now ship) does not

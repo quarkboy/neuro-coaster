@@ -70,7 +70,7 @@ plugin (packages/plugin, bundled to dist/plugin/neuro-coaster.js, ES2020)
   main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ multiplayer.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts
         │
         ▼
-OpenRCT2 v0.5.7 + openrct2/patches (0001 neuroMotor cursor, 0002 scratch coaster simulator, 0003 scenery availability, 0004 scenery rating, 0005 wall metadata, 0006 large scenery and banner metadata)
+OpenRCT2 v0.5.7 + openrct2/patches (0001 neuroMotor cursor, 0002 scratch coaster simulator, 0003 scenery availability, 0004 scenery rating, 0005 wall metadata, 0006 large scenery and banner metadata, 0007 active marketing, 0008 Visual Studio project entries)
 ```
 
 Three packages share types through `@neuro-coaster/protocol`:
@@ -318,7 +318,7 @@ Add the name to `COLOR_THEMES` and a palette to `COLOR_THEME_PALETTES` in `solve
 
 ### 5.8 Change the C++ patch
 
-When changing the pin, update the AppImage SHA-256 in `scripts/setup-openrct2.sh` from the upstream release and verify the downloaded file. Use a clean checkout of the tag in `openrct2/PIN.txt`. Apply the earlier numbered patches in order, then stage that baseline in the vendor checkout. Apply and edit the intended patch, mark new files with `git add -N`, and export only the difference against that index. Check later patches still apply. Never write the combined diff into patch 0001. Rebuild and run `npm run doctor` plus the affected tests.
+See [portable builds](portable-builds.md) for platform-specific pins and smoke tests. When changing the pin, update the AppImage SHA-256 in `scripts/setup-openrct2.sh` from the upstream release and verify the downloaded file. Use a clean checkout of the tag in `openrct2/PIN.txt`. Apply the earlier numbered patches in order, then stage that baseline in the vendor checkout. Apply and edit the intended patch, mark new files with `git add -N`, and export only the difference against that index. Check later patches still apply. Never write the combined diff into patch 0001. Rebuild and run `npm run doctor` plus the affected tests.
 
 ---
 

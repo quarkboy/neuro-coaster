@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
+export LD_LIBRARY_PATH="$root/game/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ "$#" -eq 0 ]; then set -- watch --mock; fi
+exec "$root/app/node" "$root/app/cli.mjs" "$@"

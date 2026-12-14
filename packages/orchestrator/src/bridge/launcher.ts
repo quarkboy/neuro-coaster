@@ -42,7 +42,7 @@ export class OpenRct2Launcher {
     // Ensure isolated config.ini with advertise = false so headless runs stay local.
     const configIni = [
       "[general]",
-      `game_path = "${this.config.rct2DataPath}"`,
+      `game_path = "${this.config.rct2DataPath.split(path.sep).join("/")}"`,
       // The streamer's real mouse must not drag the view around; arrow keys still scroll.
       "edge_scrolling = false",
       // Hiring through the staff window should put the new member in the park, not in the cursor's hand.
@@ -103,7 +103,7 @@ export class OpenRct2Launcher {
       throw new Error(`OpenRCT2 binary not found at ${bin}`);
     }
     if (!fs.existsSync(scenarioPath)) {
-      throw new Error(`Scenario file not found at ${scenarioPath}`);
+      throw new Error(`Scenario file not found at ${scenarioPath}. Check RCT2_DATA_PATH and DEFAULT_SCENARIO in .env.`);
     }
 
     const args: string[] = opts.headless

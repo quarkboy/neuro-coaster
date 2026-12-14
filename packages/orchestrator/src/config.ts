@@ -1,3 +1,4 @@
+import { portable, runtimeLayout } from "./runtime-layout.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,36 +84,37 @@ function parseIntOrDefault(raw: string | undefined, fallback: number): number {
 
 export function getRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(here, "../../..");
+  return path.resolve(here, portable ? ".." : "../../..");
 }
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const rootDir = overrides.rootDir ?? getRepoRoot();
+  const layout = runtimeLayout(rootDir, portable, process.platform);
   const dotEnv = parseDotEnv(path.join(rootDir, ".env"));
   const read = (k: string): string | undefined => process.env[k] ?? dotEnv[k];
 
   const rct2DataPath = resolveFromRoot(
     rootDir,
-    overrides.rct2DataPath ?? read("RCT2_DATA_PATH") ?? "./vendor/rct2",
+    overrides.rct2DataPath ?? read("RCT2_DATA_PATH") ?? layout.assets,
   );
   // The patched build (scripts/build-openrct2.sh) is what gives the session a cursor, so it is
   // used whenever it has been built. Naming a binary explicitly still wins.
-  const openrct2PatchedGuiBin = resolveFromRoot(rootDir, "./vendor/openrct2-build/openrct2");
+  const openrct2PatchedGuiBin = layout.gui;
   const configuredGuiBin = overrides.openrct2GuiBin ?? read("OPENRCT2_BIN");
   const openrct2GuiBinSource = configuredGuiBin
     ? "configured"
-    : fs.existsSync(openrct2PatchedGuiBin)
+    : portable || fs.existsSync(openrct2PatchedGuiBin)
       ? "patched"
       : "stock";
   const openrct2GuiBin =
     openrct2GuiBinSource === "patched"
       ? openrct2PatchedGuiBin
       : resolveFromRoot(rootDir, configuredGuiBin ?? "./vendor/openrct2-app/usr/bin/openrct2");
-  const openrct2PatchedCliBin = resolveFromRoot(rootDir, "./vendor/openrct2-build/openrct2-cli");
+  const openrct2PatchedCliBin = layout.cli;
   const configuredCliBin = overrides.openrct2CliBin ?? read("OPENRCT2_CLI_BIN");
   const openrct2CliBinSource = configuredCliBin
     ? "configured"
-    : fs.existsSync(openrct2PatchedCliBin)
+    : portable || fs.existsSync(openrct2PatchedCliBin)
       ? "patched"
       : "stock";
   const openrct2CliBin =
@@ -123,17 +125,17 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     rootDir,
     overrides.openrct2DataPath ??
       read("OPENRCT2_DATA_PATH") ??
-      "./vendor/openrct2-app/usr/share/openrct2",
+      layout.data,
   );
   const userDataPath = resolveFromRoot(
     rootDir,
     overrides.userDataPath ??
       read("OPENRCT2_USER_DATA_PATH") ??
-      "./run/openrct2-user",
+      layout.profile,
   );
   const pluginBundlePath = resolveFromRoot(
     rootDir,
-    overrides.pluginBundlePath ?? "./dist/plugin/neuro-coaster.js",
+    overrides.pluginBundlePath ?? layout.plugin,
   );
   const defaultScenario = resolveFromRoot(
     rootDir,

@@ -6,11 +6,11 @@ import test from "node:test";
 /**
  * The orchestrator's folders form layers: a folder may import from folders
  * below it and from its own row, never from above. Listed lowest first.
- * Files directly in `src/` are either shared basics (`config.ts`,
+ * Files directly in `src/` are either shared basics (`config.ts`, `runtime-layout.ts`,
  * `errors.ts`, `settings.ts`) or the entry point (`cli.ts`).
  */
 const LAYERS: ReadonlyArray<readonly string[]> = [
-  ["config.ts", "errors.ts", "settings.ts"],
+  ["config.ts", "runtime-layout.ts", "errors.ts", "settings.ts"],
   ["bridge", "neuro"],
   ["world"],
   ["solver"],
