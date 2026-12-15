@@ -160,6 +160,11 @@ export class MotorEngine {
     return this.pending > 0;
   }
 
+  /** Includes work added while an earlier gesture was finishing. */
+  async whenIdle(): Promise<void> {
+    while (this.busy) await this.tail;
+  }
+
   /** Goes up with every task queued; lets a watcher notice work that came and went. */
   get activity(): number {
     return this.started;

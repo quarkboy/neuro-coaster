@@ -37,6 +37,7 @@ export class RideDraft {
   private readonly release: () => void;
   private staged: StagedBuild | null = null;
   private rideId = -1;
+  get id() { return this.rideId; }
   private history: string[] = [];
   private steps: BuildStep[] = [];
   private stepId = 1;

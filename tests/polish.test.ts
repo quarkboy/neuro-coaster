@@ -508,6 +508,7 @@ test("Live headless OpenRCT2 applies color_theme palettes on flat rides and cust
     let idx = srv.frames.length;
     srv.sendAction("p-loan", "manage_finances", { loan_delta_dollars: 25000 });
     await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("finances"), idx, 15_000);
+    await srv.waitForReady(idx);
 
     // 1. Flat ride built with color_theme: "neon"
     idx = srv.frames.length;
@@ -529,6 +530,7 @@ test("Live headless OpenRCT2 applies color_theme palettes on flat rides and cust
       15_000,
     );
     assert.ok(String(flatCtx.data?.message).includes("[neon theme]"), `Got: ${String(flatCtx.data?.message)}`);
+    await srv.waitForReady(idx);
 
     const neonRide = (await session.ipc.getRides()).find((r) => r.name === "Neon Spin");
     assert.ok(neonRide);

@@ -72,6 +72,11 @@ export class LiveDirectorEngine implements DirectorEngine {
   private readonly cleaningHistory = new CleaningHistory();
   private readonly ctx: LiveContext;
   private rideDraft?: RideDraft;
+  private creatingRideId?: number;
+
+  private get constructionRideId() {
+    return this.creatingRideId ?? this.rideDraft?.id ?? this.coaster.rideId;
+  }
   private readonly coaster: CoasterDrafts;
   private readonly menuReservationId: string;
   private hasMenuReservation = false;
@@ -96,6 +101,7 @@ export class LiveDirectorEngine implements DirectorEngine {
 
   async refreshWorld(): Promise<DirectorWorldView> {
     const { client, world, catalog } = this.ctx;
+    const atStart = this.constructionRideId;
     const [loadedCatalog, snapshot, rides, guests, staff, research, grid] = await Promise.all([
       catalog.loadScenery().catch(() => null),
       client.getSnapshot(),
@@ -105,6 +111,9 @@ export class LiveDirectorEngine implements DirectorEngine {
       client.getResearch(),
       world.getGrid(),
     ]);
+    // A refresh can span the final motor click. Do not diagnose a partial
+    // snapshot as a finished ride, even if the builder just released it.
+    const constructionRideId = this.constructionRideId ?? atStart;
     const analysis = analyzePark(snapshot, rides, guests, grid);
     for (const zone of analysis.zones) zone.drainableTiles = countZoneBuildableTiles(grid, zone).drainableTiles;
     const availableSceneryStyles = loadedCatalog
@@ -117,7 +126,8 @@ export class LiveDirectorEngine implements DirectorEngine {
       staff,
       research,
       analysis,
-      operations: this.rideWatch.report(grid, rides, snapshot),
+      constructionRideId,
+      operations: this.rideWatch.report(grid, rides.filter(r => r.id !== constructionRideId), snapshot),
       pathWarning: pathWarning(this.pathHistory, grid, snapshot.parkName, snapshot.date.ticksElapsed, guests),
       sanitation: this.cleaningHistory.report(snapshot.parkName, snapshot.date.ticksElapsed, guests, staff, analysis.zones),
       litterAccess: litterAccess(grid, guests, analysis.zones),
@@ -176,6 +186,20 @@ export class LiveDirectorEngine implements DirectorEngine {
   }
 
   async commitSite(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): Promise<CommitSiteFeedback> {
+    try {
+      return await this.buildSite(menu, proposal, {
+        ...opts,
+        onRideCreated: id => {
+          this.creatingRideId = id;
+          opts.onRideCreated?.(id);
+        },
+      });
+    } finally {
+      this.creatingRideId = undefined;
+    }
+  }
+
+  private async buildSite(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): Promise<CommitSiteFeedback> {
     const payload = payloadOf(proposal);
     if (payload.clearance) {
       const reason = await clearForBuild(this.ctx,payload.clearance,payload.revision,proposal.tiles);

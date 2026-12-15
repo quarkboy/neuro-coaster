@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { RideSetAppearanceType, RideSetSetting, type EngineActionCall } from "@neuro-coaster/protocol";
+import { RideSetAppearanceType, RideSetSetting, type EditActor, type EngineActionCall } from "@neuro-coaster/protocol";
 import { withMotorSession } from "../tests/helpers/motor-session.ts";
 
 /** Exercise the live custom coaster station and its operating controls. */
@@ -27,6 +27,10 @@ await withMotorSession(
     await engine.endPlacement();
     assert.ok(site, menu.feedback);
 
+    const actors: EditActor[] = [];
+    const unsubscribe = client.onEvent(event => {
+      if (event.event === "map_dirty") actors.push(...(event.payload.actors ?? []));
+    });
     const mark = await motor.actionMark();
     const result = await engine.commitSite({ ...menu, menuId: 1, category }, site, {
       name: "Crosswind",
@@ -79,6 +83,9 @@ await withMotorSession(
         ),
       JSON.stringify(direct),
     );
+    unsubscribe();
+    assert.ok(actors.length, "station and circuit construction emitted map edits");
+    for (const actor of actors) assert.deepEqual(actor, { kind: "agent", id: "draft-test", name: "Draft Test" });
     assert.equal(motor.captured, false);
   },
 );

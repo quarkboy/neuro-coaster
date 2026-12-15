@@ -1,5 +1,4 @@
 import { SmallSceneryFlag, sceneryShape, worldToTile, type EditActor, type EngineActionCall, type OwnedDecoration } from "@neuro-coaster/protocol";
-import { capturedAgent } from "./motor.ts";
 
 const key = (x: number, y: number) => `decoration_${x}_${y}`;
 type RecordEntry = { agent: string; object: number; z: number; quadrant: number };
@@ -34,7 +33,7 @@ export function ownedDecorations(x: number, y: number, agent: string): OwnedDeco
 export function noteDecoration(action: string, args: Record<string, unknown>, actor: EditActor) {
   if (typeof args.x !== "number" || typeof args.y !== "number" || (Number(args.flags) & 64)) return;
   const x = worldToTile(args.x), y = worldToTile(args.y);
-  const agent = actor.kind === "agent" ? actor.id : actor.playerId === undefined ? capturedAgent() : undefined;
+  const agent = actor.kind === "agent" ? actor.id : undefined;
   const object = Number(args.object ?? args.sceneryType);
   const elements = map.getTile(x, y).elements.filter(e => e.type === "small_scenery" && !e.isGhost);
   let added: Omit<RecordEntry, "agent"> | undefined;

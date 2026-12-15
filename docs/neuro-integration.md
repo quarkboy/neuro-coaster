@@ -41,7 +41,7 @@ The orchestrator is a Neuro SDK **game client**. It opens a WebSocket to the SDK
 |---|---|
 | `action` | `data.id` and `data.name` are required. `data.data` is the arguments as a JSON **string**; empty or absent means `{}`. Unparseable JSON is answered at once with `success: false`, "Arguments must be valid JSON." |
 | `actions/reregister_all` | All current actions are registered again. |
-| `shutdown/graceful` | With `wants_shutdown: true`: an open placement menu is cancelled, an open coaster draft is scrapped, queued work finishes, then `shutdown/ready` is sent and the process exits. |
+| `shutdown/graceful` | With `wants_shutdown: true`: queued work finishes, an open placement menu is cancelled, an open coaster draft is scrapped, then `shutdown/ready` is sent and the process exits. |
 
 Anything else is ignored.
 
@@ -64,6 +64,7 @@ Neuro  -> action        update_ride {"ride_id": 3, "price_dollars": 2.5}
 game   -> action/result success=true  "Updating ride #3. Queued (1/4). Wait for done #a7 before sending more."
 game   -> context       "Updated ride #3."            (silent)
 game   -> context       "update_ride done #a7. 0 queued or executing. Check the outcome above." (silent)
+game   -> context       "Motor ready. Queue empty. Choose your next action." (non-silent)
 ```
 
 So `success: true` means "valid, and now queued". A later context can still report failure ("Ride #3 update failed: ..."). If accepted work throws unexpectedly, Neuro is told "Failed to complete <action>: <reason>".
@@ -74,7 +75,9 @@ For edits with a queue receipt, match the final `done` message to the SDK reques
 
 ### One thing at a time
 
-Game edits, camera moves, operator overrides and event timeouts share a queue. By default four writes may be pending. A ride build keeps exclusive control of the motor until it finishes or fails.
+Game edits, camera moves, operator overrides and event timeouts run one at a time. By default up to four independent SDK writes can wait or run. Only one request per group can be outstanding. The groups are staff, ride updates and service, finances, guests, camera and opening the park.
+
+Other writes require an empty queue and reserve it through completion. This includes site searches, previews, construction, both draft editors, event choices, demolition, paths, land and scenery. A conflicting request receives an immediate failure and will never run. Wait for the result or next choice before trying again. For example, after choosing a lift, wait for the next builder prompt and choose from its new list. Never predict the next step number or reuse the previous menu. Operator actions that consume a placement or draft also refuse while work is pending.
 
 `inspect_park` can read the park during a build, a menu or a maintenance job. Up to four inspections can run concurrently. Reports show the current state, including partially painted patrols, and leave any pending choice intact. `stop_work` bypasses the queue to request a cooperative stop. The next edit still waits for the active tool to finish its current gesture or dependent group.
 
@@ -86,7 +89,7 @@ An incoming action is refused at the first of these that fails:
 2. The action name is unknown.
 3. A build is in progress and the action needs the motor.
 4. The action is not valid in the current mode (§3).
-5. The applicable report or write limit has been reached.
+5. The applicable report or write limit has been reached, or the write conflicts with pending work.
 6. The arguments do not match the action's schema (§4.1).
 7. The action's own checks (stale `menu_id`, unknown ride, and so on).
 
@@ -104,7 +107,9 @@ A wrong id is refused and the reply names the current one, for example "Stale me
 
 ### Context messages
 
-Almost all context is sent with `silent: true`: it informs Neuro without prompting her to speak (including periodic idle brief refreshes). Context sent with `silent: false` is: the startup brief, a reconnect brief when idle in `PARK_DIRECTOR`, and a note typed by the streamer.
+After work finishes in park director mode, one non-silent `Motor ready. Queue empty. Choose your next action.` follows the last receipt once the motor, writers and reports are idle. A standalone inspection also prompts a follow-up. An active decision uses its existing force instead. Read the preceding outcome to distinguish success, failure and partial work.
+
+Almost all context is sent with `silent: true`: it informs Neuro without prompting her to speak (including periodic idle brief refreshes). Other non-silent messages include the startup brief, a reconnect brief when idle in `PARK_DIRECTOR`, and a note typed by the streamer.
 
 ---
 
@@ -339,7 +344,7 @@ Sent as silent context after `inspect_park`.
 - The advertising comparison averages entries during full weeks with and without ads. Weeks with campaign changes or closures are excluded. Other changes are noted, so differing averages do not prove an effect. Campaign details require OpenRCT2 patch 0007. A possible plateau requires three weeks with at least 100 guests, entries each week, weekly changes of at most 2% and a total attendance range within 3%. The report checks for changing park conditions and falling ratings before suggesting an expansion experiment.
 - **`retention`** groups current guests by visible happiness bars and cash. High happiness starts at 75%, low at 25% or below. Separate counts cover price objections, inability to afford a purchase, long queues and wanting to go home. Guests count once per issue and can have several issues. Navigation complaints distinguish being lost, looking for the exit and looking for a named destination. The report shows how these complaints overlap with low happiness and other needs. A guest wanting to go home has not necessarily departed. Compare admissions and the change in guest count in `attendance` to estimate departures. Ride feedback lists five rides per page with current prices. The three busiest rides are ranked by gains in their customer counters over the last observed week. New or renamed rides need a comparable baseline.
 - **`guests`** reports navigation complaints, estimated needs from guest bars, locations of hunger, thirst and navigation clusters, the top five thoughts and a sample of guests. Only ride-related thoughts include a ride name. Guests reporting navigation trouble are marked `[navigation complaint]`.
-- **`rides`**: one line each, `#5 "Twist 1" [ride, open] price=$2.50 profit=$310 riders=412 | E=3.20 I=4.10 N=3.90`. Stalls count `sales` and facilities `visitors`.
+- **`rides`**: one line each, `#5 "Twist 1" [ride, open] price=$2.50 profit=$310 riders=412 | E=3.20 I=4.10 N=3.90`. Stalls count `sales` and facilities `visitors`. A ride being built or drafted is labelled `under construction`. Operations and park briefs defer its maintenance checks until the build finishes. Other rides remain eligible for warnings.
 - **`staff`** reports assigned path coverage, shared tiles, the three zones with the most gaps or highest estimated cleaning workload, and each handyman’s location, patrol, and cleaning totals. A roaming worker has no assigned coverage.
 - **`research`**: funding level, priorities, and up to fifteen invented rides.
 - **`scenario`** includes the date, attendance, rating, status and applicable targets. For `guestsBy`, reach the specified attendance and a rating of at least 600 by the end of October in the target year. Early completion depends on game settings. For `guestsAndRating`, the minimum rating is 700. The report uses the four-week closure warning. The report also distinguishes park value, debt, monthly income and coaster objectives.
@@ -386,7 +391,7 @@ The planner searches for switchbacks and elevated crossings, checking clearance 
 
 Ten-coaster challenges show the distinct qualifying count and both applicable requirements throughout drafting. Engineering mode compares simulated returns against those requirements. An incomplete simulation reports only distance traveled. Assisted mode keeps the objective visible while hiding numerical projections. The simulator allows up to 20,000 ticks per run. Finishing requests the simulated car and train counts, subject to station limits. Verify the operating configuration with `service_ride` and measured progress with `inspect_park` on the scenario topic. Only the game can confirm completion.
 
-In **Stream Controls → Coaster simulator**, choose **Engineering** (default) or **Assisted**. The console sends `coasterMode` as `engineering` or `assisted` to `POST /api/settings`. The setting applies to all agents and lasts for the console session, including game restarts through that console. Switching replaces any outstanding builder prompt at the same step. Previously delivered messages stay in history.
+In **Stream Controls → Coaster simulator**, choose **Engineering** (default) or **Assisted**. The console sends `coasterMode` as `engineering` or `assisted` to `POST /api/settings`. The setting applies to all agents and lasts for the console session, including game restarts through that console. Switching updates the next builder prompt and any reconnect replay. It does not interrupt an unanswered choice. Previously delivered messages stay in history.
 
 Both modes simulate the same choices and fixes. Assisted shows track geometry, controls, qualitative warnings and fixes. It omits predicted speeds, G values, rating previews and numerical excitement estimates from the builder, including the finish confirmation. Inspect rides after testing for measured ratings. Engineering adds the numerical predictions shown below.
 
@@ -424,7 +429,8 @@ How to read it:
 ### 5.6 Forces in general
 
 - Every force is sent with `ephemeral_context: true`.
-- Only one force is active at a time; a new one replaces the old.
+- Only one force can be outstanding on a connection. Refreshing a choice updates its saved state for reconnect. An unrelated action or a rejected answer leaves the prompt outstanding. The SDK retries rejected answers itself.
+- The SDK has no cancellation frame. When a prompt expires or is superseded, the game holds the latest replacement until the peer answers the old prompt or reconnects. A late response to a retired prompt gets a successful acknowledgement explaining that no change was made. This prevents the SDK from retrying an expired choice.
 - If an action is still awaiting its result when a force is raised, the force frame is held back until that result has gone out, so the two never arrive out of order.
 - Leaving `PLACEMENT_MODE` or `COASTER_BUILDER` drops the force on the game's side. No frame is sent to cancel it.
 
@@ -460,7 +466,7 @@ The director remembers umbrella prices for the current session. It skips kiosks 
 Rules:
 
 - **Events only interrupt a quiet park.** Nothing is raised while a menu or draft is open, a build is running, actions are pending, another force is active, or another event is unanswered. During these periods a breakdown or crash sends an informational notice instead. Other forced prompts are skipped.
-- **Superseding mode transitions dismiss unanswered events.** If Neuro enters `PLACEMENT_MODE` or `COASTER_BUILDER` while an event is open, `activeCrisis` is cleared cleanly alongside the replaced force so it cannot linger or block future events.
+- **Superseding mode transitions dismiss unanswered events.** If Neuro enters `PLACEMENT_MODE` or `COASTER_BUILDER` while an event is open, `activeCrisis` is cleared and its default will not run. The next prompt follows the delivery rules in §5.6.
 - **Timeout.** If no `resolve_event` arrives within 15 seconds, the default is applied and Neuro is told: `[Event #3 timed out -> default #1] Hired a new mechanic and assigned park patrol zones. Focused camera on ride "...".`
 - **Cooldown.** The same kind of event is not raised again for 60 seconds (per ride, for breakdowns and identified crashes). Switching between wet and dry weather resets the previous weather event’s cooldown.
 - The outcome is sent as silent context, the same sentence the matching action would produce.

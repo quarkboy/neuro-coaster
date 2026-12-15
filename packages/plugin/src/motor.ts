@@ -1,5 +1,6 @@
 import {
   SceneryType,
+  type EditActor,
   type EngineActionCall,
   MOTOR_CURSORS,
   MOTOR_EASINGS,
@@ -136,9 +137,12 @@ let activePanId: number | null = null;
 let idle: IdleState | null = null;
 let polling = false;
 let captureUntil = 0;
-let capturedBy: string | undefined;
-export function capturedAgent() {
-  return Date.now() < captureUntil ? capturedBy : undefined;
+let captureOwner: { clientId: number; actor: EditActor } | undefined;
+
+/** A lease alone is insufficient: the game can release the pointer first. */
+export function capturedActor(action: string): EditActor | undefined {
+  if (!captureOwner || Date.now() >= captureUntil || LOGGED_ACTIONS[action] !== true) return undefined;
+  return getMotor()?.state().captured ? captureOwner.actor : undefined;
 }
 /** What `motor_actions` reports: the actions a click in one of the game's windows can cause. */
 const LOGGED_ACTIONS: Record<string, true> = {
@@ -170,25 +174,32 @@ const LOGGED_ACTIONS: Record<string, true> = {
   ridedemolish: true,
   trackdesign: true,
   trackplace: true,
+  tracksetbrakespeed: true,
   mazesettrack: true,
+  mazeplacetrack: true,
   trackremove: true,
   rideentranceexitplace: true,
   rideentranceexitremove: true,
   footpathplace: true,
+  footpathlayoutplace: true,
   footpathremove: true,
   ridesetstatus: true,
   clearscenery: true,
   landbuyrights: true,
+  landsetrights: true,
   landraise: true,
   landlower: true,
+  landsmooth: true,
+  landsetheight: true,
   waterraise: true,
   waterlower: true,
+  watersetheight: true,
   surfacesetstyle: true,
   smallsceneryplace: true, smallsceneryremove: true, smallscenerysetcolour: true,
   wallplace: true, wallremove: true, wallsetcolour: true,
   largesceneryplace: true, largesceneryremove: true, largescenerysetcolour: true,
   bannersetstyle: true, bannerplace: true, bannerremove: true, bannersetcolour: true,
-  signsetname: true, bannersetname: true,
+  signsetstyle: true, signsetname: true, bannersetname: true,
   footpathadditionplace: true,
   footpathadditionremove: true,
 };
@@ -321,12 +332,7 @@ function poll(): void {
   // The game drops a capture that is not re-asserted, so a dead plugin or a
   // silent orchestrator hands the mouse back without anyone having to ask.
   if (captureUntil > 0) {
-    if (Date.now() < captureUntil) {
-      motor.capture(true);
-    } else {
-      captureUntil = 0;
-      motor.capture(false);
-    }
+    if (Date.now() >= captureUntil || !state.captured || !motor.capture(true)) releaseCapture();
   }
 
   const path = activePath;
@@ -554,29 +560,43 @@ export function motorCancel(): MotorCancelResult {
   return { cancelled, cursor: cursorOf(motor) };
 }
 
-/** Call for every motor request: an orchestrator that is still talking keeps its capture. */
-export function noteMotorRequest(): void {
-  if (captureUntil > 0) captureUntil = Date.now() + CAPTURE_LEASE_MS;
+function releaseCapture(): void {
+  captureOwner = undefined;
+  captureUntil = 0;
+  getMotor()?.capture(false);
 }
 
-export function motorCapture(params: Partial<MotorCaptureParams>, agentId?: string): MotorCaptureResult {
+export function releaseClientCapture(clientId: number): void {
+  if (captureOwner?.clientId === clientId) releaseCapture();
+}
+
+/** Traffic from observers must not extend another socket's pointer lease. */
+export function noteMotorRequest(clientId: number): void {
+  if (captureOwner?.clientId !== clientId) return;
+  if (Date.now() >= captureUntil) releaseCapture();
+  else captureUntil = Date.now() + CAPTURE_LEASE_MS;
+}
+
+export function motorCapture(params: Partial<MotorCaptureParams>, clientId: number, actor: EditActor): MotorCaptureResult {
   const motor = getMotor();
   if (!motor) return { captured: false };
+  if (captureOwner && Date.now() >= captureUntil) releaseCapture();
+  if (captureOwner && captureOwner.clientId !== clientId) return { captured: false };
   if (params.enabled !== true) {
-    captureUntil = 0;
-    return { captured: motor.capture(false) };
+    releaseCapture();
+    return { captured: false };
   }
   // Wandering on its own would now move the real pointer.
   idle = null;
   const captured = motor.capture(true);
-  capturedBy = agentId;
+  captureOwner = captured ? { clientId, actor } : undefined;
   captureUntil = captured ? Date.now() + CAPTURE_LEASE_MS : 0;
   return { captured };
 }
 
 export function sceneryClick(call: EngineActionCall, viewZ: number, agent: string) {
   const motor = getMotor();
-  if (!motor?.sceneryClick || capturedAgent() !== agent) return false;
+  if (!motor?.sceneryClick || capturedActor(call.action)?.id !== agent) return false;
   const { args, action, expectedFeature: feature } = call;
   const old = feature ?? call.expectedWall ?? call.expectedDecoration;
   const placing = action.endsWith("place");
@@ -685,7 +705,7 @@ export function noteMotorAction(
   args: Record<string, unknown>,
   result: { error?: number; cost?: number; errorMessage?: string; ride?: number; peep?: number },
 ): void {
-  if (!LOGGED_ACTIONS[action]) return;
+  if (LOGGED_ACTIONS[action] !== true) return;
   const flags = typeof args.flags === "number" ? args.flags : 0;
   if ((flags & (FLAG_GHOST | FLAG_NO_SPEND)) !== 0) return;
   const ok = (result.error ?? 0) === 0;

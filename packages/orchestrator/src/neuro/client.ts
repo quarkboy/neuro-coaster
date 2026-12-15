@@ -34,8 +34,10 @@ export class NeuroClient {
   private reconnectTimer: NodeJS.Timeout | undefined;
   private activeActions = new Map<string, NeuroActionDef>();
   private activeForce: ActiveForce | null = null;
-  private pendingActionIds = new Set<string>();
-  private pendingForceFlush = false;
+  // SDK v1 has no cancellation message. A local dismissal does not retire
+  // the prompt on the peer until a matching action succeeds or it reconnects.
+  private sentForce: ActiveForce | null = null;
+  private pendingActions = new Map<string, ActiveForce | null>();
   private wantsShutdown = false;
   private actionHandlers = new Set<ActionHandler>();
   private reconnectListeners = new Set<() => void>();
@@ -111,9 +113,7 @@ export class NeuroClient {
           this.sendContext(queued.message, queued.silent);
         }
       }
-      if (this.activeForce) {
-        this.sendForceFrame(this.activeForce);
-      }
+      this.flushForce();
       const isReconnect = this.hasConnectedOnce;
       this.hasConnectedOnce = true;
       const res = this.connectResolve;
@@ -142,8 +142,8 @@ export class NeuroClient {
       if (this.socket === sock) {
         this.socket = null;
       }
-      this.pendingActionIds.clear();
-      this.pendingForceFlush = false;
+      this.pendingActions.clear();
+      this.sentForce = null;
       if (!this.closed) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => {
@@ -184,7 +184,13 @@ export class NeuroClient {
       if (!data || typeof data.id !== "string" || typeof data.name !== "string") {
         return;
       }
-      this.pendingActionIds.add(data.id);
+      const answering = this.sentForce?.actionNames.includes(data.name) ? this.sentForce : null;
+      this.pendingActions.set(data.id, answering);
+      if (answering && answering !== this.activeForce) {
+        // Failure tells Neuro to retry the obsolete prompt indefinitely.
+        this.sendActionResult(data.id, true, "That prompt has expired. No change was made.");
+        return;
+      }
       let parsedArgs: unknown = {};
       if (typeof data.data === "string" && data.data.trim() !== "") {
         try {
@@ -215,7 +221,10 @@ export class NeuroClient {
     this.socket.send(JSON.stringify(frame));
   }
 
-  private sendForceFrame(force: ActiveForce): void {
+  private flushForce(): void {
+    const force = this.activeForce;
+    if (!force || this.sentForce || this.pendingActions.size || !this.isConnected()) return;
+    this.sentForce = force;
     this.sendRaw("actions/force", {
       action_names: force.actionNames,
       state: force.state,
@@ -276,13 +285,14 @@ export class NeuroClient {
   }
 
   sendActionResult(id: string, success: boolean, message: string): void {
-    this.pendingActionIds.delete(id);
-    if (!this.isConnected()) return;
+    const answering = this.pendingActions.get(id);
+    if (!this.pendingActions.delete(id) || !this.isConnected()) return;
     this.sendRaw("action/result", { id, success, message });
-    if (this.pendingActionIds.size === 0 && this.pendingForceFlush && this.activeForce) {
-      this.pendingForceFlush = false;
-      this.sendForceFrame(this.activeForce);
+    if (success && answering && answering === this.sentForce) {
+      this.sentForce = null;
+      if (this.activeForce === answering) this.clearForce();
     }
+    this.flushForce();
   }
 
   getWantsShutdown(): boolean {
@@ -295,6 +305,15 @@ export class NeuroClient {
   }
 
   forceActions(opts: NeuroForceOptions): void {
+    const current = this.activeForce;
+    if (current && current.query === opts.query &&
+        current.actionNames.length === opts.actionNames.length &&
+        current.actionNames.every((name, i) => name === opts.actionNames[i])) {
+      // Refresh presentation for deferred delivery or reconnect. Never restart
+      // the deadline or issue a second force for an outstanding choice.
+      current.state = opts.state;
+      return;
+    }
     this.clearForce();
     const force: ActiveForce = {
       actionNames: [...opts.actionNames],
@@ -309,7 +328,6 @@ export class NeuroClient {
       force.timer = setTimeout(() => {
         if (this.activeForce !== force) return;
         this.activeForce = null;
-        this.pendingForceFlush = false;
         if (force.onTimeout) {
           void Promise.resolve(force.onTimeout()).catch((err) => {
             this.log(`Force timeout callback error: ${errorText(err)}`);
@@ -320,13 +338,7 @@ export class NeuroClient {
     }
 
     this.activeForce = force;
-    if (this.isConnected()) {
-      if (this.pendingActionIds.size > 0) {
-        this.pendingForceFlush = true;
-      } else {
-        this.sendForceFrame(force);
-      }
-    }
+    this.flushForce();
   }
 
   clearForce(): void {
@@ -334,11 +346,10 @@ export class NeuroClient {
       clearTimeout(this.activeForce.timer);
     }
     this.activeForce = null;
-    this.pendingForceFlush = false;
   }
 
   hasActiveForce(): boolean {
-    return this.activeForce !== null;
+    return this.activeForce !== null || this.sentForce !== null;
   }
 
   getActiveActionNames(): string[] {
@@ -348,7 +359,8 @@ export class NeuroClient {
   close(): void {
     this.closed = true;
     clearTimeout(this.reconnectTimer);
-    this.pendingActionIds.clear();
+    this.pendingActions.clear();
+    this.sentForce = null;
     this.queuedContexts = [];
     this.reconnectListeners.clear();
     this.clearForce();

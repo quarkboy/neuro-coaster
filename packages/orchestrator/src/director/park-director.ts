@@ -1,4 +1,4 @@
-import { ActionQueue } from "./action-queue.ts";
+import { ActionQueue, MOTOR_READY } from "./action-queue.ts";
 import { DirectorMenus } from "./menus.ts";
 import { ledger, pace } from "./scenario.ts";
 import { presentDraft, presentCoasterMessage } from "../coaster/guidance.ts";
@@ -54,6 +54,7 @@ export interface ParkDirectorOptions {
   crisisCooldownMs?: number;
   /** Accepted actions that may be waiting or running at once before new ones are refused. */
   maxPendingActions?: number;
+  motor?: { readonly busy: boolean; whenIdle(): Promise<void> };
   /** Game days between silent park-brief refreshes while idle (`0` disables periodic refreshes). */
   briefRefreshDays?: number;
   onLog?: (msg: string) => void;
@@ -62,7 +63,9 @@ export interface ParkDirectorOptions {
 type CrisisTrigger = Omit<CrisisEvent, "eventId"> & { cooldownKey: string };
 
 const BUILD_IN_PROGRESS_MESSAGE =
-  "Ride construction is currently in progress; wait until building completes.";
+  "Construction is currently in progress; wait until building completes.";
+const BUSY_MESSAGE =
+  "Earlier work is still in progress. Wait for its result and use the latest choices before retrying.";
 const TOAST_MS = 4200;
 const FEED_LINES = 8;
 const HUD_FEED_LINES = 6;
@@ -100,7 +103,8 @@ export class ParkDirector {
   private readonly ops: DirectorOps;
 
   private readonly menus: DirectorMenus;
-  private readonly queue = new ActionQueue();
+  private readonly queue: ActionQueue;
+  private drainId = 0;
   private building = false;
   private world: DirectorWorldView | null = null;
   private nextEventId = 1;
@@ -125,6 +129,9 @@ export class ParkDirector {
 
   constructor(neuro: NeuroClient, engine: DirectorEngine, options: ParkDirectorOptions = {}) {
     this.neuro = neuro;
+    this.queue = new ActionQueue(() => {
+      void this.notifyReady(++this.drainId, options.motor);
+    });
     this.engine = engine;
     if (engine.work) engine.work.notify = message => {
       if (this.stopped) return;
@@ -142,6 +149,7 @@ export class ParkDirector {
     this.briefRefreshDays = options.briefRefreshDays ?? 14;
     this.log = options.onLog ?? (() => {});
     this.menus = new DirectorMenus({
+      isStopped: () => this.stopped,
       neuro, engine, settings: this.settings,
       world: () => this.world,
       refreshWorld: () => this.refreshWorldSafe(),
@@ -287,6 +295,14 @@ export class ParkDirector {
     await this.queue.idle();
   }
 
+  /** A menu already prompts the next decision. Never replay stale readiness on reconnect. */
+  private async notifyReady(id: number, motor: ParkDirectorOptions["motor"]): Promise<void> {
+    while (motor?.busy) await motor.whenIdle();
+    if (id !== this.drainId || this.stopped || this.building || this.queue.busy || this.queue.reporting ||
+        this.menus.mode !== "PARK_DIRECTOR" || this.menus.crisis || !this.neuro.isConnected()) return;
+    this.neuro.sendContext(MOTOR_READY, false);
+  }
+
   private sendParkBrief(world: DirectorWorldView, silent: boolean, reason: string): void {
     this.daysSinceBrief = 0;
     this.emitActivity("neuro_out", `${reason} (${world.snapshot.parkName})`);
@@ -346,7 +362,7 @@ export class ParkDirector {
   /** Resolves when the action has been answered and, if accepted, fully carried out. */
   handleActionCall(call: NeuroActionCall): Promise<void> {
     if (this.building && call.name !== "inspect_park" && call.name !== "stop_work") {
-      // Answer at once rather than behind whatever is still being validated.
+      this.emitActivity("neuro_in", `${call.name}(${JSON.stringify(call.rawArgs)})`);
       this.neuro.sendActionResult(call.id, false, BUILD_IN_PROGRESS_MESSAGE);
       return Promise.resolve();
     }
@@ -368,14 +384,20 @@ export class ParkDirector {
     if (this.building && !immediate) return reject(BUILD_IN_PROGRESS_MESSAGE);
     if (!handler.modes.includes(this.menus.mode)) return reject(this.menus.wrongModeMessage(handler));
     if (call.name === "inspect_park" && this.queue.reporting >= 4) return reject("Wait for the pending reports.");
-    if (!immediate && this.queue.pending >= this.maxPendingActions) {
-      return reject("Earlier actions are still in progress; wait for their results before sending more.");
+    // An event can cross a staff or finance command already in flight. Accept
+    // its answer behind independent work, then reserve the lane exclusively
+    // because resolving it can open a placement menu.
+    const answeringEvent = call.name === "resolve_event" && this.menus.crisis;
+    const admissionGroup = answeringEvent ? "event" : handler.queueGroup;
+    if (!immediate && (this.queue.pending >= this.maxPendingActions || !this.queue.canSchedule(admissionGroup))) {
+      return reject(BUSY_MESSAGE);
     }
 
     const schema = this.registeredDefs.get(call.name)?.schema ?? handler.def.schema;
     const valid = validateArgs(schema, call.rawArgs);
     if (!valid.ok) return reject(valid.message);
 
+    const recheck = handler.queueGroup && this.queue.pending > 0;
     let prepared: PreparedAction;
     try {
       prepared = await handler.prepare(this.ops, valid.args);
@@ -387,8 +409,8 @@ export class ParkDirector {
     // The SDK requires a prompt acknowledgement. Tag multi-step park work
     // separately so an accepted request cannot be mistaken for its outcome.
     const track = prepared.ok && prepared.run && !immediate &&
-      ["terraform_zone", "manage_staff", "manage_paths", "furnish_area", "decorate_area",
-        "demolish_ride", "update_ride", "service_ride", "manage_land"].includes(call.name);
+      (handler.queueGroup || ["terraform_zone", "manage_paths", "furnish_area", "decorate_area",
+        "demolish_ride", "manage_land"].includes(call.name));
     const receipt = track ? ` Queued (${this.queue.pending + 1}/${this.maxPendingActions}). Wait for done #${call.id} before sending more.` : "";
     this.neuro.sendActionResult(call.id, prepared.ok, prepared.message + receipt);
     if (!prepared.ok) {
@@ -400,6 +422,15 @@ export class ParkDirector {
     const run = prepared.run;
     const execute = async () => {
       try {
+        if (recheck) {
+          // An earlier writer may have refreshed the world or the operator may
+          // have changed permissions. Only opt-in handlers are safe to prepare twice.
+          if (this.stopped) return;
+          const current = await handler.prepare(this.ops, valid.args);
+          if (!current.ok) return await this.report(`Skipped ${call.name}: ${current.message}`);
+          if (!current.run) return await this.report(current.message);
+          return await current.run();
+        }
         await run();
       } catch (err) {
         const message = `Failed to complete ${call.name}: ${errorText(err)}`;
@@ -410,7 +441,7 @@ export class ParkDirector {
       }
     };
     if (!immediate) {
-      const done = this.queue.enqueue(execute).finally(() => {
+      const done = this.queue.enqueue(execute, handler.queueGroup, () => {
         if (track && !this.stopped) {
           this.neuro.sendContext(`${call.name} done #${call.id}. ${this.queue.pending} queued or executing. Check the outcome above.`, true);
         }
@@ -645,7 +676,7 @@ export class ParkDirector {
     label: string,
     task: (engine: DirectorEngine, world: DirectorWorldView) => Promise<ActionExecutionFeedback>,
   ): Promise<ActionExecutionFeedback> {
-    return this.queue.enqueue(async () => {
+    return this.queue.operator(async () => {
       const res = await task(this.engine, this.world ?? (await this.refreshWorldSafe()));
       await this.refreshWorldSafe();
       this.emitActivity("operator", `${label}: ${res.message}`);
@@ -655,6 +686,7 @@ export class ParkDirector {
   }
 
   async forceScrapRide(): Promise<ActionExecutionFeedback> {
+    if (this.queue.busy) return { ok: false, message: BUSY_MESSAGE };
     const draft = this.getActiveRideDraft();
     if (!draft || this.building) return { ok: false, message: "No idle ride draft to scrap." };
     const edit = this.editRide(draft.stepId,"scrap");
@@ -664,6 +696,7 @@ export class ParkDirector {
   }
 
   async forceCancelPlacement(): Promise<ActionExecutionFeedback> {
+    if (this.queue.busy) return { ok: false, message: BUSY_MESSAGE };
     const menu = this.getActiveMenu();
     if (!menu) {
       return { ok: false, message: "No active placement menu to cancel." };
@@ -674,6 +707,7 @@ export class ParkDirector {
   }
 
   async forceScrapCoaster(): Promise<ActionExecutionFeedback> {
+    if (this.queue.busy) return { ok: false, message: BUSY_MESSAGE };
     const draft = this.getActiveCoasterDraft();
     if (!draft) {
       return { ok: false, message: "No active custom coaster draft to scrap." };
@@ -682,14 +716,15 @@ export class ParkDirector {
     return { ok: true, message: `Operator scrapped custom coaster draft "${draft.rideName}".` };
   }
 
-  forceChooseSite(choice: number): Promise<ActionExecutionFeedback> {
+  async forceChooseSite(choice: number): Promise<ActionExecutionFeedback> {
+    if (this.queue.busy) return { ok: false, message: BUSY_MESSAGE };
     const menu = this.getActiveMenu();
     if (!menu) {
-      return Promise.resolve({ ok: false, message: "No active placement menu." });
+      return { ok: false, message: "No active placement menu." };
     }
     const proposal = menu.proposals.find((p) => p.choice === choice);
     if (!proposal) {
-      return Promise.resolve({ ok: false, message: `Invalid site choice #${choice}.` });
+      return { ok: false, message: `Invalid site choice #${choice}.` };
     }
     return this.queue.enqueue(this.beginBuild(menu, proposal, {}, "operator"));
   }
@@ -744,7 +779,7 @@ export class ParkDirector {
           !this.building &&
           !this.menus.crisis &&
           !this.neuro.hasActiveForce() &&
-          this.queue.pending === 0 &&
+          !this.queue.busy &&
           this.world
         ) {
           this.sendParkBrief(this.world, true, "Periodic brief sent");
@@ -942,7 +977,7 @@ export class ParkDirector {
       this.menus.crisis ||
       this.building ||
       this.menus.mode !== "PARK_DIRECTOR" ||
-      this.queue.pending > 0 ||
+      this.queue.busy ||
       this.neuro.hasActiveForce()
     ) {
       if (input.kind === "ride_breakdown" || input.kind === "vehicle_crash") {

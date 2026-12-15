@@ -33,6 +33,7 @@ export interface BuildResult {
 }
 
 export interface ExecuteBuildOptions {
+  onRideCreated?: (rideId: number) => void;
   /** When given, the build is refused if its estimated cost exceeds this (tenths of a dollar). */
   availableCash?: number;
   signal?: AbortSignal;
@@ -113,6 +114,7 @@ export async function runBuildPlan(
     cost += res.cost;
   }
 
+  if (rideId !== undefined && existingRideId === undefined) options.onRideCreated?.(rideId);
   const calls = plan.steps.map((s) => bindStep(s, rideId));
   const discardRide = async (): Promise<void> => {
     if (rideId !== undefined && existingRideId === undefined) {

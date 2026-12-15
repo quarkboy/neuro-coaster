@@ -69,6 +69,7 @@ export async function commitBuildPlan(
       return executeBuildPlan(ctx.client, withRideOptions(p, opts), ctx.stage, {
         availableCash: attendance?.noMoney ? undefined : cash,
         signal: opts.signal,
+        onRideCreated: opts.onRideCreated,
       });
     };
 

@@ -90,7 +90,7 @@ Using `furnish_area` as the example:
 1. `NeuroClient` receives the action call and hands it to `ParkDirector.handleActionCall`.
 2. The director looks up the `ActionHandler`, checks the current mode against `handler.modes`, and validates the arguments against `handler.def.schema` ([validate.ts](../packages/orchestrator/src/director/validate.ts)).
 3. `handler.prepare(ops, args)` does every check that needs no slow work and returns a `PreparedAction`. Its `message` is sent to Neuro at once as the `action/result`.
-4. Mutations queue for execution. Inspections use a separate read path. A maintenance stop can request cancellation while the current gesture completes. See [queue semantics](neuro-integration.md#one-thing-at-a-time).
+4. Mutations are exclusive by default. Only assign a handler a `queueGroup` if its targets remain valid across every other group and its preparation is side-effect free. The director repeats preparation after waiting for a previous write. Keep actions that depend on a changing menu, draft, quote or world selection exclusive. Test overlapping calls with the delayed engine in `tests/action-queue.test.ts`. Inspections use a separate read path. A maintenance stop can request cancellation while the current gesture completes. See [queue semantics](neuro-integration.md#one-thing-at-a-time).
 5. `run` calls one `DirectorEngine` method. `LiveDirectorEngine` passes it to a module in `director/live/`, which fetches the grid and catalog, calls a pure planner, dry-runs with `query_batch`, executes with `execute_batch`, and returns `{ ok, message }`.
 6. `ops.report(feedback)` refreshes the world, then pushes the message to Neuro as context, to the activity log, to the HUD and to the feed.
 
@@ -148,7 +148,7 @@ Paths are relative to `packages/orchestrator/src/` unless stated.
 | `reader.ts` | All reads: snapshot, rides, guests, staff, research, objects, map tiles, track segments, placed track pieces. |
 | `executor.ts` | `query_batch` and `execute_batch` over `context.queryAction` and `executeAction`. |
 | `dirty.ts` | Turns every executed `GameAction` into `map_dirty` rectangles (including per-actor attribution). |
-| `multiplayer.ts` (3.4) | Multi-client agent registry, `execute_batch` / multiplayer player attribution, ride ownership table, and soft site reservations. |
+| `multiplayer.ts` (3.4) | Multi-client agent registry, direct action, captured motor and multiplayer attribution, ride ownership table, and soft site reservations. |
 | `hud.ts`, `camera.ts` | The in-window HUD and toast, viewport focus and tile highlight. |
 | `motor.ts`, `coaster.ts` | Thin wrappers over the `neuroMotor` and `neuroCoaster` APIs the C++ patches add. |
 

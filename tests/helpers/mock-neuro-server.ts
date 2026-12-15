@@ -44,6 +44,15 @@ export class MockNeuroServer {
     return new MockNeuroServer(wss, addr.port);
   }
 
+  /** The outcome can precede HUD cleanup and release of the write lane. */
+  waitForReady(fromIndex: number, timeoutMs = 5000): Promise<RecordedNeuroFrame> {
+    return this.waitForFrame(
+      f => f.command === "context" && f.data?.silent === false && String(f.data.message).startsWith("Motor ready. Queue empty."),
+      fromIndex,
+      timeoutMs,
+    );
+  }
+
   waitForFrame(
     pred: (f: RecordedNeuroFrame) => boolean,
     fromIndex = 0,

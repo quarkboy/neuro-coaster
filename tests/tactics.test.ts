@@ -409,6 +409,7 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
     let idx = srv.frames.length;
     srv.sendAction("t-loan", "manage_finances", { loan_delta_dollars: 30000 });
     await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("finances"), idx, 15_000);
+    await srv.waitForReady(idx);
 
     // 1. Transport ride browse & 2-station build
     idx = srv.frames.length;
@@ -419,6 +420,7 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
       15_000,
     );
     assert.ok(String(trCat.data?.message).includes("1."), "Expected unlocked transport ride in Crazy Castle");
+    await srv.waitForReady(idx);
 
     idx = srv.frames.length;
     srv.sendAction("t-propose-tr", "start_build", { category: "transport_ride", item_number: 1 });
@@ -433,6 +435,7 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
       idx,
       15_000,
     );
+    await srv.waitForReady(idx);
     assert.equal(session.director.getMode(), "PARK_DIRECTOR", `Transport finish msg: ${String(trCtx.data?.message)}`);
 
     const monorail = (await session.ipc.getRides()).find((r) => r.name === "Castle Express");
@@ -504,6 +507,7 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
       if (syncWithRideId !== undefined) {
         assert.ok(String(ctx.data?.message).includes("Synchronized"), `Expected sync note, got: ${String(ctx.data?.message)}`);
       }
+      await srv.waitForReady(stepIdx);
       return rideId;
     };
 
@@ -796,6 +800,7 @@ test("Live headless OpenRCT2 builds 2-station Miniature Railway and Chairlift ro
         let idx = srv.frames.length;
         srv.sendAction("loan", "manage_finances", { loan_delta_dollars: 30000 });
         await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("finances"), idx, 15_000);
+        await srv.waitForReady(idx);
 
         idx = srv.frames.length;
         srv.sendAction("cat", "start_build", { category: "transport_ride" });
@@ -805,6 +810,7 @@ test("Live headless OpenRCT2 builds 2-station Miniature Railway and Chairlift ro
           15_000,
         );
         assert.match(String(catCtx.data?.message), expectedLabelFragment);
+        await srv.waitForReady(idx);
 
         idx = srv.frames.length;
         srv.sendAction("prop", "start_build", { category: "transport_ride", item_number: 1 });

@@ -72,7 +72,7 @@ export class CoasterTestWatch {
     const overdue: number[] = [];
     const coasterIds = new Set(world.research.inventedRides.filter(e => e.category === "rollercoaster").map(e => e.objectIndex));
     for (const r of world.rides) {
-      if (!r.operation || !coasterIds.has(r.operation.objectIndex)) continue;
+      if (r.id === world.constructionRideId || !r.operation || !coasterIds.has(r.operation.objectIndex)) continue;
       if (r.excitement >= 0 || !["open", "testing"].includes(r.status) || r.crashed || r.brokenDown) continue;
       const key = [r.id, r.name, r.operation?.objectIndex, r.operation?.numTrains, r.operation?.numCarsPerTrain].join("/");
       const start = this.since.get(key) ?? now;

@@ -34,7 +34,9 @@ import {
   unregisterClient,
 } from "./multiplayer.ts";
 import {
+  capturedActor,
   initMotor,
+  releaseClientCapture,
   motorActions,
   sceneryClick,
   motorCancel,
@@ -173,7 +175,7 @@ const handlers: { [M in IpcMethod]: Handler<M> } = {
   motor_world_to_screen: (p, respond) => respond(motorWorldToScreen(p)),
   motor_idle: (p, respond) => respond(motorIdle(p)),
   motor_cancel: (_p, respond) => respond(motorCancel()),
-  motor_capture: (p, respond, clientId) => respond(motorCapture(p, getClientActor(clientId).id)),
+  motor_capture: (p, respond, clientId) => respond(motorCapture(p, clientId, getClientActor(clientId))),
   motor_scenery: (p, respond, clientId) => {
     const agent = getClientActor(clientId).id;
     if (!p.call?.args || typeof p.call.action !== "string" || typeof p.viewZ !== "number" ||
@@ -266,7 +268,7 @@ function main(): void {
       const id = e.action === "stafffire" ? (e.args as {id?:number}).id : (e.result as {peep?:number}).peep;
       if (typeof id === "number") savePatrolMode(id, "auto");
     }
-    const actor = resolveActionActor(e);
+    const actor = resolveActionActor(e, capturedActor(e.action));
     if (ok && (e.action.startsWith("largescenery") || e.action.startsWith("banner"))) {
       noteFeature(e.action, e.args as Record<string, unknown>, actor);
       if (e.action.startsWith("largescenery")) markAllDirty();
@@ -320,7 +322,7 @@ function main(): void {
         reply(errorResponse(req.id, "UNKNOWN_METHOD", `Unknown IPC method: ${String(req.method)}`));
         return;
       }
-      noteMotorRequest();
+      noteMotorRequest(clientId);
       try {
         handler(
           (req.params ?? {}) as Record<string, unknown>,
@@ -335,7 +337,10 @@ function main(): void {
         reply(errorResponse(req.id, err instanceof BadParamsError ? "BAD_PARAMS" : "INTERNAL_ERROR", message));
       }
     },
-    (clientId) => unregisterClient(clientId),
+    (clientId) => {
+      unregisterClient(clientId);
+      releaseClientCapture(clientId);
+    },
   );
 }
 

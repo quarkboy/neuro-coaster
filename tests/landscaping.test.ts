@@ -900,6 +900,7 @@ test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone exe
       });
       const result = await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).startsWith(verb), from, 10000);
       assert.match(String(result.data?.message), /1 tile/);
+      await srv.waitForReady(from);
       return (await session.world.getGrid()).getPathTiles().flatMap(t => [t, ...(t.upperPaths ?? [])])
         .filter(t => t.pathAdditionIndex !== undefined);
     };
@@ -922,6 +923,7 @@ test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone exe
       10_000,
     );
     assert.ok(String(furCtx.data?.message).includes("Furnished"), `Got: ${String(furCtx.data?.message)}`);
+    await srv.waitForReady(idx);
 
     // 2. decorate_area around park entrance
     idx = srv.frames.length;
@@ -937,6 +939,7 @@ test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone exe
       10_000,
     );
     assert.ok(String(decCtx.data?.message).includes("Decorated"), `Got: ${String(decCtx.data?.message)}`);
+    await srv.waitForReady(idx);
 
     const gridMid = await session.world.getGrid();
     let additionsAfter = 0;
@@ -978,6 +981,7 @@ test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone exe
       10_000,
     );
     assert.ok(String(clrCtx.data?.message).includes("Cleared small scenery"));
+    await srv.waitForReady(idx);
 
     idx = srv.frames.length;
     srv.sendAction("live-paint", "terraform_zone", {
@@ -991,6 +995,7 @@ test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone exe
       10_000,
     );
     assert.ok(String(paintCtx.data?.message).includes("Painted ground"));
+    await srv.waitForReady(idx);
   });
 });
 

@@ -58,9 +58,6 @@ test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/
     assert.match(String(force1.data?.state), /G-forces/);
     idx = srv.frames.length;
     await settings.update({ coasterMode: "assisted" });
-    const assisted = await srv.waitForFrame(f => f.command === "actions/force", idx);
-    assert.match(String(assisted.data?.state), /step_id=1[\s\S]*Assisted/);
-    assert.doesNotMatch(String(assisted.data?.state), /G-forces|Head:|exit .*mph|Simulated Ratings/);
     assert.equal(director.getActiveCoasterDraft(), draft1);
 
     // Reports cannot replace a forced draft choice. Park edits are still rejected.
@@ -68,6 +65,7 @@ test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/
     srv.sendAction("read", "inspect_park", { topic: "rides" });
     const read = await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === "read", idx);
     assert.equal(read.data?.success, true);
+    assert.equal(srv.frames.slice(srv.frames.indexOf(force1) + 1).some(f => f.command === "actions/force"), false);
     await director.idle();
     assert.equal(director.getActiveCoasterDraft()?.stepId, draft1.stepId);
     idx = srv.frames.length;
@@ -110,12 +108,11 @@ test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/
 
     idx = srv.frames.length;
     assert.match(String(reForce.data?.state), /Assisted/);
+    assert.doesNotMatch(String(reForce.data?.state), /G-forces|Head:|exit .*mph|Simulated Ratings/);
     await settings.update({ coasterMode: "engineering" });
-    const restored = await srv.waitForFrame(f => f.command === "actions/force", idx);
-    assert.match(String(restored.data?.state), /step_id=2[\s\S]*G-forces/);
-    idx = srv.frames.length;
     srv.sendAction("act-fix", "apply_fix", { step_id: 2, fix_id: 1 });
-    await srv.waitForFrame((f) => f.command === "actions/force" && String(f.data?.state).includes("step_id=3"), idx);
+    const next = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    assert.match(String(next.data?.state), /step_id=3[\s\S]*G-forces/);
 
     idx = srv.frames.length;
     srv.sendAction("act-tune", "tune_coaster", { lift_speed_mph: 7, trains: 2 });
@@ -200,7 +197,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     // Take a modest bank loan so track construction never stalls on Crazy Castle's tight starting cash
     let idx = srv.frames.length;
     srv.sendAction("live-loan", "manage_finances", { loan_delta_dollars: 15000 });
-    await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("finances"), idx, 15_000);
+    await srv.waitForReady(idx, 15_000);
 
     // 1. Browse unlocked custom_coaster options
     idx = srv.frames.length;
@@ -215,6 +212,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     // Routing and native departure probes compete with other headless games in the full suite.
     const stationSearchTimeoutMs = 45_000;
     // 2. Propose verified 4-tile station sites for coaster #1
+    await srv.waitForReady(idx);
     idx = srv.frames.length;
     srv.sendAction("live-propose", "start_build", { category: "custom_coaster", item_number: 1, prefer_tunnels: true });
     await srv.waitForFrame((f) => f.command === "actions/force", idx, stationSearchTimeoutMs);
@@ -340,13 +338,19 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     assert.equal(limited.activeCoasterDraft?.stepId, draft.stepId);
     assert.equal(limited.activeCoasterDraft?.sim, undefined);
     assert.equal(limited.activeCoasterDraft?.headSpeedMph, undefined);
-    const hidden = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    // Mode changes update the pending prompt for reconnect without duplicating it.
+    srv.dropAllClients();
+    const hidden = await srv.waitForFrame(f => f.command === "actions/force", idx, 15_000);
+    assert.equal(srv.frames.slice(idx).filter(f => f.command === "actions/force").length, 1);
     assert.match(String(hidden.data?.state), /Assisted/);
     assert.doesNotMatch(String(hidden.data?.state), /Simulated Ratings|G-forces|Max speed|E=/);
     idx = srv.frames.length;
     const full = await session.controller.updateSettings({ coasterMode: "engineering" });
     assert.deepEqual(full.activeCoasterDraft?.sim?.ratings, draft.sim.ratings);
-    const visible = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    // Mode changes update the pending prompt for reconnect without duplicating it.
+    srv.dropAllClients();
+    const visible = await srv.waitForFrame(f => f.command === "actions/force", idx, 15_000);
+    assert.equal(srv.frames.slice(idx).filter(f => f.command === "actions/force").length, 1);
     assert.match(String(visible.data?.state), /Simulated Ratings/);
     assert.equal(await trackCount(), originalPieces);
 
@@ -362,10 +366,11 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     assert.equal(finRes.data?.success, true);
 
     const finCtx = await srv.waitForFrame(
-      (f) => f.command === "context" && String(f.data?.message).includes("Neuro Express"),
+      (f) => f.command === "context" && String(f.data?.message).includes('Finished & opened custom coaster "Neuro Express"'),
       idx,
       15_000,
     );
+    await srv.waitForReady(idx);
     assert.equal(session.director.getMode(), "PARK_DIRECTOR");
     const finMsg = String(finCtx.data?.message ?? "");
     assert.ok(finMsg.includes("E="), `Expected E/I/N ratings in finish message, got: ${finMsg}`);

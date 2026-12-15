@@ -1,5 +1,4 @@
 import { dirDelta, worldToTile, type EngineActionCall, type WallSummary, type EditActor } from "@neuro-coaster/protocol";
-import { capturedAgent } from "./motor.ts";
 
 const key = (x: number, y: number, dir: number, z: number) => `wall_${x}_${y}_${dir}_${z}`;
 
@@ -12,7 +11,7 @@ export function readWall(x: number, y: number, el: WallElement, agent?: string):
 
 export function noteWall(action: string, args: Record<string, unknown>, actor: EditActor) {
   if (typeof args.x !== "number" || typeof args.y !== "number" || (Number(args.flags) & 64)) return;
-  const agent = actor.kind === "agent" ? actor.id : actor.playerId === undefined ? capturedAgent() : undefined;
+  const agent = actor.kind === "agent" ? actor.id : undefined;
   const x = worldToTile(args.x), y = worldToTile(args.y);
   const dir = Number(args.edge ?? args.direction);
   const storage = context.getParkStorage();

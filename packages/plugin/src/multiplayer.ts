@@ -130,7 +130,7 @@ export function readNetworkInfo(): {
   }
 }
 
-export function resolveActionActor(e: GameActionEventArgs): EditActor {
+export function resolveActionActor(e: GameActionEventArgs, motorActor?: EditActor): EditActor {
   let mode: NetworkMode = "none";
   let localPlayerId: number | null = null;
   let localPlayerName = "Human";
@@ -145,11 +145,11 @@ export function resolveActionActor(e: GameActionEventArgs): EditActor {
       }
     }
   } catch {
-    mode = "none";
+    // Keep a known network mode even if currentPlayer is unavailable.
   }
 
   if (mode !== "none" && typeof e.player === "number" && e.player >= 0) {
-    if (localPlayerId !== null && e.player !== localPlayerId) {
+    if (e.player !== localPlayerId) {
       let playerName = `Player ${e.player}`;
       try {
         const player = network.getPlayer(e.player);
@@ -173,10 +173,10 @@ export function resolveActionActor(e: GameActionEventArgs): EditActor {
     }
   }
 
-  const agentActor = consumePendingExecution(e.action);
-  if (agentActor) {
-    return agentActor;
-  }
+  // A remote player's edit wins even during capture. An explicit IPC batch
+  // identifies its own author even when a different client has the mouse.
+  const agentActor = consumePendingExecution(e.action) ?? motorActor;
+  if (agentActor) return agentActor;
 
   return {
     kind: "player",
@@ -194,7 +194,7 @@ export function noteRideAction(
   actor: EditActor,
 ): void {
   if (!ok) return;
-  if (action === "ridecreate" && typeof result.ride === "number") {
+  if ((action === "ridecreate" || action === "trackdesign") && typeof result.ride === "number") {
     rideOwners.set(result.ride, actor);
     return;
   }

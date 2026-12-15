@@ -38,6 +38,8 @@ export class CoasterDrafts {
     this.draftReservationId = `draft:${ctx.agentId ?? "default"}`;
   }
 
+  get rideId() { return this.draft?.rideId; }
+
   /** Places the station of a chosen site and opens a draft on it. */
   async start(
     menu: PlacementMenu,
@@ -61,8 +63,9 @@ export class CoasterDrafts {
           client: ctx.client,
           getGrid: () => ctx.world.getGrid(),
           stage: ctx.stage,
+          onRideCreated: opts.onRideCreated,
           buildStation: ctx.stage.beginBuild && !ctx.stage.instant
-            ? plan => executeBuildPlan(ctx.client, plan, ctx.stage)
+            ? plan => executeBuildPlan(ctx.client, plan, ctx.stage, { signal: opts.signal, onRideCreated: opts.onRideCreated })
             : undefined,
           segmentsByType: catalog.segmentsByType,
           pathStyle: catalog.pathStyle,

@@ -29,6 +29,7 @@ const CRISIS_PRIORITY: Record<CrisisEvent["kind"], NeuroForcePriority> = {
 };
 
 interface MenuHost {
+  isStopped(): boolean;
   neuro: Pick<NeuroClient, "forceActions" | "clearForce" | "hasActiveForce" | "sendContext">;
   engine: Pick<DirectorEngine, "endPlacement" | "setPaused">;
   settings: SettingsStore;
@@ -104,10 +105,14 @@ export class DirectorMenus {
     const menu: PlacementMenu = { menuId: this.nextMenuId++, category, itemName, proposals };
     this.transition({ mode: "PLACEMENT_MODE", menu });
     await this.enterModalPause();
-    // Operator overrides can consume the menu while the pause is in flight.
+    // Finish asynchronous setup before inviting the next action. A fast reply
+    // must not race the previous write while the HUD is still updating.
     if (this.getActiveMenu() !== menu) return;
 
     this.host.emitActivity("neuro_out", `PLACEMENT_MODE for ${itemName} (${proposals.length} sites)`);
+    this.host.pushFeed(`Placing ${itemName} (${proposals.length} sites)`);
+    await this.host.syncHud(`Choosing site: ${itemName}`, `Previewing ${itemName} (${proposals.length} sites)`);
+    if (this.host.isStopped() || this.getActiveMenu() !== menu) return;
     this.host.neuro.forceActions({
       actionNames: ["choose_site", "preview_site", "cancel_build"],
       state: formatPlacementMenu(menu.menuId, itemName, proposals),
@@ -115,8 +120,6 @@ export class DirectorMenus {
       ephemeralContext: true,
       priority: "medium",
     });
-    this.host.pushFeed(`Placing ${itemName} (${proposals.length} sites)`);
-    await this.host.syncHud(`Choosing site: ${itemName}`, `Previewing ${itemName} (${proposals.length} sites)`);
   }
 
   /** Tidies up what an open menu put in place: stage highlight and the modal pause. */
@@ -154,6 +157,8 @@ export class DirectorMenus {
     this.host.pushFeed(message);
     this.host.emitActivity("engine", message);
     this.host.neuro.sendContext(message, true);
+    await this.host.syncHud(`Ride Builder: ${draft.name}`, message);
+    if (this.host.isStopped() || this.getActiveRideDraft() !== draft) return;
     this.host.neuro.forceActions({
       actionNames: ["edit_ride"],
       state: [
@@ -166,7 +171,6 @@ export class DirectorMenus {
       ephemeralContext: true,
       priority: "medium",
     });
-    await this.host.syncHud(`Ride Builder: ${draft.name}`, message);
   }
 
   async enterCoasterBuilder(
@@ -181,8 +185,9 @@ export class DirectorMenus {
     this.host.pushFeed(message);
     this.host.emitActivity(source, message);
     this.host.neuro.sendContext(() => presentCoasterMessage(message, this.host.settings.get().coasterMode));
-    this.forceCoasterChoice(draft);
     await this.host.syncHud(`Coaster Builder: ${draft.rideName}`, message);
+    if (this.host.isStopped() || this.getActiveCoasterDraft() !== draft) return;
+    this.forceCoasterChoice(draft);
   }
 
   refreshCoasterForce(): void {

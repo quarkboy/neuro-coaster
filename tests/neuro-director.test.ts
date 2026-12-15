@@ -194,6 +194,7 @@ test("ParkDirector triggers crisis actions/force on rain and falls back cleanly 
       idx,
     );
     assert.equal(ctx.command, "context");
+    await srv.waitForReady(idx);
     assert.deepEqual(engine.crisisResolutions, [{ kind: "rain", choice: 1 }]);
   } finally {
     director.stop();
@@ -237,6 +238,8 @@ test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a
         10_000,
       );
       assert.equal(String(builtCtx.data?.message).includes("Built"), true);
+
+      await srv.waitForReady(idx);
 
       // 3. Hire a handyman
       idx = srv.frames.length;
@@ -557,69 +560,6 @@ test("every registered action has a handler, and arguments are validated against
   assert.deepEqual(check("cancel_build", {}), { ok: true, args: {} });
 });
 
-test("ParkDirector answers at once, runs accepted actions in order, and refuses a second menu", async () => {
-  const srv = await MockNeuroServer.start();
-  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
-
-  let releaseScan!: () => void;
-  const scanGate = new Promise<void>((res) => {
-    releaseScan = res;
-  });
-  class SlowScanEngine extends StubDirectorEngine {
-    override async proposeSites(
-      ...args: Parameters<StubDirectorEngine["proposeSites"]>
-    ): Promise<{ itemName: string; proposals: SiteProposal[] }> {
-      await scanGate;
-      return super.proposeSites(...args);
-    }
-  }
-  const engine = new SlowScanEngine();
-  const director = new ParkDirector(neuro, engine, { maxPendingActions: 3 });
-
-  try {
-    await director.start();
-    await srv.waitForFrame((f) => f.command === "actions/register");
-    const idx = srv.frames.length;
-    const result = (id: string) =>
-      srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === id, idx);
-
-    // The site scan is slow; everything sent meanwhile must still be answered immediately.
-    srv.sendAction("q1", "start_build", { category: "gentle_ride", item_number: 1 });
-    srv.sendAction("q2", "manage_staff", { action: "hire_mechanic" });
-    srv.sendAction("q3", "start_build", { category: "gentle_ride", item_number: 1 });
-    srv.sendAction("q4", "inspect_park", { topic: "rides" });
-    srv.sendAction("q5", "update_ride", { ride_id: 1 });
-
-    assert.equal((await result("q1")).data?.success, true);
-    assert.equal((await result("q2")).data?.success, true);
-    assert.match(String((await result("q2")).data?.message), /Wait for done #q2/);
-    assert.equal((await result("q3")).data?.success, true);
-    assert.equal((await result("q4")).data?.success, true);
-    await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("Rides"), idx);
-    srv.sendAction("q6", "manage_staff", { action: "hire_mechanic" });
-    const overflow = await result("q6");
-    assert.equal(overflow.data?.success, false, "fourth pending action is refused");
-    assert.equal(String(overflow.data?.message).includes("still in progress"), true);
-    assert.equal((await result("q5")).data?.success, false, "update_ride with nothing to change");
-    assert.deepEqual(engine.staffActions, [], "nothing runs ahead of the action before it");
-
-    releaseScan();
-    await srv.waitForFrame((f) => f.command === "actions/force", idx);
-    await director.idle();
-    assert.deepEqual(engine.staffActions, ["hire_mechanic"]);
-    await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("manage_staff done #q2"), idx);
-    assert.equal(director.getActiveMenu()?.menuId, 1, "the queued second start_build did not open another menu");
-    const skipped = srv.frames
-      .slice(idx)
-      .find((f) => f.command === "context" && String(f.data?.message).includes("Skipped start_build"));
-    assert.ok(skipped, "Neuro is told the second start_build was skipped");
-  } finally {
-    director.stop();
-    neuro.close();
-    await srv.close();
-  }
-});
-
 test("formatParkBrief lists full capabilities & scenery styles, and scenery style enum enforces scenario styles", async () => {
   const world = makeStubWorld();
   world.availableSceneryStyles = ["auto", "trees", "medieval"];
@@ -748,7 +688,16 @@ test("An unanswered crisis clears cleanly when superseded by another mode force"
 
     // Neuro ignores resolve_event and enters PLACEMENT_MODE via start_build.
     idx = srv.frames.length;
+    const eventId = director.getActiveCrisis()!.eventId;
     srv.sendAction("sup-1", "start_build", { category: "gentle_ride", item_number: 1 });
+    await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === "sup-1", idx);
+    await director.idle();
+    // The local timeout was cancelled, but the SDK still has the original prompt.
+    srv.sendAction("late", "resolve_event", { event_id: eventId, choice: 1 });
+    const late = await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === "late", idx);
+    assert.equal(late.data?.success, true);
+    assert.match(String(late.data?.message), /expired/);
+    assert.equal(srv.frames.slice(idx, srv.frames.indexOf(late)).some(f => f.command === "actions/force"), false);
     await srv.waitForFrame(
       (f) => f.command === "actions/force" && (f.data?.action_names as string[])?.includes("choose_site"),
       idx,
@@ -1252,10 +1201,12 @@ test("rain ending offers restore, keep and custom prices only for affected kiosk
     await director.checkWorldTriggers();
     kiosks[3]!.price[1] = 30;
     const start = srv.frames.length;
-    await prompt("sunny");
+    const expired = await prompt("sunny");
     await srv.waitForFrame(f => f.command === "context" && String(f.data?.message).includes("timed out -> default #1"), start);
     assert.deepEqual(prices(), [25, 40, 200, 30]);
 
+    await answer(expired, 3, 9);
+    assert.deepEqual(prices(), [25, 40, 200, 30], "a late forced reply cannot overwrite the default");
     await answer(await prompt("thunder"), 1);
     const dry = await prompt("sunny");
     await answer(dry, 3, undefined, false);

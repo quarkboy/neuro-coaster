@@ -317,6 +317,7 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     });
     const director = new ParkDirector(neuro, engine, {
       ...options.director,
+      motor,
       settings: agentSettings,
       agentId: spec.id,
       agentName: spec.name,

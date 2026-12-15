@@ -60,7 +60,9 @@ npm test
 
 Gary is optional and installed separately. Set `GARY_DIR` to a checkout with an executable `gary-instance.sh` and release binary. On first launch the helper copies a local Gary preferences database, which can include provider credentials. Set `GARY_SEED_STORE` to choose the file or use the main profile. Keep that copy and its logs private. Paid provider usage may apply.
 
-Launch the dedicated `neuro-coaster` Gary instance (defaults to OpenRouter `z-ai/glm-5.3` on port `8000` with `auto_act` enabled), then start OpenRCT2 + the orchestrator:
+The dedicated Gary profile uses OpenRouter `z-ai/glm-5.3` on port `8000`. Auto-act defaults to off. Gary waits for SDK prompts, including the motor-ready message. Pass `--auto-act` to `scripts/gary.sh` to enable timed decisions.
+
+Start Gary before launching OpenRCT2 and the orchestrator.
 
 ```bash
 ./scripts/gary.sh

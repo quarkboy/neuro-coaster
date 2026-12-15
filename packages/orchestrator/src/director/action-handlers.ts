@@ -107,6 +107,10 @@ export interface ActionHandler {
   def: NeuroActionDef;
   /** Modes in which the action is accepted. */
   modes: readonly DirectorMode[];
+  /** Opt in only for stable targets with repeatable, side-effect-free preparation.
+   * Menus, drafts, quotes and
+   * changes that can invalidate another target require an empty queue. */
+  queueGroup?: "staff" | "rides" | "finances" | "guests" | "camera" | "gate";
   /**
    * Checks everything that can be checked up front. Arguments have already
    * been validated against `def.schema`, so they have the declared types.
@@ -171,7 +175,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   },
   {
     def: ACTION_STOP_WORK,
-    modes: ANY,
+    modes: [...ANY, "RIDE_BUILDER"],
     prepare: ops => ops.engine.work?.stop() ?? { ok: false, message: "No maintenance job." },
   },
   {
@@ -550,6 +554,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
   {
     def: ACTION_SERVICE_RIDE,
+    queueGroup: "rides",
     modes: MANAGE,
     prepare(ops, args) {
       if (!ops.engine.serviceRide) return { ok:false, message:"Ride service unavailable." };
@@ -567,6 +572,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
   {
     def: ACTION_UPDATE_RIDE,
+    queueGroup: "rides",
     modes: MANAGE,
     async prepare(ops, args) {
       const rideId = args.ride_id as number;
@@ -599,6 +605,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
   {
     def: ACTION_MANAGE_STAFF,
+    queueGroup: "staff",
     modes: MANAGE,
     prepare(ops, args) {
       const action = args.action as StaffAction;
@@ -650,6 +657,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
   {
     def: ACTION_OPEN_PARK,
+    queueGroup: "gate",
     modes: MANAGE,
     prepare(ops) {
       if (!ops.allowParkOpening()) return { ok: false, message: "Park opening is operator-only." };
@@ -666,6 +674,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
   {
     def: ACTION_MANAGE_FINANCES,
+    queueGroup: "finances",
     modes: MANAGE,
     async prepare(ops, args) {
       const adCampaign = args.ad_campaign as AdCampaign | undefined;
@@ -813,6 +822,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
   {
     def: ACTION_FOCUS_CAMERA,
+    queueGroup: "camera",
     modes: MANAGE,
     prepare(ops, args) {
       const targetType = args.target_type as CameraTargetType;
@@ -832,6 +842,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
   {
     def: ACTION_GUEST_ACTION,
+    queueGroup: "guests",
     modes: MANAGE,
     prepare(ops, args) {
       if (!ops.chaosEnabled()) {

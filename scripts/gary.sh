@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 MODEL="z-ai/glm-5.3"
 PORT=8000
 RESTART=0
-AUTO_ACT=1
+AUTO_ACT=0
 PROFILE_NAME="neuro-coaster"
 GARY_DIR="${GARY_DIR:-$HOME/projects/neuro-scumm/gary}"
 
@@ -29,17 +29,22 @@ while [ "$#" -gt 0 ]; do
       RESTART=1
       shift
       ;;
+    --auto-act)
+      AUTO_ACT=1
+      shift
+      ;;
     --no-auto-act)
       AUTO_ACT=0
       shift
       ;;
     -h|--help)
       cat <<'EOF'
-Usage: scripts/gary.sh [--model <id>] [--port <port>] [--restart] [--no-auto-act]
+Usage: scripts/gary.sh [--model <id>] [--port <port>] [--restart] [--auto-act | --no-auto-act]
 
 Defaults:
   --model   z-ai/glm-5.3
   --port    8000
+  --no-auto-act (wait for SDK prompts)
 EOF
       exit 0
       ;;
@@ -130,9 +135,8 @@ is_up() {
   [ "$code" != "000" ]
 }
 
-enable_auto_act() {
-  [ "$AUTO_ACT" -eq 1 ] || return 0
-  python3 -I - "$PORT" <<'EOF'
+set_auto_act() {
+  python3 -I - "$PORT" "$AUTO_ACT" <<'EOF'
 import json
 import sys
 import urllib.request
@@ -144,17 +148,19 @@ req = urllib.request.Request(
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": "set_auto_act", "arguments": {"enabled": True}},
+        "params": {"name": "set_auto_act", "arguments": {"enabled": sys.argv[2] == "1"}},
     }).encode(),
     headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
 )
 with urllib.request.urlopen(req, timeout=10) as r:
-    r.read()
+    result = json.load(r).get("result")
+    if not result or result.get("isError"):
+        raise SystemExit("Gary did not accept the auto-act setting")
 EOF
 }
 
 if is_up; then
-  enable_auto_act || true
+  set_auto_act
   echo "Gary ($PROFILE_NAME) already listening on http://127.0.0.1:$PORT (model=$MODEL, auto_act=$AUTO_ACT)"
   exit 0
 fi
@@ -166,7 +172,7 @@ echo $! > "run/gary-$PORT.pid"
 
 for _ in $(seq 1 80); do
   if is_up; then
-    enable_auto_act || true
+    set_auto_act
     echo "Gary ready on ws://127.0.0.1:$PORT (auto_act=$AUTO_ACT, log: run/gary.log)"
     exit 0
   fi

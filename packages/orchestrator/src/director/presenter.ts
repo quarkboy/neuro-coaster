@@ -138,6 +138,7 @@ export function formatParkBrief(world: DirectorWorldView, previous?: Pick<ParkSn
     lines.push(`Since last brief, rating ${delta(snapshot.rating - previous.rating)}, guests ${delta(snapshot.guests - previous.guests)}.`);
   }
   if (world.pathWarning) lines.push(world.pathWarning);
+  if (world.constructionRideId !== undefined) lines.push(constructionNote(world.constructionRideId));
   if (world.operations?.length) lines.push(world.operations.length+" flagged rides or businesses. Inspect operations. "+world.operations[0]);
   const flow = attendanceBrief(snapshot);
   if (flow) lines.push(flow);
@@ -223,7 +224,7 @@ export function formatInspectReport(topic: InspectTopic, world: DirectorWorldVie
         `${formatDate(snapshot.date)} | Guests: ${snapshot.guests} | Rating: ${snapshot.rating}/999`,
         `Targets: ${objectiveProgress(snapshot)}`,
         ...[ruleBrief(snapshot), pace(snapshot)].filter(Boolean),
-        ...challenge(snapshot, rides, research),
+        ...challenge(snapshot, rides.filter(r => r.id !== world.constructionRideId), research),
         ...testWarnings(world),
         ...(snapshot.scenario.objectiveType.startsWith("monthly") ? ledger(snapshot) : []),
         ...(snapshot.scenario.status === "inProgress" && snapshot.rating < (requiredRating(snapshot.scenario.objectiveType) ?? 0)
@@ -491,11 +492,17 @@ function guestsReport(world: DirectorWorldView): string {
   return lines.join("\n");
 }
 
+function constructionNote(id: number): string {
+  return `#${id} under construction. Wait for completion before checking access or opening.`;
+}
+
 function operationsReport(world: DirectorWorldView, requestedPage: number): string {
   const rows = [...testWarnings(world), ...(world.operations ?? [])];
-  if (!rows.length) return "No ride exceptions observed.";
+  const pending = world.constructionRideId;
+  if (!rows.length) return pending === undefined ? "No ride exceptions observed." : constructionNote(pending);
   const p = paginate(rows, requestedPage, 8);
   return ["Ride operations (" + rows.length + " flagged). Use service_ride to inspect or repair, update_ride to reopen.",
+    ...(pending === undefined ? [] : [constructionNote(pending)]),
     ...p.slice, pageFooter('inspect_park(topic="operations", page='+(p.page+1)+')',
       p.page,p.totalPages,p.start,p.end,rows.length)].join("\n");
 }
@@ -507,6 +514,7 @@ function ridesReport(world: DirectorWorldView, requestedPage: number): string {
   const lines = [
     `Rides & Stalls (${rides.length}):`,
     ...p.slice.map((r) => {
+      if (r.id === world.constructionRideId) return `#${r.id} "${r.name}" [${r.classification}, under construction]`;
       const price =
         r.type === RideType.INFORMATION_KIOSK && r.price[0] !== undefined && r.price[1] !== undefined
           ? `${formatDollars(r.price[0])}/${formatDollars(r.price[1])}`

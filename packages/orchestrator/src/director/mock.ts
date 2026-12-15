@@ -1,3 +1,4 @@
+import { MOTOR_READY } from "./action-queue.ts";
 import type net from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 
@@ -260,7 +261,7 @@ export class MockDirector {
       // action. A brief mentioning "prebuilt" is not a completed build.
       if (msg.includes("Use stop_work to interrupt.") || msg.startsWith("Park: ") ||
           msg.endsWith("Inspect rides when free.")) return;
-      this.awaitingOutcome = false;
+      if (msg === MOTOR_READY) this.awaitingOutcome = false;
       this.parseCatalogContext(msg);
       if (msg.startsWith("Furnished")) this.stats.furnishJobsDone++;
       if (msg.startsWith("Decorated")) this.stats.decorateJobsDone++;
@@ -590,8 +591,7 @@ export class MockDirector {
 
     const id = `mock-${this.actionSeq++}`;
     this.inFlightActionId = id;
-    // cancel_build is complete once acknowledged; everything else reports back.
-    this.awaitingOutcome = name !== "cancel_build";
+    this.awaitingOutcome = true;
     this.stats.actionsSent++;
     if (
       name === "choose_site" ||

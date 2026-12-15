@@ -19,6 +19,10 @@ import {
   type TileXY,
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
+import { LiveDirectorEngine } from "../packages/orchestrator/src/director/live-engine.ts";
+import { formatInspectReport, formatParkBrief } from "../packages/orchestrator/src/director/presenter.ts";
+import { makeStubWorld, StubDirectorEngine } from "./helpers/stub-engine.ts";
+import { makeGrid } from "./helpers/offline-world.ts";
 import { executeBuildPlan } from "../packages/orchestrator/src/director/build-executor.ts";
 import type { BuildPlan, BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { HeadlessStage, type StagedBuild } from "../packages/orchestrator/src/stage/stage.ts";
@@ -351,7 +355,14 @@ test("executeBuildPlan lets a stage build steps itself and runs only what the st
   {
     const game = new FakeEngineClient();
     const stage = new WindowStage(game.client, { buildDurationMs: 0, minStepMs: 1, maxStepMs: 1 });
-    const res = await executeBuildPlan(game.client, samplePlan(), stage);
+    const created: number[] = [];
+    const res = await executeBuildPlan(game.client, samplePlan(), stage, {
+      onRideCreated: id => {
+        assert.deepEqual(stage.offered, [], "construction is marked before the first step");
+        created.push(id);
+      },
+    });
+    assert.deepEqual(created, [9]);
     assert.equal(res.ok, true);
     assert.equal(res.rideId, 9, "the ride the stage created is the one the build reports");
     assert.equal(res.cost, 50 + 30 + 400, "the stage's own spend, its step, and the four steps left to the engine");
@@ -434,4 +445,48 @@ test("ViewportStage presents each step before it runs and an abort rolls the bui
     await stage.focus({ x: 0, y: 0 });
     assert.equal(stage.canAutoPan(), false);
   }
+});
+
+test("construction suppresses only the new ride's maintenance advice until the build ends", async () => {
+  const game = new FakeEngineClient();
+  const park = makeStubWorld();
+  const grid = makeGrid(64, 64);
+  const ride = { ...park.rides[0]!, id: 7, name: "New", status: "closed" as const, stations: [] };
+  const client = Object.assign(game.client, {
+    getSnapshot: async () => park.snapshot,
+    getGuestsSummary: async () => park.guests,
+    getStaff: async () => park.staff,
+    getResearch: async () => park.research,
+    getRides: async () => park.rides,
+  });
+  const engine = new LiveDirectorEngine({
+    client, stage: new HeadlessStage(), tracksDir: "",
+    world: { getGrid: async () => grid, changedSince: () => false } as unknown as WorldModel,
+  });
+  const plan = samplePlan();
+  const proposal = { ...new StubDirectorEngine().proposals[0]!, payload: { kind: "build_plan", plan, revision: 1 } };
+  const menu = { menuId: 1, itemName: plan.label, category: "gentle_ride" as const, proposals: [proposal] };
+  let during!: Awaited<ReturnType<typeof engine.refreshWorld>>;
+  const other = { ...ride, id: 8, name: "Existing" };
+  let mixed!: typeof during;
+  const query = client.queryBatch.bind(client);
+  client.queryBatch = async (...args) => {
+    park.rides = [ride];
+    during = await engine.refreshWorld();
+    park.rides.push(other);
+    mixed = await engine.refreshWorld();
+    return query(...args);
+  };
+  const built = await engine.commitSite(menu, proposal, {});
+  assert.ok(built.ok, built.message);
+  assert.match(formatInspectReport("operations", mixed), /#8 Existing.*missing entrance/);
+  assert.doesNotMatch(formatInspectReport("operations", mixed), /#7 New.*missing entrance/);
+  assert.match(formatInspectReport("rides", during), /New.*under construction/);
+  assert.match(formatParkBrief(during), /#7 under construction/);
+  assert.doesNotMatch(formatInspectReport("operations", during), /repair|reopen|closed|missing/);
+  assert.match(formatInspectReport("operations", await engine.refreshWorld()), /#7 New.*missing entrance/);
+  game.allowExecute = call => call.action !== "trackplace";
+  const failed = await engine.commitSite(menu, proposal, {});
+  assert.equal(failed.ok, false);
+  assert.equal((await engine.refreshWorld()).constructionRideId, undefined, "rollback releases the ride ID");
 });

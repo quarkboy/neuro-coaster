@@ -103,6 +103,7 @@ export function createSession(options: SessionOptions): Session {
       if (!wantsShutdown || closed) return;
       // Reach a clean point first: no menu or coaster draft open, nothing half-built.
       void (async () => {
+        await director.idle();
         await director.forceCancelPlacement();
         await director.forceScrapCoaster();
         await director.idle();
@@ -113,6 +114,7 @@ export function createSession(options: SessionOptions): Session {
   });
   const director = new ParkDirector(neuro, engine, {
     ...options.director,
+    motor,
     settings,
     agentId,
     agentName,

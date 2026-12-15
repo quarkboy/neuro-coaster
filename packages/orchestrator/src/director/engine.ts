@@ -106,6 +106,7 @@ export const GUEST_ACTIONS = ["rename", "drop_in_water", "move_to_zone"] as cons
 export type GuestActionKind = (typeof GUEST_ACTIONS)[number];
 
 export interface CommitSiteOptions {
+  onRideCreated?: (rideId: number) => void;
   name?: string;
   priceTenths?: number;
   colorTheme?: ColorTheme;

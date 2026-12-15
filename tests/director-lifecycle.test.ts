@@ -35,11 +35,12 @@ test("a failed writer releases the next writer without delaying acknowledgements
   assert.equal(queue.reporting, 0);
 });
 
-function menuFixture() {
+function menuFixture(syncHud = async (): Promise<void> => {}) {
   const engine = new StubDirectorEngine();
   const forces: string[] = [];
   const menus = new DirectorMenus({
     engine,
+    isStopped: () => false,
     neuro: {
       forceActions: options => { forces.push(options.actionNames[0]!); },
       hasActiveForce: () => forces.length > 0,
@@ -51,7 +52,7 @@ function menuFixture() {
     refreshWorld: async () => engine.world,
     emitActivity: () => {},
     pushFeed: () => {},
-    syncHud: async () => {},
+    syncHud,
   });
   return { engine, menus, forces };
 }
@@ -84,4 +85,38 @@ test("closing placement consumes the choice immediately and respects pre-existin
     await assert.rejects(menus.afterMenuClosed(), /highlight failed/);
     assert.equal(engine.world.snapshot.paused, paused);
   }
+});
+
+test("a menu invites a reply only after the HUD finishes updating", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const updating = new Promise<void>(resolve => { started = resolve; });
+  const { menus, forces } = menuFixture(async () => {
+    started();
+    await gate;
+  });
+  const opening = menus.openMenu("gentle_ride", "Carousel", []);
+  await updating;
+  assert.deepEqual(forces, []);
+  release();
+  await opening;
+  assert.deepEqual(forces, ["choose_site"]);
+});
+
+test("an operator write cannot overtake an SDK action still in validation", async () => {
+  const queue = new ActionQueue();
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const sdk = queue.accept(async () => {
+    await gate;
+    return { done: queue.enqueue(async () => { order.push("sdk"); }) };
+  });
+  const operator = queue.operator(async () => { order.push("operator"); });
+  assert.equal(queue.busy, true);
+  release();
+  await Promise.all([sdk, operator]);
+  assert.deepEqual(order, ["sdk", "operator"]);
+  assert.equal(queue.busy, false);
 });

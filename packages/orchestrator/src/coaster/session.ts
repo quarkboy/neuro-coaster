@@ -130,6 +130,7 @@ export interface DraftResult {
 }
 
 export interface CoasterDraftDeps {
+  onRideCreated?: (rideId: number) => void;
   /** The live director can place the initial station through its normal build executor. */
   buildStation?: (plan: BuildPlan) => Promise<{ ok: boolean; rideId?: number; error?: string; cost: number }>;
   client: IpcClient;
@@ -318,6 +319,7 @@ export class CoasterDraftSession {
       }
 
       rideId = id;
+      deps.onRideCreated?.(id);
       totalCost = rideRes.cost;
     }
     const demolishDraft = async (): Promise<void> => {

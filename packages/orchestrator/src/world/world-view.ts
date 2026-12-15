@@ -19,6 +19,8 @@ export interface DirectorWorldView {
   staff: StaffSummary[];
   research: ResearchSummary;
   analysis: ParkAnalysis;
+  /** Assigned by the engine, including during station placement and interactive drafts. */
+  constructionRideId?: number;
   operations?: string[];
   overdueTests?: number[];
   litterAccess?: string;
