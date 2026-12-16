@@ -44,7 +44,6 @@ export class NeuroClient {
   private sentForce: ActiveForce | null = null;
   private pendingActions = new Map<string, { answering: ActiveForce | null; name: string; args: unknown }>();
   private lastFailure?: { key: string; count: number };
-  private wantsShutdown = false;
   private actionHandlers = new Set<ActionHandler>();
   private reconnectListeners = new Set<() => void>();
   private queuedContexts: Array<{ message: string | (() => string); silent: boolean }> = [];
@@ -195,8 +194,7 @@ export class NeuroClient {
 
     if (msg.command === "shutdown/graceful") {
       const data = msg.data as Record<string, unknown> | undefined;
-      this.wantsShutdown = Boolean(data?.wants_shutdown);
-      this.onShutdownGraceful?.(this.wantsShutdown);
+      this.onShutdownGraceful?.(Boolean(data?.wants_shutdown));
       return;
     }
 
@@ -331,10 +329,6 @@ export class NeuroClient {
       if (this.activeForce === answering) this.clearForce();
     }
     this.flushForce();
-  }
-
-  getWantsShutdown(): boolean {
-    return this.wantsShutdown;
   }
 
   sendShutdownReady(): void {

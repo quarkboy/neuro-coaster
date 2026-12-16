@@ -9,7 +9,6 @@ export interface LaunchOptions {
   ipcPort?: number;
   hostPort?: number;
   userDataPath?: string;
-  extraArgs?: string[];
 }
 
 export class OpenRct2Launcher {
@@ -114,7 +113,6 @@ export class OpenRct2Launcher {
       `--user-data-path=${userDataPath}`,
       `--openrct2-data-path=${this.config.openrct2DataPath}`,
       `--rct2-data-path=${this.config.rct2DataPath}`,
-      ...(opts.extraArgs ?? []),
     );
 
     this.logs = [];

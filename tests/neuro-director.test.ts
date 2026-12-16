@@ -475,7 +475,6 @@ test("NeuroClient & schemas follow Neuro SDK v1 best practices", async () => {
     srv.sendRaw({ command: "shutdown/graceful", data: { wants_shutdown: true } });
     await new Promise((r) => setTimeout(r, 30));
     assert.deepEqual(shutdownEvents, [true]);
-    assert.equal(neuro.getWantsShutdown(), true);
     neuro.sendShutdownReady();
     const readyFrame = await srv.waitForFrame((f) => f.command === "shutdown/ready", idx4);
     assert.equal(readyFrame.command, "shutdown/ready");
