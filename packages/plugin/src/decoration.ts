@@ -1,4 +1,4 @@
-import { SmallSceneryFlag, sceneryShape, worldToTile, type EditActor, type EngineActionCall, type OwnedDecoration } from "@neuro-coaster/protocol";
+import { CommandFlag, SmallSceneryFlag, sceneryShape, worldToTile, type EditActor, type EngineActionCall, type OwnedDecoration } from "@neuro-coaster/protocol";
 
 const key = (x: number, y: number) => `decoration_${x}_${y}`;
 type RecordEntry = { agent: string; object: number; z: number; quadrant: number };
@@ -31,7 +31,7 @@ export function ownedDecorations(x: number, y: number, agent: string): OwnedDeco
 }
 
 export function noteDecoration(action: string, args: Record<string, unknown>, actor: EditActor) {
-  if (typeof args.x !== "number" || typeof args.y !== "number" || (Number(args.flags) & 64)) return;
+  if (typeof args.x !== "number" || typeof args.y !== "number" || (Number(args.flags) & CommandFlag.GHOST)) return;
   const x = worldToTile(args.x), y = worldToTile(args.y);
   const agent = actor.kind === "agent" ? actor.id : undefined;
   const object = Number(args.object ?? args.sceneryType);

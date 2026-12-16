@@ -1,8 +1,7 @@
 import type { CampaignRow } from "@neuro-coaster/protocol";
 import { AttendanceHistory } from "./attendance-history.ts";
 
-let history = new AttendanceHistory();
-export function resetAttendance() { history = new AttendanceHistory(); }
+const history = new AttendanceHistory();
 
 function campaigns() {
   return (park as Park & { activeMarketingCampaigns?: CampaignRow[] }).activeMarketingCampaigns;

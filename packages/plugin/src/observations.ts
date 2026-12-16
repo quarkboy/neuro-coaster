@@ -1,3 +1,5 @@
+import type { RetentionSummary } from "@neuro-coaster/protocol";
+
 // Match GuestWindow::onDrawStats. Thresholds are our interpretation of the bars.
 function bar(value: number, max: number, min = 0) {
   return Math.max(min, Math.min(100, Math.floor(value * 100 / max)));
@@ -42,8 +44,7 @@ export class LitterObservations {
   }
 }
 
-type Retention = import("@neuro-coaster/protocol").RetentionSummary;
-type Feedback = Retention["rideFeedback"][number];
+type Feedback = RetentionSummary["rideFeedback"][number];
 
 export class GuestFeedback {
   private rides = new Map<number, Feedback>();
@@ -107,7 +108,7 @@ export class GuestFeedback {
     if (waiting) c.longWait++;
   }
 
-  result(): Retention {
+  result(): RetentionSummary {
     return { ...this.counts, navigation: { ...this.navigation,
       targets: [...this.targets].sort((a,b) => b[1]-a[1]).map(([id,count]) => ({id,count})) },
       rideFeedback: [...this.rides.values()],

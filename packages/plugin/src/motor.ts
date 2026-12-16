@@ -1,12 +1,14 @@
 import {
-  SceneryType,
-  type EditActor,
-  type EngineActionCall,
+  CommandFlag,
   MOTOR_CURSORS,
   MOTOR_EASINGS,
   MOTOR_SEE_THROUGH,
   MOTOR_WINDOW_KINDS,
+  SceneryType,
   TILE_SIZE,
+  worldToTile,
+  type EditActor,
+  type EngineActionCall,
   type MotorActionEntry,
   type MotorActionsParams,
   type MotorActionsResult,
@@ -48,7 +50,7 @@ import { BadParamsError } from "./errors.ts";
 
 /**
  * `globalThis.neuroMotor`, added by openrct2/patches/0001-neuro-motor.patch.
- * See docs/phase-1.5-plan.md §3.4. Absent in stock builds and in openrct2-cli.
+ * Absent in stock builds and in openrct2-cli.
  */
 interface NeuroMotorState extends ScreenXY {
   captured?: boolean;
@@ -94,7 +96,7 @@ interface NeuroMotorApi {
   capture(enabled: boolean): boolean;
   setPlacement(options?: { z?: number; pathSlope?: number }): void;
   uiState(): MotorUiState;
-  locate(kind: string, query: Omit<MotorLocateParams, "kind"> & { trackType?: number }): MotorListItem | null;
+  locate(kind: string, query: Omit<MotorLocateParams, "kind">): MotorListItem | null;
   pick(
     point: MotorPickParams,
   ): Omit<MotorPickResult, "overWorld" | "window"> & { overWorld?: boolean; window?: string };
@@ -106,12 +108,10 @@ const POLL_MS = 20;
 /** How long pointer capture outlives the last motor request. */
 const CAPTURE_LEASE_MS = 5000;
 const ACTION_LOG_SIZE = 512;
-/**
- * `GameAction` flag bits of placements that are not real: ghosts under the
- * cursor, and the free scratch builds the game draws design previews from.
- */
-const FLAG_NO_SPEND = 1 << 5;
-const FLAG_GHOST = 1 << 6;
+/** Placements that are not real: ghosts under the cursor, and the free scratch builds behind design previews. */
+const PREVIEW_FLAGS = CommandFlag.GHOST | CommandFlag.NO_SPEND;
+/** `ViewportFlag::undergroundInside`. */
+const UNDERGROUND_INSIDE = 1 << 0;
 
 interface ActivePath {
   id: number;
@@ -139,70 +139,76 @@ let polling = false;
 let captureUntil = 0;
 let captureOwner: { clientId: number; actor: EditActor } | undefined;
 
-/** A lease alone is insufficient: the game can release the pointer first. */
-export function capturedActor(action: string): EditActor | undefined {
-  if (!captureOwner || Date.now() >= captureUntil || LOGGED_ACTIONS[action] !== true) return undefined;
-  return getMotor()?.state().captured ? captureOwner.actor : undefined;
-}
 /** What `motor_actions` reports: the actions a click in one of the game's windows can cause. */
-const LOGGED_ACTIONS: Record<string, true> = {
-  ridesetname: true,
-  ridesetprice: true,
-  ridesetsetting: true,
-  ridesetappearance: true,
-  ridesetvehicle: true,
-  ridesetcolourscheme: true,
-  ridefreezerating: true,
-  staffhire: true,
-  stafffire: true,
-  staffsetorders: true,
-  staffsetname: true,
-  staffsetcostume: true,
-  staffsetcolour: true,
-  staffsetpatrolarea: true,
-  parksetloan: true,
-  parksetentrancefee: true,
-  parksetresearchfunding: true,
-  parkmarketing: true,
-  parksetparameter: true,
-  parksetname: true,
-  guestsetname: true,
-  peeppickup: true,
-  gamesetspeed: true,
-  pausetoggle: true,
-  ridecreate: true,
-  ridedemolish: true,
-  trackdesign: true,
-  trackplace: true,
-  tracksetbrakespeed: true,
-  mazesettrack: true,
-  mazeplacetrack: true,
-  trackremove: true,
-  rideentranceexitplace: true,
-  rideentranceexitremove: true,
-  footpathplace: true,
-  footpathlayoutplace: true,
-  footpathremove: true,
-  ridesetstatus: true,
-  clearscenery: true,
-  landbuyrights: true,
-  landsetrights: true,
-  landraise: true,
-  landlower: true,
-  landsmooth: true,
-  landsetheight: true,
-  waterraise: true,
-  waterlower: true,
-  watersetheight: true,
-  surfacesetstyle: true,
-  smallsceneryplace: true, smallsceneryremove: true, smallscenerysetcolour: true,
-  wallplace: true, wallremove: true, wallsetcolour: true,
-  largesceneryplace: true, largesceneryremove: true, largescenerysetcolour: true,
-  bannersetstyle: true, bannerplace: true, bannerremove: true, bannersetcolour: true,
-  signsetstyle: true, signsetname: true, bannersetname: true,
-  footpathadditionplace: true,
-  footpathadditionremove: true,
-};
+const LOGGED_ACTIONS: ReadonlySet<string> = new Set([
+  "ridesetname",
+  "ridesetprice",
+  "ridesetsetting",
+  "ridesetappearance",
+  "ridesetvehicle",
+  "ridesetcolourscheme",
+  "ridefreezerating",
+  "staffhire",
+  "stafffire",
+  "staffsetorders",
+  "staffsetname",
+  "staffsetcostume",
+  "staffsetcolour",
+  "staffsetpatrolarea",
+  "parksetloan",
+  "parksetentrancefee",
+  "parksetresearchfunding",
+  "parkmarketing",
+  "parksetparameter",
+  "parksetname",
+  "guestsetname",
+  "peeppickup",
+  "gamesetspeed",
+  "pausetoggle",
+  "ridecreate",
+  "ridedemolish",
+  "trackdesign",
+  "trackplace",
+  "tracksetbrakespeed",
+  "mazesettrack",
+  "mazeplacetrack",
+  "trackremove",
+  "rideentranceexitplace",
+  "rideentranceexitremove",
+  "footpathplace",
+  "footpathlayoutplace",
+  "footpathremove",
+  "ridesetstatus",
+  "clearscenery",
+  "landbuyrights",
+  "landsetrights",
+  "landraise",
+  "landlower",
+  "landsmooth",
+  "landsetheight",
+  "waterraise",
+  "waterlower",
+  "watersetheight",
+  "surfacesetstyle",
+  "smallsceneryplace",
+  "smallsceneryremove",
+  "smallscenerysetcolour",
+  "wallplace",
+  "wallremove",
+  "wallsetcolour",
+  "largesceneryplace",
+  "largesceneryremove",
+  "largescenerysetcolour",
+  "bannersetstyle",
+  "bannerplace",
+  "bannerremove",
+  "bannersetcolour",
+  "signsetstyle",
+  "signsetname",
+  "bannersetname",
+  "footpathadditionplace",
+  "footpathadditionremove",
+]);
 let actionSeq = 0;
 const actionLog: MotorActionEntry[] = [];
 
@@ -231,7 +237,7 @@ function optionalFinite(value: unknown, name: string): number | undefined {
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], name: string): T | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string" || allowed.indexOf(value as T) === -1) {
+  if (typeof value !== "string" || !allowed.includes(value as T)) {
     throw new BadParamsError(`Unknown ${name}: ${String(value)}`);
   }
   return value as T;
@@ -264,8 +270,8 @@ function cleanSegment(raw: Partial<MotorSegment>, index: number): MotorSegment {
 
 /** World Z of the land surface under a world position, or 0 off the map. */
 function landHeightAt(x: number, y: number): number {
-  const tileX = Math.floor(x / TILE_SIZE);
-  const tileY = Math.floor(y / TILE_SIZE);
+  const tileX = worldToTile(x);
+  const tileY = worldToTile(y);
   if (tileX < 0 || tileY < 0 || tileX >= map.size.x || tileY >= map.size.y) return 0;
   for (const element of map.getTile(tileX, tileY).elements) {
     if (element.type === "surface") return element.baseZ;
@@ -276,10 +282,6 @@ function landHeightAt(x: number, y: number): number {
 function cursorOf(motor: NeuroMotorApi): ScreenXY {
   const state = motor.state();
   return { x: state.x, y: state.y };
-}
-
-function startSegment(motor: NeuroMotorApi, segment: MotorSegment): void {
-  motor.moveTo(segment);
 }
 
 function finishPath(motor: NeuroMotorApi, path: ActivePath, cancelled: boolean): void {
@@ -340,7 +342,7 @@ function poll(): void {
     const segment = path.segments[path.next];
     if (segment) {
       path.next++;
-      startSegment(motor, segment);
+      motor.moveTo(segment);
     } else {
       finishPath(motor, path, false);
     }
@@ -390,6 +392,11 @@ export function motorCursor(params: Partial<MotorCursorParams>): MotorStartResul
   const cursor = oneOf(params.cursor, MOTOR_CURSORS, "cursor");
   const then = oneOf(params.then, ["click", "press", "release", "removeAddition"] as const, "then");
   const holdMs = optionalFinite(params.holdMs, "holdMs");
+  const additionTarget = then === "removeAddition" ? {
+    x: finite(params.additionTarget?.x, "additionTarget.x"),
+    y: finite(params.additionTarget?.y, "additionTarget.y"),
+    z: finite(params.additionTarget?.z, "additionTarget.z"),
+  } : undefined;
 
   const motor = getMotor();
   if (!motor) {
@@ -408,17 +415,12 @@ export function motorCursor(params: Partial<MotorCursorParams>): MotorStartResul
     });
   }
 
-  const additionTarget = then === "removeAddition" ? {
-    x: finite(params.additionTarget?.x, "additionTarget.x"),
-    y: finite(params.additionTarget?.y, "additionTarget.y"),
-    z: finite(params.additionTarget?.z, "additionTarget.z"),
-  } : undefined;
   const path: ActivePath = { id, additionTarget, segments, next: 0, then, holdMs, sound: params.sound !== false };
   activePath = path;
   const first = segments[0];
   if (first) {
     path.next = 1;
-    startSegment(motor, first);
+    motor.moveTo(first);
   } else {
     finishPath(motor, path, false);
   }
@@ -509,8 +511,8 @@ export function motorWorldToScreen(params: Partial<MotorWorldToScreenParams>): M
   return {
     points: points.map((point) => {
       if (!params.patrol) return motor.worldToScreen(point) ?? { x: 0, y: 0, visible: false };
-      const x = Math.floor(point.x / TILE_SIZE);
-      const y = Math.floor(point.y / TILE_SIZE);
+      const x = worldToTile(point.x);
+      const y = worldToTile(point.y);
       if (x < 0 || y < 0 || x >= map.size.x || y >= map.size.y) return { x: 0, y: 0, visible: false };
       const path = map.getTile(x, y).elements.find(e => e.type === "footpath" && !e.isGhost);
       const z = path?.baseZ ?? landHeightAt(point.x, point.y);
@@ -558,6 +560,12 @@ export function motorCancel(): MotorCancelResult {
     finishPan(true);
   }
   return { cancelled, cursor: cursorOf(motor) };
+}
+
+/** A lease alone is insufficient: the game can release the pointer first. */
+export function capturedActor(action: string): EditActor | undefined {
+  if (!captureOwner || Date.now() >= captureUntil || !LOGGED_ACTIONS.has(action)) return undefined;
+  return getMotor()?.state().captured ? captureOwner.actor : undefined;
 }
 
 function releaseCapture(): void {
@@ -621,9 +629,8 @@ export function motorPlacement(params: Partial<MotorPlacementParams>): MotorCapt
   const motor = getMotor();
   if (!motor) return { captured: false };
   if (typeof params.underground === "boolean") {
-    // ViewportFlag::undergroundInside is bit zero. Preserve all other flags.
     const vp = ui.mainViewport;
-    vp.visibilityFlags = params.underground ? vp.visibilityFlags | 1 : vp.visibilityFlags & ~1;
+    vp.visibilityFlags = params.underground ? vp.visibilityFlags | UNDERGROUND_INSIDE : vp.visibilityFlags & ~UNDERGROUND_INSIDE;
   }
   motor.setPlacement(z === undefined ? {} : { z, ...(pathSlope !== undefined ? { pathSlope } : {}) });
   return { captured: motor.state().captured === true };
@@ -632,7 +639,7 @@ export function motorPlacement(params: Partial<MotorPlacementParams>): MotorCapt
 export function motorUiState(): MotorUiStateResult {
   const motor = getMotor();
   const state = motor ? motor.uiState() : null;
-  if (state) state.seeThrough.underground = (ui.mainViewport.visibilityFlags & 1) !== 0;
+  if (state) state.seeThrough.underground = (ui.mainViewport.visibilityFlags & UNDERGROUND_INSIDE) !== 0;
   return { state };
 }
 
@@ -659,7 +666,7 @@ export function motorLocate(params: Partial<MotorLocateParams>): MotorLocateResu
   if (typeof params.legacy === "boolean") query.legacy = params.legacy;
   if (typeof params.tab === "boolean") query.tab = params.tab;
   if (params.viewOption !== undefined) {
-    if (MOTOR_SEE_THROUGH.indexOf(params.viewOption) === -1) throw new BadParamsError("Unknown viewOption");
+    if (!MOTOR_SEE_THROUGH.includes(params.viewOption)) throw new BadParamsError("Unknown viewOption");
     // The pinned toolbar puts Underground View first (DDIDX_UNDERGROUND_INSIDE).
     if (params.viewOption === "underground") query.index = 0;
     else query.viewOption = params.viewOption;
@@ -696,7 +703,7 @@ export function motorPick(params: Partial<MotorPickParams>): MotorPickResult {
   const motor = getMotor();
   if (!motor) return { type: "none", overWorld: false };
   const { window, ...picked } = motor.pick(point);
-  const cover = MOTOR_WINDOW_KINDS.indexOf(window as MotorWindowKind) === -1 ? undefined : (window as MotorWindowKind);
+  const cover = MOTOR_WINDOW_KINDS.includes(window as MotorWindowKind) ? (window as MotorWindowKind) : undefined;
   return { ...picked, overWorld: picked.overWorld === true, ...(cover ? { window: cover } : {}) };
 }
 
@@ -706,9 +713,9 @@ export function noteMotorAction(
   args: Record<string, unknown>,
   result: { error?: number; cost?: number; errorMessage?: string; ride?: number; peep?: number },
 ): void {
-  if (LOGGED_ACTIONS[action] !== true) return;
+  if (!LOGGED_ACTIONS.has(action)) return;
   const flags = typeof args.flags === "number" ? args.flags : 0;
-  if ((flags & (FLAG_GHOST | FLAG_NO_SPEND)) !== 0) return;
+  if ((flags & PREVIEW_FLAGS) !== 0) return;
   const ok = (result.error ?? 0) === 0;
   const entry: MotorActionEntry = { seq: ++actionSeq, action, args, ok, cost: result.cost ?? 0 };
   if (typeof result.ride === "number") entry.ride = result.ride;

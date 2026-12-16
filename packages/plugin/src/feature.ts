@@ -1,4 +1,4 @@
-import { isLargeTree, rotateXY, worldToTile, type EngineActionCall, type EditActor, type SceneryFeature } from "@neuro-coaster/protocol";
+import { CommandFlag, isLargeTree, rotateXY, worldToTile, type EngineActionCall, type EditActor, type SceneryFeature } from "@neuro-coaster/protocol";
 import { readWall } from "./wall.ts";
 
 type Element = LargeSceneryElement | BannerElement | WallElement;
@@ -17,7 +17,7 @@ export function readFeature(x: number, y: number, el: Element, agent?: string): 
 }
 
 export function noteFeature(action: string, args: Record<string, unknown>, actor: EditActor) {
-  if (typeof args.x !== "number" || typeof args.y !== "number" || (Number(args.flags) & 64)) return;
+  if (typeof args.x !== "number" || typeof args.y !== "number" || (Number(args.flags) & CommandFlag.GHOST)) return;
   const agent = actor.kind === "agent" ? actor.id : undefined;
   const x = worldToTile(args.x), y = worldToTile(args.y), direction = Number(args.direction);
   const type = action.startsWith("banner") ? "banner" : "large_scenery";

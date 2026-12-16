@@ -134,7 +134,7 @@ export function noteActionExecuted(
     return;
   }
   // Staff patrol areas and peep pickups carry x/y but never alter tiles.
-  if (action.indexOf("staff") === 0 || action.indexOf("peep") === 0 || action.indexOf("guest") === 0) {
+  if (action.startsWith("staff") || action.startsWith("peep") || action.startsWith("guest")) {
     return;
   }
   if (isNum(args.x) && isNum(args.y)) {

@@ -52,9 +52,9 @@ function invokeAction(
     done({ ok: false, error: 1, cost: 0, errorMessage: "Decoration changed since planning." });
     return;
   }
-  // OpenRCT2 throws synchronously if action names or arg shapes are invalid;
-  // wrap in try/catch so IPC calls never hang waiting for a callback.
   const token = mode === "execute" && actor ? pushPendingExecution(call.action, actor, call.args.ride) : null;
+  // OpenRCT2 throws synchronously if action names or arg shapes are invalid;
+  // catch it so IPC calls never hang waiting for a callback.
   try {
     const fn = mode === "query" ? context.queryAction : context.executeAction;
     fn(
