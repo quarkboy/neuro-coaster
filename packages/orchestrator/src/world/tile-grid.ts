@@ -1,28 +1,50 @@
 import {
   CLEARANCE_Z,
   DIR_DELTAS,
+  HEIGHT_UNIT_Z,
   LAND_STEP_Z,
+  boundsOfTiles,
   decodeMapTiles,
+  dirDelta,
+  reverseDir,
+  type ConstructionRules,
   type GetMapTilesResult,
   type PathLayer,
-  type TileRect,
   type TileSpan,
   type TileSummary,
 } from "@neuro-coaster/protocol";
 
-/** A slope's high edge meets the next path one land step above its base. */
+/** Every path on a tile, lowest first. The lowest one's fields are on the tile itself. */
+export function pathLayers(tile: TileSummary): PathLayer[] {
+  return [tile, ...(tile.upperPaths ?? [])];
+}
+
+/** Identifies one path layer by its tile and height. */
+export function deckKey(p: { x: number; y: number; pathZ: number }): string {
+  return `${p.x},${p.y},${p.pathZ}`;
+}
+
+/** Height of a path's edge facing `dir`. A slope's high edge is one land step above its base. */
+export function pathEdgeZ(p: PathLayer, dir: number): number {
+  return p.pathZ + (p.pathSlopeDir === dir ? LAND_STEP_Z : 0);
+}
+
 export function pathEdgesMeet(a: PathLayer, b: PathLayer, dir: number): boolean {
-  const reverse = dir ^ 2;
-  if (!(a.pathEdges & (1 << dir)) || !(b.pathEdges & (1 << reverse))) return false;
-  return a.pathZ + (a.pathSlopeDir === dir ? LAND_STEP_Z : 0) ===
-    b.pathZ + (b.pathSlopeDir === reverse ? LAND_STEP_Z : 0);
+  const reverse = reverseDir(dir);
+  return !!(a.pathEdges & (1 << dir)) && !!(b.pathEdges & (1 << reverse)) &&
+    pathEdgeZ(a, dir) === pathEdgeZ(b, reverse);
+}
+
+/** Floor height of a park entrance tile. */
+export function gateZ(gate: TileSummary): number {
+  return gate.spans?.find(s => s.kind === "entrance")?.baseZ ?? gate.surfaceZ;
 }
 
 // Banners restrict the outgoing edge of the path below the sign. The
 // reciprocal edge on the neighbouring path stays available for the trip back.
 export function guestEdgeOpen(tile: TileSummary, layer: PathLayer, dir: number) {
   return !tile.features?.some(f => f.type === "banner" && f.noEntry && f.direction === dir &&
-    f.z > layer.pathZ && ![tile, ...(tile.upperPaths ?? [])].some(p => p.pathZ > layer.pathZ && p.pathZ <= f.z));
+    f.z > layer.pathZ && !pathLayers(tile).some(p => p.pathZ > layer.pathZ && p.pathZ <= f.z));
 }
 
 export interface SimulatedPathStep {
@@ -41,6 +63,10 @@ export interface TileBounds {
 }
 
 const SLOPE_DIAGONAL_FLAG = 0x10;
+/** The scenario's height limit, above the land (ConstructionClearance in OpenRCT2). */
+const HEIGHT_CAP_Z = 18 * HEIGHT_UNIT_Z;
+/** Construction rights allow building below ground, or from this far above it. */
+const RIGHTS_CLEARANCE_Z = 3 * HEIGHT_UNIT_Z;
 
 /** Object collisions only. Callers check land, water and ownership separately. */
 export function volumeFree(tile: TileSummary, lowZ: number, highZ: number): boolean {
@@ -88,6 +114,7 @@ export function effectiveGroundZ(t: TileSummary): number {
 export class TileGrid {
   readonly width: number;
   readonly height: number;
+  readonly construction?: ConstructionRules;
   private readonly tiles: TileSummary[];
   private readonly extraReachableKeys?: Set<string>;
   private cachedReachablePaths: TileSummary[] | null = null;
@@ -98,7 +125,7 @@ export class TileGrid {
     height: number,
     tiles: TileSummary[],
     extraReachableKeys?: Set<string>,
-    construction?: import("@neuro-coaster/protocol").ConstructionRules,
+    construction?: ConstructionRules,
   ) {
     this.construction = construction;
     this.width = width;
@@ -120,27 +147,14 @@ export class TileGrid {
     return grid;
   }
 
-  /**
-   * Overwrites the given tiles in place (an incremental refresh of a dirty
-   * rectangle) and drops derived caches. Returns the bounding rect touched.
-   */
-  applyTiles(tiles: TileSummary[]): TileRect | null {
-    let rect: TileRect | null = null;
+  /** Overwrites the given tiles in place and drops derived caches. */
+  applyTiles(tiles: TileSummary[]): void {
     for (const t of tiles) {
       if (!this.inBounds(t.x, t.y)) continue;
       this.tiles[t.y * this.width + t.x] = t;
-      rect = rect
-        ? {
-            x0: Math.min(rect.x0, t.x),
-            y0: Math.min(rect.y0, t.y),
-            x1: Math.max(rect.x1, t.x),
-            y1: Math.max(rect.y1, t.y),
-          }
-        : { x0: t.x, y0: t.y, x1: t.x, y1: t.y };
     }
     this.cachedReachablePaths = null;
     this.cachedOwnedBounds = undefined;
-    return rect;
   }
 
   /** Stacked non-surface elements on a tile with their Z extents (empty when none or unknown). */
@@ -168,12 +182,10 @@ export class TileGrid {
     return this.tiles[ty * this.width + tx];
   }
 
-  readonly construction?: import("@neuro-coaster/protocol").ConstructionRules;
-
   /** MapIsLocationOwned checks the base. ConstructionClearance checks the top against local land. */
   permits(tile: TileSummary, baseZ: number, clearanceZ: number): boolean {
-    if (this.construction?.heightCap && clearanceZ > tile.surfaceZ + 18 * 8) return false;
-    return tile.owned || (tile.hasRights && (baseZ < tile.surfaceZ || baseZ >= tile.surfaceZ + 3 * 8));
+    if (this.construction?.heightCap && clearanceZ > tile.surfaceZ + HEIGHT_CAP_Z) return false;
+    return tile.owned || (tile.hasRights && (baseZ < tile.surfaceZ || baseZ >= tile.surfaceZ + RIGHTS_CLEARANCE_Z));
   }
 
   isOwned(tx: number, ty: number): boolean {
@@ -200,19 +212,17 @@ export class TileGrid {
   }
 
   hasWallBetween(tx: number, ty: number, dir: number, edgeZ?: number): boolean {
-    const d = dir & 3;
-    const delta = DIR_DELTAS.find((x) => x.dir === d);
-    if (!delta) return false;
+    const { dx, dy, dir: side } = dirDelta(dir);
     // The compact edge mask describes the lowest path or the surface.
     // When routing at another level, check the actual wall on this edge.
-    const blocks = (t: TileSummary | undefined, side: number) => {
+    const blocks = (t: TileSummary | undefined, edge: number) => {
       if (!t) return false;
-      if (edgeZ === undefined || !t.walls?.length) return !!((t.wallEdges ?? 0) & (1 << side));
-      return t.walls.some(w => w.direction === side && w.z < edgeZ + CLEARANCE_Z &&
+      if (edgeZ === undefined || !t.walls?.length) return !!((t.wallEdges ?? 0) & (1 << edge));
+      return t.walls.some(w => w.direction === edge && w.z < edgeZ + CLEARANCE_Z &&
         (w.z >= edgeZ || !t.spans || t.spans.some(s =>
           s.kind === "wall" && s.baseZ === w.z && s.clearanceZ > edgeZ)));
     };
-    return blocks(this.get(tx, ty), d) || blocks(this.get(tx + delta.dx, ty + delta.dy), d ^ 2);
+    return blocks(this.get(tx, ty), side) || blocks(this.get(tx + dx, ty + dy), reverseDir(side));
   }
 
   getParkEntranceTile(): TileSummary | null {
@@ -226,55 +236,24 @@ export class TileGrid {
     if (this.cachedOwnedBounds !== undefined) {
       return this.cachedOwnedBounds;
     }
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const t of this.tiles) {
-      if (!t || !t.owned) continue;
-      if (t.x < minX) minX = t.x;
-      if (t.x > maxX) maxX = t.x;
-      if (t.y < minY) minY = t.y;
-      if (t.y > maxY) maxY = t.y;
-    }
-    this.cachedOwnedBounds =
-      Number.isFinite(minX) ? { minX, maxX, minY, maxY } : null;
+    const r = boundsOfTiles(this.tiles.filter((t) => t?.owned));
+    this.cachedOwnedBounds = r && { minX: r.x0, maxX: r.x1, minY: r.y0, maxY: r.y1 };
     return this.cachedOwnedBounds;
   }
 
   getActiveParkBounds(paddingTiles = 10): TileBounds | null {
     const owned = this.getOwnedBounds();
     if (!owned) return null;
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-
-    for (const p of this.getReachablePathTiles()) {
-      if (!p.owned) continue;
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
-    for (const t of this.tiles) {
-      if (!t || !t.owned) continue;
-      if (!t.hasTrack && !t.hasEntrance) continue;
-      if (t.x < minX) minX = t.x;
-      if (t.x > maxX) maxX = t.x;
-      if (t.y < minY) minY = t.y;
-      if (t.y > maxY) maxY = t.y;
-    }
-
-    if (!Number.isFinite(minX)) {
-      return owned;
-    }
+    const used = boundsOfTiles([
+      ...this.getReachablePathTiles().filter((p) => p.owned),
+      ...this.tiles.filter((t) => t?.owned && (t.hasTrack || t.hasEntrance)),
+    ], paddingTiles);
+    if (!used) return owned;
     return {
-      minX: Math.max(owned.minX, minX - paddingTiles),
-      maxX: Math.min(owned.maxX, maxX + paddingTiles),
-      minY: Math.max(owned.minY, minY - paddingTiles),
-      maxY: Math.min(owned.maxY, maxY + paddingTiles),
+      minX: Math.max(owned.minX, used.x0),
+      maxX: Math.min(owned.maxX, used.x1),
+      minY: Math.max(owned.minY, used.y0),
+      maxY: Math.min(owned.maxY, used.y1),
     };
   }
 
@@ -283,12 +262,12 @@ export class TileGrid {
     for (const gate of this.tiles) {
       if (!gate?.isParkEntrance) continue;
       const { x, y } = gate;
-      const z = gate.spans?.find(s => s.kind === "entrance")?.baseZ ?? gate.surfaceZ;
+      const z = gateZ(gate);
       for (const { dx, dy, dir } of DIR_DELTAS) {
         if (!this.get(x + dy, y + dx)?.isParkEntrance || !this.get(x - dy, y - dx)?.isParkEntrance) continue;
         const approach = this.get(x - dx, y - dy);
         if (!approach?.hasPath || approach.pathIsQueue || !(approach.pathEdges & (1 << dir)) ||
-            approach.pathZ + (approach.pathSlopeDir === dir ? LAND_STEP_Z : 0) !== z) continue;
+            pathEdgeZ(approach, dir) !== z) continue;
         if (this.get(x + dx, y + dy)?.owned) yield { x, y, z, dx, dy, dir };
       }
     }
@@ -312,7 +291,7 @@ export class TileGrid {
       return this.cachedReachablePaths;
     }
 
-    // The lowest deck can now be a queue in a tunnel. Walk the actual
+    // The lowest deck can be a queue in a tunnel. Walk the actual
     // connected decks so it cannot hide or falsely connect the midway above.
     const entrances: TileSummary[] = [];
     const levels = new Map<number, TileSummary[]>();
@@ -350,15 +329,14 @@ export class TileGrid {
       if (pe.hasPath && !pe.pathIsQueue) enqueue(pe);
       for (const { dx, dy, dir } of DIR_DELTAS) {
         if (this.hasWallBetween(pe.x, pe.y, dir)) continue;
-        const revDir = dir ^ 2;
+        const revDir = reverseDir(dir);
         for (const nb of at(pe.x + dx, pe.y + dy)) {
-          const edgeZ = nb.pathZ + (nb.pathSlopeDir === revDir ? LAND_STEP_Z : 0);
-          if (edgeZ === (pe.hasPath ? pe.pathZ : pe.spans?.find(s => s.kind === "entrance")?.baseZ ?? pe.surfaceZ) &&
+          if (pathEdgeZ(nb, revDir) === (pe.hasPath ? pe.pathZ : gateZ(pe)) &&
               (nb.pathEdges === 0 || (nb.pathEdges & (1 << revDir)))) enqueue(nb);
         }
       }
     }
-    const extra = (t: TileSummary) => this.extraReachableKeys?.has(`${t.x},${t.y},${t.pathZ}`);
+    const extra = (t: TileSummary) => this.extraReachableKeys?.has(deckKey(t));
     if (this.extraReachableKeys) {
       for (const t of allRegular) if (extra(t)) enqueue(t);
     }
@@ -369,9 +347,8 @@ export class TileGrid {
         for (const nb of at(cur.x + dx, cur.y + dy)) {
           if (visited.has(nb)) continue;
           if (extra(cur) || extra(nb)) {
-            if (!this.hasWallBetween(cur.x, cur.y, dir, cur.pathZ + (cur.pathSlopeDir === dir ? LAND_STEP_Z : 0)) &&
-                cur.pathZ + (cur.pathSlopeDir === dir ? LAND_STEP_Z : 0) ===
-                nb.pathZ + (nb.pathSlopeDir === (dir ^ 2) ? LAND_STEP_Z : 0)) enqueue(nb);
+            const edgeZ = pathEdgeZ(cur, dir);
+            if (!this.hasWallBetween(cur.x, cur.y, dir, edgeZ) && edgeZ === pathEdgeZ(nb, reverseDir(dir))) enqueue(nb);
           } else if (pathEdgesMeet(cur, nb, dir)) enqueue(nb);
         }
       }
@@ -455,7 +432,7 @@ export class TileGrid {
         cloned[idx] = { ...prev, ...layer, spans, hasPath: true };
       }
       if (!s.isQueue) {
-        nextExtra.add(`${s.x},${s.y},${s.z}`);
+        nextExtra.add(deckKey({ x: s.x, y: s.y, pathZ: s.z }));
       }
     }
     return new TileGrid(this.width, this.height, cloned, nextExtra, this.construction);

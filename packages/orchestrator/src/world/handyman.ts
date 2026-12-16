@@ -1,8 +1,13 @@
 import {
-  DIR_DELTAS, PERSISTENT_LITTER_TICKS,
+  DIR_DELTAS,
   HEAT_CELL_TILES,
+  HEIGHT_UNIT_Z,
+  LAND_STEP_Z,
+  PERSISTENT_LITTER_TICKS,
   RideType,
   TILE_SIZE,
+  manhattan,
+  pointKey,
   tileToWorld,
   worldToTile,
   type GuestsSummary,
@@ -13,11 +18,10 @@ import {
   type TileXY,
   type ZoneSummary,
 } from "@neuro-coaster/protocol";
-import { guestEdgeOpen, pathEdgesMeet, type TileGrid } from "./tile-grid.ts";
+import { inZone, sectorKey } from "./sectors.ts";
+import { guestEdgeOpen, pathEdgesMeet, pathLayers, type TileGrid } from "./tile-grid.ts";
 import type { StaffPatrolBox } from "./zones.ts";
 
-export const key = (p: TileXY) => p.x + "," + p.y;
-export const sameSector = (p: TileXY, z: ZoneSummary) => Math.floor(p.x / 16) === Math.floor(z.centerX / 16) && Math.floor(p.y / 16) === Math.floor(z.centerY / 16);
 export interface PathPoint extends TileXY {
   z: number;
   weight: number;
@@ -27,6 +31,8 @@ export interface PathPoint extends TileXY {
   layers?: Set<PathLayer>;
 }
 type Graph = Map<string, PathPoint>;
+/** A patrol may carry this much more than an even share before it is redrawn. */
+const WORKLOAD_TOLERANCE = 1.3;
 const load = (group: PathPoint[]) => group.reduce((sum, p) => sum + p.weight, 0);
 
 // Traverse individual path layers before projecting to OpenRCT2's two-dimensional patrol mask.
@@ -35,7 +41,7 @@ export function cleaningGraph(grid: TileGrid, rides: RideSummary[], guests?: Gue
   const queue: Array<{ p: PathPoint; layer: PathLayer }> = [];
   const seen = new Set<PathLayer>();
   function visit(x: number, y: number, layer: PathLayer) {
-    const id = key({ x, y });
+    const id = pointKey({ x, y });
     let p = graph.get(id);
     if (!p) {
       const tile = grid.get(x, y)!;
@@ -72,7 +78,7 @@ export function cleaningGraph(grid: TileGrid, rides: RideSummary[], guests?: Gue
       if (!ignoreBanners && !guestEdgeOpen(grid.get(p.x,p.y)!, layer, dir)) continue;
       const t = grid.get(p.x + dx, p.y + dy);
       if (!t?.hasPath || !(t.owned || t.hasRights)) continue;
-      for (const other of [t, ...(t.upperPaths ?? [])]) {
+      for (const other of pathLayers(t)) {
         if (!pathEdgesMeet(layer, other, dir)) continue;
         const next = visit(t.x, t.y, other);
         // Staff ignore signs, but only serve tiles guests can reach.
@@ -81,13 +87,13 @@ export function cleaningGraph(grid: TileGrid, rides: RideSummary[], guests?: Gue
       }
     }
   }
-  const heat = new Map(guests?.heatCells.map((c) => [key({ x: c.cellX, y: c.cellY }), c.count]));
+  const heat = new Map(guests?.heatCells.map((c) => [pointKey({ x: c.cellX, y: c.cellY }), c.count]));
   for (const p of graph.values()) {
-    const cell = key({ x: Math.floor(p.x / HEAT_CELL_TILES), y: Math.floor(p.y / HEAT_CELL_TILES) });
+    const cell = pointKey({ x: Math.floor(p.x / HEAT_CELL_TILES), y: Math.floor(p.y / HEAT_CELL_TILES) });
     p.weight += Math.min(4, (heat.get(cell) ?? 0) / 8);
   }
   for (const t of guests?.litter ?? []) {
-    const p = graph.get(key(t));
+    const p = graph.get(pointKey(t));
     if (p) p.weight += (t.observedTicks ?? 0) >= PERSISTENT_LITTER_TICKS ? 12 : 6;
   }
   for (const ride of rides) {
@@ -97,7 +103,7 @@ export function cleaningGraph(grid: TileGrid, rides: RideSummary[], guests?: Gue
       const source = food ? st : (st.exit ?? st);
       for (let dx = -3; dx <= 3; dx++)
         for (let dy = -3; dy <= 3; dy++) {
-          const p = graph.get(key({ x: worldToTile(source.x) + dx, y: worldToTile(source.y) + dy }));
+          const p = graph.get(pointKey({ x: worldToTile(source.x) + dx, y: worldToTile(source.y) + dy }));
           if (p) p.weight += Math.max(0, 4 - Math.abs(dx) - Math.abs(dy));
         }
     }
@@ -168,11 +174,7 @@ function split(group: PathPoint[], count: number): PathPoint[][] {
 
 export function zonePaths(graph: Graph, zone: ZoneSummary) {
   const groups = components(
-    [...graph.values()].filter(
-      (p) =>
-        Math.floor(p.x / 16) === Math.floor(zone.centerX / 16) &&
-        Math.floor(p.y / 16) === Math.floor(zone.centerY / 16),
-    ),
+    [...graph.values()].filter((p) => inZone(p, zone)),
   );
   const area = groups.find((g) => g.length >= 2);
   if (area) return area;
@@ -194,7 +196,7 @@ export function connect(graph: Graph, from: PathPoint[], to: PathPoint[]): PathP
       return [...result];
     }
     for (const n of p.adjacent)
-      if (!visited.has(n) && graph.has(key(n))) {
+      if (!visited.has(n) && graph.has(pointKey(n))) {
         visited.add(n);
         queue.push(n);
         parent.set(n, p);
@@ -226,13 +228,13 @@ export function extendPatrols(graph: Graph, staff: StaffSummary[]) {
   const remaining = new Set(graph.values());
   for (const s of cleaners) {
     if (s.patrolMode !== "manual") continue;
-    for (const t of s.patrol ?? []) remaining.delete(graph.get(key(t))!);
+    for (const t of s.patrol ?? []) remaining.delete(graph.get(pointKey(t))!);
   }
   const plans = new Map<number, PathPoint[]>();
   const frontier: Array<[PathPoint, PathPoint[]]> = [];
   for (const s of cleaners) {
     if (s.patrolMode && s.patrolMode !== "auto") continue;
-    const area = (s.patrol ?? []).flatMap(t => graph.get(key(t)) ?? []);
+    const area = (s.patrol ?? []).flatMap(t => graph.get(pointKey(t)) ?? []);
     if (area.length < 2 || components(area).length !== 1) return;
     for (const p of area) {
       if (!remaining.delete(p)) return;
@@ -263,16 +265,16 @@ function localPatrols(graph: Graph, cleaners: StaffSummary[], workers: StaffSumm
     const [first, second] = split(route, 2);
     if (!second) return;
     const worker = workers.find(s => s.id === id)!;
-    const here = key({ x: worldToTile(worker.x), y: worldToTile(worker.y) });
-    const keepSecond = second.some(p => key(p) === here);
+    const here = pointKey({ x: worldToTile(worker.x), y: worldToTile(worker.y) });
+    const keepSecond = second.some(p => pointKey(p) === here);
     plans.set(id, keepSecond ? second : first);
     plans.set(hire.id, keepSecond ? first : second);
   }
-  // Same workload tolerance as the full planner. Retain its fallback for
-  // bottlenecks, shared connectors, disconnected paths and large imbalances.
+  // Leave uneven results to the full planner. It handles bottlenecks, shared
+  // connectors, disconnected paths and large imbalances.
   const weights = [...plans.values()].map(load);
   const average = weights.reduce((a, b) => a + b, 0) / weights.length;
-  return weights.every(w => w <= 1.3 * average) ? plans : undefined;
+  return weights.every(w => w <= WORKLOAD_TOLERANCE * average) ? plans : undefined;
 }
 
 export function planHandymen(graph: Graph, staff: StaffSummary[]) {
@@ -282,8 +284,8 @@ export function planHandymen(graph: Graph, staff: StaffSummary[]) {
   if (!workers.length) return plans;
   const local = localPatrols(graph, cleaners, workers);
   if (local) return local;
-  const reserved = new Set(cleaners.filter((s) => s.patrolMode === "manual").flatMap((s) => s.patrol?.map(key) ?? []));
-  const groups = components([...graph.values()].filter((p) => !reserved.has(key(p))));
+  const reserved = new Set(cleaners.filter((s) => s.patrolMode === "manual").flatMap((s) => s.patrol?.map(pointKey) ?? []));
+  const groups = components([...graph.values()].filter((p) => !reserved.has(pointKey(p))));
   // Keep only the connectors needed to traverse a pinned area. If isolated
   // islands outnumber workers, prioritize workload and report uncovered tiles.
   while (groups.length > workers.length) {
@@ -300,7 +302,7 @@ export function planHandymen(graph: Graph, staff: StaffSummary[]) {
   // redivide the connected network. Charge for all shared walking distance.
   const score = (areas: PathPoint[][]) => Math.max(0, ...areas.map(load)) + load(areas.flat());
   if (reserved.size && groups.length > 1 && Math.max(...territories.map(load)) >
-      1.3 * load(territories.flat()) / workers.length) {
+      WORKLOAD_TOLERANCE * load(territories.flat()) / workers.length) {
     const pool = [...groups];
     while (pool.length > 1) {
       const tail = pool.pop()!;
@@ -309,7 +311,7 @@ export function planHandymen(graph: Graph, staff: StaffSummary[]) {
         if (!route) return [];
         const ends = new Set([...g, ...tail]);
         const bridge = route.filter(p => !ends.has(p));
-        return bridge.every(p => reserved.has(key(p))) ? [{ i, route, cost: load(bridge) }] : [];
+        return bridge.every(p => reserved.has(pointKey(p))) ? [{ i, route, cost: load(bridge) }] : [];
       }).sort((a,b) => a.cost - b.cost);
       if (!routes.length) break;
       pool[routes[0].i] = routes[0].route;
@@ -322,12 +324,12 @@ export function planHandymen(graph: Graph, staff: StaffSummary[]) {
   for (const g of territories) {
     if (g.length === 1 && g[0].adjacent.length) g.push(g[0].adjacent[0]);
   }
-  const previous = workers.map((s) => (s.patrol ?? []).flatMap((t) => graph.get(key(t)) ?? []));
+  const previous = workers.map((s) => (s.patrol ?? []).flatMap((t) => graph.get(pointKey(t)) ?? []));
   const total = territories.reduce((sum, g) => sum + load(g), 0);
   // Leave balanced, connected patrols alone as crowds move between heat cells.
   const oldTiles = new Set(previous.flat());
   if (
-    previous.every((g) => g.length >= 2 && components(g).length === 1 && load(g) <= (1.3 * total) / workers.length) &&
+    previous.every((g) => g.length >= 2 && components(g).length === 1 && load(g) <= (WORKLOAD_TOLERANCE * total) / workers.length) &&
     oldTiles.size === previous.flat().length &&
     oldTiles.size === territories.flat().length &&
     territories.every((g) => g.every((t) => oldTiles.has(t)))
@@ -336,15 +338,15 @@ export function planHandymen(graph: Graph, staff: StaffSummary[]) {
   }
   const pairs = workers
     .flatMap((s) => {
-      const prev = new Set(s.patrol?.map(key));
+      const prev = new Set(s.patrol?.map(pointKey));
       return territories
         .filter((g) => g.length >= 2)
         .map((g) => ({
           s,
           g,
-          overlap: g.filter((p) => prev.has(key(p))).length,
+          overlap: g.filter((p) => prev.has(pointKey(p))).length,
           distance: g.reduce(
-            (d, p) => Math.min(d, Math.abs(p.x - worldToTile(s.x)) + Math.abs(p.y - worldToTile(s.y))),
+            (d, p) => Math.min(d, manhattan(p, { x: worldToTile(s.x), y: worldToTile(s.y) })),
             Infinity,
           ),
         }));
@@ -388,17 +390,16 @@ export function cleaningCoverage(graph: Graph, staff: StaffSummary[], zones: Zon
   const assigned = new Map<string, number>();
   for (const s of staff) {
     if (s.staffType !== "handyman") continue;
-    for (const p of s.patrol ?? []) assigned.set(key(p), (assigned.get(key(p)) ?? 0) + 1);
+    for (const p of s.patrol ?? []) assigned.set(pointKey(p), (assigned.get(pointKey(p)) ?? 0) + 1);
   }
-  const sector = (x: number, y: number) => key({ x: Math.floor(x / 16), y: Math.floor(y / 16) });
-  const byZone = new Map(zones.map((z) => [sector(z.centerX, z.centerY), { id: z.id, missing: 0, weight: 0 }]));
+  const byZone = new Map(zones.map((z) => [sectorKey(z.centerX, z.centerY), { id: z.id, missing: 0, weight: 0 }]));
   let covered = 0,
     overlap = 0;
   for (const p of graph.values()) {
-    const count = assigned.get(key(p)) ?? 0;
+    const count = assigned.get(pointKey(p)) ?? 0;
     if (count) covered++;
     if (count > 1) overlap++;
-    const z = byZone.get(sector(p.x, p.y));
+    const z = byZone.get(sectorKey(p.x, p.y));
     if (!z) continue;
     if (!count) z.missing++;
     z.weight += p.weight / Math.max(1, count);
@@ -414,7 +415,7 @@ export function litterLayer(grid: TileGrid, p: LitterSummary) {
   const t = grid.get(p.x, p.y);
   const z = p.z;
   if (!t?.hasPath || z === undefined) return;
-  return [t, ...(t.upperPaths ?? [])].find(l => z >= l.pathZ && z < l.pathZ + (l.pathSlopeDir === null ? 8 : 16));
+  return pathLayers(t).find(l => z >= l.pathZ && z < l.pathZ + (l.pathSlopeDir === null ? HEIGHT_UNIT_Z : LAND_STEP_Z));
 }
 
 /** Separate physical access from zone coverage. A sweeper can cross guest signs. */
@@ -429,9 +430,9 @@ export function litterAccess(grid: TileGrid, guests: GuestsSummary, zones: ZoneS
       offPath++;
       continue;
     }
-    if (graph.get(key(p))?.layers?.has(path)) continue;
+    if (graph.get(pointKey(p))?.layers?.has(path)) continue;
     isolated++;
-    const zone = zones.find(a => sameSector(p, a));
+    const zone = zones.find(a => inZone(p, a));
     if (zone) areas.set(zone.id, (areas.get(zone.id) ?? 0) + 1);
   }
   const zonesByCount = [...areas].sort((a,b) => b[1] - a[1]).slice(0,4)

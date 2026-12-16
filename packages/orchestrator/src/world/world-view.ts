@@ -6,6 +6,8 @@ import type {
   StaffSummary,
 } from "@neuro-coaster/protocol";
 import type { ParkAnalysis } from "./analyzer.ts";
+import type { CleaningHistory } from "./cleaning-history.ts";
+import type { cleaningCoverage } from "./handyman.ts";
 
 /**
  * The park as read at one moment: what the game reports plus what the
@@ -25,8 +27,8 @@ export interface DirectorWorldView {
   overdueTests?: number[];
   litterAccess?: string;
   pathWarning?: string;
-  sanitation?: ReturnType<import("./cleaning-history.ts").CleaningHistory["report"]>;
-  cleaning?: ReturnType<typeof import("./handyman.ts").cleaningCoverage>;
+  sanitation?: ReturnType<CleaningHistory["report"]>;
+  cleaning?: ReturnType<typeof cleaningCoverage>;
   /** Scenario-unlocked scenery style keys accepted by `decorate_area` (sorted, `"auto"` first). */
   availableSceneryStyles?: string[];
 }

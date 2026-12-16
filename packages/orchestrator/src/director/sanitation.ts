@@ -1,6 +1,6 @@
+import { pointKey } from "@neuro-coaster/protocol";
 import type { StaffSummary } from "@neuro-coaster/protocol";
 import type { DirectorWorldView } from "../world/world-view.ts";
-import { key } from "../world/handyman.ts";
 
 export const LITTER_WARNING = 40;
 
@@ -43,9 +43,9 @@ export function rebalanceSummary(before: StaffSummary[], after: StaffSummary[]) 
   for (const s of automatic) {
     const current = after.find(a => a.id === s.id);
     if (!current) { changes.push("#" + s.id + " unavailable"); continue; }
-    const old = new Set(s.patrol?.map(key));
+    const old = new Set(s.patrol?.map(pointKey));
     const tiles = current.patrol ?? [];
-    if (old.size !== tiles.length || tiles.some(p => !old.has(key(p)))) {
+    if (old.size !== tiles.length || tiles.some(p => !old.has(pointKey(p)))) {
       changes.push("#" + s.id + " " + (old.size === tiles.length ? "rerouted" : old.size + " → " + tiles.length + " tiles"));
     }
   }

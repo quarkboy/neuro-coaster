@@ -4,6 +4,7 @@ import { reconnect, removeSection } from "./path-edits.ts";
 import { exitLinks, reconnections } from "../../solver/path-reconnect.ts";
 import { planRemoval } from "../../solver/path-removal.ts";
 import {
+  TICKS_PER_WEEK,
   describeEngineError,
   tileToWorld,
   type GuestsSummary,
@@ -101,7 +102,6 @@ function matches(f: SceneryFeature, saved: SceneryFeature) {
   );
 }
 
-const WEEK = 4096;
 
 /** Recheck only the affected cells and signs on routine park refreshes. */
 export function pathWarning(
@@ -122,7 +122,7 @@ export function pathWarning(
       history.delete(id);
       continue;
     }
-    if (tick - closure.tick >= WEEK && worsened(closure.before, observePaths(guests, closure.cells)))
+    if (tick - closure.tick >= TICKS_PER_WEEK && worsened(closure.before, observePaths(guests, closure.cells)))
       return "Navigation complaints increased since closure " + id + ". Inspect paths and consider reopening.";
   }
 }
@@ -153,7 +153,7 @@ export async function listPaths(ctx: LiveContext, history: PathHistory) {
       history.delete(id);
       continue;
     }
-    const weeks = Math.floor((snap.date.ticksElapsed - record.tick) / WEEK);
+    const weeks = Math.floor((snap.date.ticksElapsed - record.tick) / TICKS_PER_WEEK);
     const removable = weeks ? (planRemoval(grid, rides, id, record.signs)?.length ?? 0) : 0;
     closures.push({ id, ...record, weeks, removable });
   }

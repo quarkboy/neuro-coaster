@@ -1,8 +1,9 @@
 import {
-  DIR_DELTAS, HEAT_CELL_TILES, LAND_STEP_Z, worldToTile, type RideSummary, type SceneryFeature, type TileSummary, type TileXY,
+  DIR_DELTAS, HEAT_CELL_TILES, pointKey, worldToTile, type RideSummary, type SceneryFeature, type TileSummary, type TileXY,
 } from "@neuro-coaster/protocol";
-import { cleaningGraph, key } from "./handyman.ts";
-import { guestEdgeOpen, pathEdgesMeet, type TileGrid } from "./tile-grid.ts";
+import { cleaningGraph } from "./handyman.ts";
+import { fnv1a } from "./hash.ts";
+import { deckKey, gateZ, guestEdgeOpen, pathEdgeZ, pathEdgesMeet, pathLayers, type TileGrid } from "./tile-grid.ts";
 
 export type Gate = TileXY & { z: number; direction: number };
 type Detour = {
@@ -46,7 +47,7 @@ export function pathAccess(grid: TileGrid, rides: RideSummary[], pending: Scener
   for (const path of grid.getReachablePathTiles(true)) {
     const p: Node = { path, adjacent: [], outgoing: new Set() };
     paths.push(p);
-    const k = key(path);
+    const k = pointKey(path);
     levels.set(k, [...levels.get(k) ?? [], p]);
   }
   const roots: Node[] = [];
@@ -57,24 +58,23 @@ export function pathAccess(grid: TileGrid, rides: RideSummary[], pending: Scener
   for (const ride of rides) for (const s of ride.stations) {
     const huts = [s.entrance, s.exit];
     for (const point of huts.some(Boolean) ? huts : [s]) {
-      if (point) accessPoints.add(key({ x: worldToTile(point.x), y: worldToTile(point.y) }));
+      if (point) accessPoints.add(pointKey({ x: worldToTile(point.x), y: worldToTile(point.y) }));
     }
   }
   for (const p of paths) {
     const t = p.path;
     const tile = grid.get(t.x,t.y)!;
     if (t.isParkEntrance) roots.push(p);
-    if (!t.owned || t.hasEntrance || accessPoints.has(key(t)) || t.upperPaths?.length) destinations.add(p);
+    if (!t.owned || t.hasEntrance || accessPoints.has(pointKey(t)) || t.upperPaths?.length) destinations.add(p);
     for (const {dx,dy,dir} of DIR_DELTAS) {
       const n = grid.get(t.x+dx,t.y+dy);
       if (!n) continue;
       if (n.isParkEntrance && !grid.hasWallBetween(t.x,t.y,dir) &&
           (!t.pathEdges || t.pathEdges & (1 << dir)) &&
-          t.pathZ + (t.pathSlopeDir === dir ? LAND_STEP_Z : 0) ===
-          (n.hasPath ? n.pathZ : n.spans?.find(s=>s.kind==="entrance")?.baseZ ?? n.surfaceZ)) roots.push(p);
-      if (n.hasEntrance || accessPoints.has(key(n)) || (n.hasPath && [n,...n.upperPaths ?? []].some(l =>
+          pathEdgeZ(t, dir) === (n.hasPath ? n.pathZ : gateZ(n))) roots.push(p);
+      if (n.hasEntrance || accessPoints.has(pointKey(n)) || (n.hasPath && pathLayers(n).some(l =>
           l.pathIsQueue && pathEdgesMeet(t,l,dir)))) destinations.add(p);
-      for (const other of levels.get(key(n)) ?? []) {
+      for (const other of levels.get(pointKey(n)) ?? []) {
         if (!pathEdgesMeet(t,other.path,dir)) continue;
         p.adjacent.push(other);
         if (guestEdgeOpen(tile,t,dir)) p.outgoing.add(other);
@@ -96,7 +96,7 @@ export function pathAccess(grid: TileGrid, rides: RideSummary[], pending: Scener
     const distance = parent ? steps.get(parent)!+1 : 0;
     steps.set(p,distance);
     if (forward.has(p) && !p.path.upperPaths?.length && distance === physicalSteps.get(p))
-      exitSteps.set(key(p.path),distance);
+      exitSteps.set(pointKey(p.path),distance);
   }
   const core = new Set(roots);
   for (const p of forward.keys()) {
@@ -144,10 +144,8 @@ export function pathAccess(grid: TileGrid, rides: RideSummary[], pending: Scener
     const cells = [...new Set([...branch.keys()].map(({path}) =>
       Math.floor(path.x / HEAT_CELL_TILES) + "," + Math.floor(path.y / HEAT_CELL_TILES)))];
     const signature = gates.map(g => [g.x,g.y,g.z,g.direction].join("-")).sort().join("_") + ":" +
-      [...branch.keys()].map(n=>key(n.path)+","+n.path.pathZ).sort().join("_");
-    let hash = 2166136261;
-    for (const c of signature) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
-    const id = "D" + (hash >>> 0).toString(36);
+      [...branch.keys()].map(n=>deckKey(n.path)).sort().join("_");
+    const id = "D" + fnv1a(signature).toString(36);
     const kind = gates.length === 1 ? "branch" : gates.length === 2 && !deadEnds ? "loop" : "district";
     const tiles = [...branch.keys()].map(({path}) => ({ x: path.x, y: path.y, z: path.pathZ }));
     detours.push({ id, count: branch.size, gates, cells, kind, junctions, deadEnds, tiles });

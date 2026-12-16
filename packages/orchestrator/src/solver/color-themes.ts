@@ -4,6 +4,7 @@ import {
   type EngineActionCall,
   type TileXY,
 } from "@neuro-coaster/protocol";
+import { fnv1a } from "../world/hash.ts";
 import type { BuildStep } from "./build-plan.ts";
 
 export const COLOR_THEMES = ["classic", "neon", "pastel", "goth", "wood", "random"] as const;
@@ -98,10 +99,7 @@ function pickDistinct(pool: readonly number[], used: Set<number>, rng: () => num
  * gives the same sequence (FNV-1a to start, mulberry32 to continue).
  */
 function seededRng(seed: string): () => number {
-  let state = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    state = Math.imul(state ^ seed.charCodeAt(i), 16777619);
-  }
+  let state = fnv1a(seed);
   return () => {
     state = (state + 0x6d2b79f5) | 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);

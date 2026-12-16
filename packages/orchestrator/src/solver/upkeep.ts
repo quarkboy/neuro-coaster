@@ -1,4 +1,5 @@
 import {
+  pointKey,
   identifierStem,
   pathAdditionKind,
   manhattan,
@@ -12,11 +13,12 @@ import {
   type PathAdditionKind,
 } from "@neuro-coaster/protocol";
 import type { DirectorWorldView } from "../world/world-view.ts";
-import { cleaningGraph, key as pathKey } from "../world/handyman.ts";
-import type { TileGrid } from "../world/tile-grid.ts";
+import { cleaningGraph } from "../world/handyman.ts";
+import { pathLayers, type TileGrid } from "../world/tile-grid.ts";
 import { areaStep, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
 import { furnishingDemand, queueKey, walkPaths, type PathSite } from "./furnishing-demand.ts";
 import type { BuildStep } from "./build-plan.ts";
+import type { DecorateDensity } from "./scenery.ts";
 
 export const FURNISH_TARGET_TYPES = ["ride", "zone", "whole_park"] as const;
 export type FurnishTargetType = (typeof FURNISH_TARGET_TYPES)[number];
@@ -43,7 +45,7 @@ export interface FurnishOptions {
   item: FurnishItemKind;
   priority?: FurnishPriority;
   style?: (typeof FURNISH_STYLES)[number];
-  density?: import("./scenery.ts").DecorateDensity;
+  density?: DecorateDensity;
   mode?: (typeof FURNISH_MODES)[number];
 }
 
@@ -269,12 +271,12 @@ export function planFurnishArea(
   const spacing = SPACING[opts.density ?? "medium"];
   const paths = grid.getPathTiles();
   const active = mode === "add" && !repair && grid.getParkEntranceTile() ? cleaningGraph(grid, []) : undefined;
-  const accessible = (tile: TileXY, layer: PathLayer) => !active || active.get(pathKey(tile))?.layers?.has(layer);
+  const accessible = (tile: TileXY, layer: PathLayer) => !active || active.get(pointKey(tile))?.layers?.has(layer);
   const frequency = new Map<number, number>();
   if (!opts.style || opts.style === "auto") {
     for (const tile of paths) {
       if (!tile.owned || !inScope(tile, scope)) continue;
-      for (const layer of [tile, ...(tile.upperPaths ?? [])]) {
+      for (const layer of pathLayers(tile)) {
         if (!accessible(tile, layer)) continue;
         const id = layer.pathAdditionIndex;
         if (id !== undefined) frequency.set(id, (frequency.get(id) ?? 0) + 1);
@@ -295,7 +297,7 @@ export function planFurnishArea(
   const pathTiles: PathSite[] = [];
   const lengths = new Map<string, number>();
   for (const tile of paths) {
-    for (const layer of [tile, ...(tile.upperPaths ?? [])]) {
+    for (const layer of pathLayers(tile)) {
       if (!accessible(tile, layer)) continue;
       const site = { x: tile.x, y: tile.y, layer };
       const index = layer.pathAdditionIndex;

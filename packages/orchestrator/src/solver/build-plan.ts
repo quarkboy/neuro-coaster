@@ -5,6 +5,8 @@ import {
   type TileXY,
 } from "@neuro-coaster/protocol";
 import { buildRideAppearanceSteps, siteColorSeed, type ColorTheme } from "./color-themes.ts";
+import type { Diversion } from "./path-diversion.ts";
+import type { TrackHead } from "./track-walker.ts";
 
 /**
  * A build expressed as data: the ordered `GameAction`s that realise it, each
@@ -35,7 +37,7 @@ export type BuildStepKind =
 export interface BuildStep {
   kind: BuildStepKind;
   /** Native demolition must be at this draft's open end before it can remove the preceding piece. */
-  undoHead?: import("./track-walker.ts").TrackHead & { rideId: number };
+  undoHead?: TrackHead & { rideId: number };
   /** Tile the step happens on; absent for steps with no location (price, name, open). */
   tile?: TileXY;
   /** World Z of the step, when it has a location. */
@@ -48,7 +50,7 @@ export interface BuildStep {
 export type BuildPlanKind = "stall" | "flat_ride" | "td6_coaster" | "custom_ride" | "transport_ride" | "path";
 
 export interface BuildPlan {
-  diversion?: import("./path-diversion.ts").Diversion;
+  diversion?: Diversion;
   kind: BuildPlanKind;
   /** Default display name (ride object or track design name). */
   label: string;

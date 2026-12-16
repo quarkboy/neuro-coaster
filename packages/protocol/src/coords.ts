@@ -13,6 +13,8 @@
  */
 
 export const TILE_SIZE = 32;
+/** One engine height unit (`kCoordsZStep`), in world Z units. */
+export const HEIGHT_UNIT_Z = 8;
 /** Height of one land step / footpath slope rise, in world Z units. */
 export const LAND_STEP_Z = 16;
 /** Vertical clearance a footpath or track piece occupies, in world Z units. */
@@ -56,6 +58,11 @@ export function worldToTile(world: number): number {
 
 export function tileKey(x: number, y: number): string {
   return `${x},${y}`;
+}
+
+/** `tileKey` for a point. */
+export function pointKey(p: TileXY): string {
+  return tileKey(p.x, p.y);
 }
 
 export function manhattan(a: TileXY, b: TileXY): number {

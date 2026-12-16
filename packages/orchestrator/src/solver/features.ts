@@ -1,4 +1,4 @@
-import { DIR_DELTAS, manhattan, rotateXY, tileKey, tileToWorld, type EngineActionCall,
+import { pointKey, DIR_DELTAS, manhattan, rotateXY, tileToWorld, type EngineActionCall,
   type LoadedObjectSummary, type SceneryFeature, type TileSummary, type TileXY } from "@neuro-coaster/protocol";
 import type { TileGrid } from "../world/tile-grid.ts";
 import { areaStep, emptyAreaPlan } from "./area-plan.ts";
@@ -9,7 +9,6 @@ import { spareBuildSite, type sceneryContext } from "./scenery-context.ts";
 export const featureStyles = ["landmarks", "buildings", "signs", "banners"] as const;
 type Options = Parameters<typeof planDecorateArea>[4];
 type Colours = { primaryColour: number; secondaryColour: number; tertiaryColour: number };
-const id = (t: TileXY) => tileKey(t.x, t.y);
 
 export function featureCategory(o: LoadedObjectSummary) {
   if (o.flags === undefined) return;
@@ -62,13 +61,13 @@ export function planFeatures(grid: TileGrid, scope: AreaScope, opts: Options, st
   for (const a of anchors) for (let x = -radius; x <= radius; x++) {
     for (let y = -radius + Math.abs(x); y <= radius - Math.abs(x); y++) {
       const t = grid.get(a.x + x, a.y + y);
-      if (t?.owned) area.set(id(t), t);
+      if (t?.owned) area.set(pointKey(t), t);
     }
   }
   const tiles = [...area.values()];
   const existing = tiles.flatMap(t => t.features ?? []);
   const lookup = (f: SceneryFeature) => objects.find(o => o.type === f.type && o.index === f.object);
-  const reserved = (t: TileXY) => context.keepClear.has(id(t));
+  const reserved = (t: TileXY) => context.keepClear.has(pointKey(t));
   const add = (at: TileXY, z: number, call: EngineActionCall, points: TileXY[]) => {
     if (opts.accept && !opts.accept(call)) return false;
     if (!result.steps.length) {
@@ -125,13 +124,13 @@ export function planFeatures(grid: TileGrid, scope: AreaScope, opts: Options, st
   // Keep the last available side of ordinary paths clear, even when several
   // parts of a building touch the same path or another placement in this job.
   function blocksPath(points: TileXY[]) {
-    const used = new Set(points.map(id));
+    const used = new Set(points.map(pointKey));
     return points.some(p => DIR_DELTAS.some(({ dx, dy, dir }) => {
       const n = grid.get(p.x + dx, p.y + dy);
       if (!n?.hasPath || n.pathIsQueue || grid.hasWallBetween(p.x, p.y, dir)) return false;
       return !DIR_DELTAS.some(d => {
         const other = grid.get(n.x + d.dx, n.y + d.dy);
-        return other?.owned && clear(other) && !used.has(id(other)) && !occupied.has(id(other)) &&
+        return other?.owned && clear(other) && !used.has(pointKey(other)) && !occupied.has(pointKey(other)) &&
           !grid.hasWallBetween(n.x, n.y, d.dir);
       });
     }));
@@ -141,7 +140,7 @@ export function planFeatures(grid: TileGrid, scope: AreaScope, opts: Options, st
   const rank = (o: LoadedObjectSummary) => (opts.colorTheme && !featurePaint(o) ? 10000 : 0) +
     (o.type === "wall" ? 500 : 0) + Math.abs((o.footprint?.length ?? 1) - (signs ? 2 : 4)) * 100 + (o.price ?? 0) / 100;
   pool.sort((a, b) => rank(a) - rank(b));
-  const sites = tiles.filter(t => !keep.has(id(t)) && (style === "banners" ?
+  const sites = tiles.filter(t => !keep.has(pointKey(t)) && (style === "banners" ?
     t.hasPath && (!t.pathIsQueue || scope.kind !== "ride" || t.queueRideId === opts.targetId) &&
     t.pathSlopeDir === null && !t.hasEntrance && !t.isParkEntrance && !t.upperPaths?.length &&
     !t.spans?.some(s => s.kind !== "path") : clear(t))).map(t => {
@@ -172,7 +171,7 @@ export function planFeatures(grid: TileGrid, scope: AreaScope, opts: Options, st
       } else if (o.type === "wall") {
         // A sign may stand back from a narrow walkway if guests can see it.
         const edge = path?.dir ?? sight;
-        if (edge === undefined || occupied.has(id(t)) || blocksPath([t])) continue;
+        if (edge === undefined || occupied.has(pointKey(t)) || blocksPath([t])) continue;
         const d = DIR_DELTAS[edge]!;
         const n = grid.get(t.x + d.dx, t.y + d.dy);
         if (!n?.owned || n.hasEntrance || n.isParkEntrance || reserved(n) || n.hasTrack ||
@@ -184,17 +183,17 @@ export function planFeatures(grid: TileGrid, scope: AreaScope, opts: Options, st
           const direction = (facing + turn) & 3;
           const points = footprint(t, o, direction);
           if (points.some(p => {
-            const tile = area.get(id(p));
-            return !tile || !clear(tile) || tile.surfaceZ !== t.surfaceZ || occupied.has(id(p)) || keep.has(id(p));
+            const tile = area.get(pointKey(p));
+            return !tile || !clear(tile) || tile.surfaceZ !== t.surfaceZ || occupied.has(pointKey(p)) || keep.has(pointKey(p));
           }) || blocksPath(points)) continue;
           accepted = add(t, t.surfaceZ, { action: "largesceneryplace",
             args: { ...xy, z: 0, direction, object: o.index, ...colours } }, points);
-          if (accepted) { for (const p of points) occupied.add(id(p)); break; }
+          if (accepted) { for (const p of points) occupied.add(pointKey(p)); break; }
         }
       }
       if (accepted) break;
     }
-    if (accepted) { occupied.add(id(t)); chosen.push(t); left--; }
+    if (accepted) { occupied.add(pointKey(t)); chosen.push(t); left--; }
   }
   return result;
 }

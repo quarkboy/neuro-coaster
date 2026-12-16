@@ -5,12 +5,12 @@ import {
   type RideSummary,
   type TileSummary,
 } from "@neuro-coaster/protocol";
-import { deckKey, findBypass, missingPaths, removable, type Diversion } from "../../solver/path-diversion.ts";
+import { findBypass, missingPaths, removable, type Diversion } from "../../solver/path-diversion.ts";
 import { returnPaths, rideAccess } from "../../solver/ride-operations.ts";
 import { pathSteps } from "../../solver/track-steps.ts";
 import { pathToSimulatedSteps, type PlannedPathTile } from "../../solver/pathfinder.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
-import type { TileGrid } from "../../world/tile-grid.ts";
+import { deckKey, type TileGrid } from "../../world/tile-grid.ts";
 import type { LiveContext } from "./context.ts";
 import { guarded } from "./path-edits.ts";
 import { requestPatrols } from "./patrols.ts";

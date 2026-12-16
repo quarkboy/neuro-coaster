@@ -1,5 +1,5 @@
 import { PERSISTENT_LITTER_TICKS, worldToTile } from "@neuro-coaster/protocol";
-import { sameSector } from "../world/handyman.ts";
+import { inZone } from "../world/sectors.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import type { DirectorEngine } from "./engine.ts";
 import { WorkYielded } from "./live/work.ts";
@@ -93,7 +93,7 @@ export class Maintenance {
       h.id === z.id && (h.old ?? 0) >= 6));
     const worker = world.staff.find(s => s.staffType === "handyman" && s.patrolMode === "roam" &&
       !s.patrol?.length && (s.orders & 1) && s.x >= 0 &&
-      !busy.some(z => sameSector({ x: worldToTile(s.x), y: worldToTile(s.y) }, z)));
+      !busy.some(z => inZone({ x: worldToTile(s.x), y: worldToTile(s.y) }, z)));
     if (worker) return { worker, zone };
   }
 

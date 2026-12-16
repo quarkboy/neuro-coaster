@@ -6,8 +6,9 @@ import { cleanLitter } from "./cleanup.ts";
 import { markAction } from "../action-timing.ts";
 import { moveStaff, paint, rectangle, rebalanceStaffPatrolZones, requestPatrols } from "./patrols.ts";
 export { rebalanceStaffPatrolZones };
-import { planHandymen, cleaningCoverage, cleaningGraph, zonePaths, connect, key } from "../../world/handyman.ts";
+import { planHandymen, cleaningCoverage, cleaningGraph, zonePaths, connect } from "../../world/handyman.ts";
 import {
+  pointKey,
   AdCampaignType,
   ENTERTAINER_COSTUMES,
   ParkParameter,
@@ -245,7 +246,7 @@ async function changeStaff(
     if ((mode === "manual") !== !!targetZone)
       return { ok: false, message: "Assign and expand require a zone. Clear and auto take no zone." };
     if (opts.action === "expand_patrol" && graph) {
-      const prev = (member.patrol ?? []).flatMap((p) => graph.get(key(p)) ?? []);
+      const prev = (member.patrol ?? []).flatMap((p) => graph.get(pointKey(p)) ?? []);
       const joined = prev.length ? connect(graph, prev, paths) : paths;
       if (!joined) return { ok: false, message: "No walking route connects these patrols." };
       paths = joined;

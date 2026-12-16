@@ -1,6 +1,6 @@
-import { DIR_DELTAS, tileKey, type RideSummary } from "@neuro-coaster/protocol";
+import { CLEARANCE_Z, DIR_DELTAS, LAND_STEP_Z, manhattan, tileKey, type RideSummary } from "@neuro-coaster/protocol";
 import { doorstep, rideAccess } from "./ride-operations.ts";
-import { pathEdgesMeet, type TileGrid } from "../world/tile-grid.ts";
+import { deckKey, pathEdgesMeet, pathLayers, type TileGrid } from "../world/tile-grid.ts";
 import { findPath, findQueue, type PlannedPathTile } from "./pathfinder.ts";
 import { queueTarget } from "./queue-length.ts";
 
@@ -20,7 +20,7 @@ function safe(grid: TileGrid, path: PlannedPathTile[] | null): path is PlannedPa
       if (p.isQueue) return false;
       return (
         !p.slopeType ||
-        !t.walls?.some((w) => (w.direction & 1) === (p.slopeDirection & 1) && w.z >= p.baseZ && w.z < p.baseZ + 48)
+        !t.walls?.some((w) => (w.direction & 1) === (p.slopeDirection & 1) && w.z >= p.baseZ && w.z < p.baseZ + CLEARANCE_Z + LAND_STEP_Z)
       );
     })
   );
@@ -29,23 +29,23 @@ function safe(grid: TileGrid, path: PlannedPathTile[] | null): path is PlannedPa
 /** A broken midway can strand several complete rides. Bridge the nearest gap
  * on that component instead of laying a parallel path from every hut. */
 function rejoin(grid: TileGrid, first: NonNullable<Access["exit"]>) {
-  const network = grid.getReachablePathTiles().filter((p) => grid.permits(p, p.pathZ, p.pathZ + 32));
+  const network = grid.getReachablePathTiles().filter((p) => grid.permits(p, p.pathZ, p.pathZ + CLEARANCE_Z));
   if (!network.length) return null;
-  const physical = new Set(grid.getReachablePathTiles(true).map((t) => [t.x, t.y, t.pathZ].join()));
+  const physical = new Set(grid.getReachablePathTiles(true).map((t) => deckKey(t)));
   const component = [first];
-  const seen = new Set([[first.x, first.y, first.pathZ].join()]);
+  const seen = new Set([deckKey(first)]);
   const starts = [];
   for (let i = 0; i < component.length; i++) {
     const p = component[i]!;
-    if (physical.has([p.x, p.y, p.pathZ].join())) return null; // Check signs instead.
+    if (physical.has(deckKey(p))) return null; // Check signs instead.
     for (const { dx, dy, dir } of DIR_DELTAS) {
       const x = p.x + dx,
         y = p.y + dy;
       const n = grid.get(x, y);
       if (!n) continue;
       if (n.hasPath) {
-        for (const deck of [n, ...(n.upperPaths ?? [])]) {
-          const key = [x, y, deck.pathZ].join();
+        for (const deck of pathLayers(n)) {
+          const key = deckKey({ x, y, pathZ: deck.pathZ });
           if (deck.pathIsQueue || seen.has(key) || !pathEdgesMeet(p, deck, dir)) continue;
           seen.add(key);
           component.push({ ...deck, x, y });
@@ -61,7 +61,7 @@ function rejoin(grid: TileGrid, first: NonNullable<Access["exit"]>) {
         for (const goal of network)
           distance = Math.min(
             distance,
-            Math.abs(x - goal.x) + Math.abs(y - goal.y) + Math.abs(p.pathZ - goal.pathZ) / 16,
+            manhattan({ x, y }, goal) + Math.abs(p.pathZ - goal.pathZ) / LAND_STEP_Z,
           );
         if (distance <= 24) starts.push({ x, y, z: p.pathZ, fromDir: dir, distance });
       }
@@ -122,7 +122,7 @@ export function planAccess(grid: TileGrid, ride: RideSummary, st: Station, job: 
       if (
         safe(grid, path) &&
         path.length > (best?.length ?? 0) &&
-        !path.slice(1).some((p) => Math.abs(p.x - tail.x) + Math.abs(p.y - tail.y) === 1)
+        !path.slice(1).some((p) => manhattan(p, tail) === 1)
       )
         best = path;
     }

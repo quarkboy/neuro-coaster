@@ -1,18 +1,21 @@
-import { cleaningGraph, key as pathKey, patrolBoxes, planHandymen } from "./handyman.ts";
 import {
   DIR_DELTAS,
-  type PathLayer,
   HEAT_CELL_TILES,
+  boundsOfTiles,
+  pointKey,
+  tileKey,
   tileToWorld,
   worldToTile,
   type GuestHeatCell,
+  type PathLayer,
   type RideSummary,
   type StaffSummary,
+  type TileXY,
   type ZoneSummary,
 } from "@neuro-coaster/protocol";
-import { pathEdgesMeet, type TileGrid } from "./tile-grid.ts";
-
-const SECTOR_SIZE = 16;
+import { cleaningGraph, patrolBoxes, planHandymen } from "./handyman.ts";
+import { SECTOR_SIZE, sectorKey } from "./sectors.ts";
+import { pathEdgesMeet, pathLayers, type TileGrid } from "./tile-grid.ts";
 
 function labelSector(
   cx: number,
@@ -41,9 +44,7 @@ export function clusterZones(
 
   const heatBySector = new Map<string, number>();
   for (const hc of heatCells) {
-    const sx = Math.floor((hc.cellX * HEAT_CELL_TILES) / SECTOR_SIZE);
-    const sy = Math.floor((hc.cellY * HEAT_CELL_TILES) / SECTOR_SIZE);
-    const key = `${sx},${sy}`;
+    const key = sectorKey(hc.cellX * HEAT_CELL_TILES, hc.cellY * HEAT_CELL_TILES);
     heatBySector.set(key, (heatBySector.get(key) ?? 0) + hc.count);
   }
 
@@ -51,11 +52,7 @@ export function clusterZones(
   for (const r of rides) {
     const st = r.stations[0];
     if (!st) continue;
-    const tx = worldToTile(st.x);
-    const ty = worldToTile(st.y);
-    const sx = Math.floor(tx / SECTOR_SIZE);
-    const sy = Math.floor(ty / SECTOR_SIZE);
-    const key = `${sx},${sy}`;
+    const key = sectorKey(worldToTile(st.x), worldToTile(st.y));
     const list = ridesBySector.get(key) ?? [];
     list.push(r.id);
     ridesBySector.set(key, list);
@@ -82,12 +79,12 @@ export function clusterZones(
           if (!t || !t.owned) continue;
           ownedTiles++;
           if (t.hasPath) pathTiles++;
-          if (t.hasPath && active.has(pathKey(t))) activePaths++;
+          if (t.hasPath && active.has(pointKey(t))) activePaths++;
           if (grid.isClearForBuilding(tx, ty)) buildableTiles++;
         }
       }
 
-      const key = `${sx},${sy}`;
+      const key = sectorKey(x0, y0);
       const rideIds = ridesBySector.get(key) ?? [];
       if (ownedTiles === 0 || (buildableTiles < 6 && pathTiles === 0 && rideIds.length === 0)) {
         continue;
@@ -133,44 +130,25 @@ function clampTileCoord(v: number, maxExclusive: number): number {
 }
 
 function boundingBoxForTiles(
-  tiles: Array<{ x: number; y: number }>,
+  tiles: TileXY[],
   pad: number,
   gridWidth: number,
   gridHeight: number,
 ): StaffPatrolBox {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const t of tiles) {
-    if (t.x < minX) minX = t.x;
-    if (t.y < minY) minY = t.y;
-    if (t.x > maxX) maxX = t.x;
-    if (t.y > maxY) maxY = t.y;
-  }
-  const tx1 = clampTileCoord(minX - pad, gridWidth);
-  const ty1 = clampTileCoord(minY - pad, gridHeight);
-  const tx2 = Math.max(tx1, clampTileCoord(maxX + pad, gridWidth));
-  const ty2 = Math.max(ty1, clampTileCoord(maxY + pad, gridHeight));
+  const { x0, y0, x1, y1 } = boundsOfTiles(tiles, pad)!;
+  const tx1 = clampTileCoord(x0, gridWidth);
+  const ty1 = clampTileCoord(y0, gridHeight);
+  const tx2 = Math.max(tx1, clampTileCoord(x1, gridWidth));
+  const ty2 = Math.max(ty1, clampTileCoord(y1, gridHeight));
   return { x1: tileToWorld(tx1), y1: tileToWorld(ty1), x2: tileToWorld(tx2), y2: tileToWorld(ty2) };
 }
 
-function partitionPoints<T extends { x: number; y: number }>(points: T[], k: number): T[][] {
+function partitionPoints(points: TileXY[], k: number): TileXY[][] {
   if (k <= 0 || points.length === 0) return [];
   if (k === 1 || points.length <= 1) return [points];
 
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const p of points) {
-    if (p.x < minX) minX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y > maxY) maxY = p.y;
-  }
-
-  const axis = maxX - minX >= maxY - minY ? "x" : "y";
+  const { x0, y0, x1, y1 } = boundsOfTiles(points)!;
+  const axis = x1 - x0 >= y1 - y0 ? "x" : "y";
   const sorted = [...points].sort((a, b) => a[axis] - b[axis]);
   const leftCount = Math.floor(k / 2);
   const rightCount = k - leftCount;
@@ -190,8 +168,8 @@ export function computeZonePatrolBox(grid: TileGrid, zone: ZoneSummary): StaffPa
   const x1 = Math.min(grid.width - 1, x0 + SECTOR_SIZE - 1);
   const y1 = Math.min(grid.height - 1, y0 + SECTOR_SIZE - 1);
 
-  const pathTiles: Array<{ x: number; y: number }> = [];
-  const ownedTiles: Array<{ x: number; y: number }> = [];
+  const pathTiles: TileXY[] = [];
+  const ownedTiles: TileXY[] = [];
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
       const t = grid.get(tx, ty);
@@ -222,8 +200,8 @@ function connectedMechanicBox(grid: TileGrid, box: StaffPatrolBox): boolean {
     for (let x = firstX; x <= lastX; x++) {
       const tile = grid.get(x, y);
       if (!tile?.hasPath) continue;
-      const layers = [tile, ...(tile.upperPaths ?? [])];
-      paths.set(pathKey({ x, y }), layers);
+      const layers = pathLayers(tile);
+      paths.set(tileKey(x, y), layers);
       total += layers.length;
       if (!todo.length) todo.push({ x, y, layer: tile });
     }
@@ -234,7 +212,7 @@ function connectedMechanicBox(grid: TileGrid, box: StaffPatrolBox): boolean {
     seen.add(layer);
     for (const { dx, dy, dir } of DIR_DELTAS) {
       const next = { x: x + dx, y: y + dy };
-      for (const other of paths.get(pathKey(next)) ?? []) {
+      for (const other of paths.get(pointKey(next)) ?? []) {
         if (!seen.has(other) && pathEdgesMeet(layer, other, dir)) todo.push({ ...next, layer: other });
       }
     }
@@ -252,7 +230,6 @@ export function computeStaffPatrolAssignments(
   staff: StaffSummary[],
 ): StaffPatrolAssignment[] {
   const assignments: StaffPatrolAssignment[] = [];
-  const reachablePaths = grid.getReachablePathTiles();
   if (staff.some(s => s.staffType === "handyman")) {
     for (const [staffId, paths] of planHandymen(cleaningGraph(grid, rides), staff)) {
       if (paths.length) assignments.push({staffId, staffType: "handyman", boxes: patrolBoxes(paths)});
@@ -284,8 +261,8 @@ export function computeStaffPatrolAssignments(
           boxes: connectedMechanicBox(grid, box) ? [box] : [],
         });
       }
-    } else if (reachablePaths.length > 0) {
-      const fallbackBox = boundingBoxForTiles(reachablePaths, 3, grid.width, grid.height);
+    } else if (grid.getReachablePathTiles().length > 0) {
+      const fallbackBox = boundingBoxForTiles(grid.getReachablePathTiles(), 3, grid.width, grid.height);
       for (const m of mechanics) {
         assignments.push({
           staffId: m.id,

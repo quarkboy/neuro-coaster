@@ -1,4 +1,5 @@
 import {
+  isStationLaunchMode,
   MAX_HUT_HEIGHT_Z,
   LAND_STEP_Z,
   RideSetVehicleType,
@@ -17,7 +18,6 @@ import {
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import { planDiversion, type Diversion } from "./path-diversion.ts";
-import { isStationLaunchMode } from "./ride-operations.ts";
 import { boatCanReturn, dockHeight, towerTypes, type CustomRideLayout } from "./custom-rides.ts";
 import { effectiveGroundZ, groundTopZ, type TileGrid } from "../world/tile-grid.ts";
 import { configureStep, type BuildPlan, type BuildStep } from "./build-plan.ts";

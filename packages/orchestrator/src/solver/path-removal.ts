@@ -1,6 +1,5 @@
-import { DIR_DELTAS, type RideSummary, type SceneryFeature } from "@neuro-coaster/protocol";
+import { pointKey, DIR_DELTAS, type RideSummary, type SceneryFeature } from "@neuro-coaster/protocol";
 import { pathAccess } from "../world/path-access.ts";
-import { key } from "../world/handyman.ts";
 import { pathEdgesMeet, type TileGrid } from "../world/tile-grid.ts";
 
 /** Reconstruct just this closure without changing the live map. This repeats
@@ -25,8 +24,8 @@ export function planRemoval(grid: TileGrid, rides: RideSummary[], id: string, si
   }
   const route = pathAccess(trial, rides).detours.find((d) => d.id === id);
   if (!route || route.gates.length !== signs.length) return;
-  const area = new Map(route.tiles.map((t) => [key(t), t]));
-  const active = new Set(grid.getReachablePathTiles().map(key));
+  const area = new Map(route.tiles.map((t) => [pointKey(t), t]));
+  const active = new Set(grid.getReachablePathTiles().map(pointKey));
   const order: typeof route.tiles = [];
   const seen = new Set<string>();
   for (const point of area.values()) {
@@ -42,16 +41,16 @@ export function planRemoval(grid: TileGrid, rides: RideSummary[], id: string, si
       t.isParkEntrance ||
       t.pathHasAddition ||
       t.features?.length ||
-      active.has(key(point))
+      active.has(pointKey(point))
     )
       return;
     for (const { dx, dy, dir } of DIR_DELTAS) {
       const n = grid.get(t.x + dx, t.y + dy);
-      if (!n?.hasPath || !pathEdgesMeet(t, n, dir) || area.has(key(n))) continue;
+      if (!n?.hasPath || !pathEdgesMeet(t, n, dir) || area.has(pointKey(n))) continue;
       // Do not sever the return path of an older closure or disturb a queue.
-      if (n.pathIsQueue || !active.has(key(n))) return;
-      if (!seen.has(key(t))) order.push(point);
-      seen.add(key(t));
+      if (n.pathIsQueue || !active.has(pointKey(n))) return;
+      if (!seen.has(pointKey(t))) order.push(point);
+      seen.add(pointKey(t));
     }
   }
   // Remove from the far ends first. On interruption every remaining tile
@@ -60,10 +59,10 @@ export function planRemoval(grid: TileGrid, rides: RideSummary[], id: string, si
     const t = grid.get(point.x, point.y)!;
     for (const { dx, dy, dir } of DIR_DELTAS) {
       const n = grid.get(t.x + dx, t.y + dy);
-      if (!n || seen.has(key(n)) || !pathEdgesMeet(t, n, dir)) continue;
-      const next = area.get(key(n));
+      if (!n || seen.has(pointKey(n)) || !pathEdgesMeet(t, n, dir)) continue;
+      const next = area.get(pointKey(n));
       if (!next) continue;
-      seen.add(key(n));
+      seen.add(pointKey(n));
       order.push(next);
     }
   }

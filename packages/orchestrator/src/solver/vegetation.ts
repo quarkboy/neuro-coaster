@@ -1,8 +1,8 @@
 import {
+  pointKey,
   ClearableItemFlag,
   isLargeTree,
   rotateXY,
-  tileKey,
   tileToWorld,
   type LoadedObjectSummary,
   type TileXY,
@@ -18,7 +18,6 @@ export interface PlantEdit {
   points: TileXY[];
 }
 export type PlantCatalog = { smallScenery: LoadedObjectSummary[]; features: LoadedObjectSummary[] };
-const key = (p: TileXY) => tileKey(p.x, p.y);
 const protectedTile = (t: TileSummary) =>
   !t.owned ||
   t.hasPath ||
@@ -38,7 +37,7 @@ export function plantEdits(grid: TileGrid, catalog: PlantCatalog, reserved = new
   for (let y = 0; y < grid.height; y++)
     for (let x = 0; x < grid.width; x++) {
       const t = grid.get(x, y);
-      if (!t || protectedTile(t) || reserved.has(key(t))) continue;
+      if (!t || protectedTile(t) || reserved.has(pointKey(t))) continue;
       // A single brush click removes all quarters and stacked small items.
       if (
         t.hasSmallScenery &&
@@ -75,7 +74,7 @@ export function plantEdits(grid: TileGrid, catalog: PlantCatalog, reserved = new
             return (
               !part ||
               protectedTile(part) ||
-              reserved.has(key(p)) ||
+              reserved.has(pointKey(p)) ||
               part.hasSmallScenery ||
               part.features?.some((other) => other !== f) ||
               (part.spans?.length && (part.spans.length !== 1 || part.spans[0]?.kind !== "large_scenery"))
@@ -109,7 +108,7 @@ export function plantFreeGrid(grid: TileGrid, edits: PlantEdit[]) {
   for (const edit of edits)
     for (const p of edit.points) {
       const t = preview.get(p.x, p.y)!;
-      byTile.set(key(p), edit);
+      byTile.set(pointKey(p), edit);
       t.hasScenery = false;
       t.hasSmallScenery = false;
       t.smallSceneryIndices = [];
@@ -122,7 +121,7 @@ export function plantFreeGrid(grid: TileGrid, edits: PlantEdit[]) {
 export function neededPlants(byTile: Map<string, PlantEdit>, tiles: readonly TileXY[]) {
   const selected = new Set<PlantEdit>();
   for (const p of tiles) {
-    const edit = byTile.get(key(p));
+    const edit = byTile.get(pointKey(p));
     if (edit) selected.add(edit);
   }
   return [...selected];

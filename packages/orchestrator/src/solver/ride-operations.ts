@@ -1,30 +1,19 @@
 import {
   DIR_DELTAS,
-  LAND_STEP_Z,
-  RideMode,
+  TICKS_PER_MONTH,
+  TICKS_PER_WEEK,
   worldToTile,
   type RideSummary, type StaffSummary,
   type PathLayer,
   type TileXY,
   type ParkSnapshot,
 } from "@neuro-coaster/protocol";
-import { guestEdgeOpen, pathEdgesMeet, type TileGrid } from "../world/tile-grid.ts";
+import { deckKey, gateZ, guestEdgeOpen, pathEdgeZ, pathEdgesMeet, type TileGrid } from "../world/tile-grid.ts";
 import { rideDoors } from "../world/analyzer.ts";
 import { queueTarget } from "./queue-length.ts";
 
-export function isStationLaunchMode(code: number): boolean {
-  return (
-    code === RideMode.POWERED_LAUNCH ||
-    code === RideMode.POWERED_LAUNCH_PASSTHROUGH ||
-    code === RideMode.POWERED_LAUNCH_BLOCK_SECTIONED ||
-    code === RideMode.LIM_POWERED_LAUNCH
-  );
-}
-
 type Deck = TileXY & PathLayer;
 type Station = RideSummary["stations"][number];
-const key = (p: Deck) => [p.x, p.y, p.pathZ].join(",");
-const edge = (p: Deck, dir: number) => p.pathZ + (p.pathSlopeDir === dir ? LAND_STEP_Z : 0);
 const decks = (grid: TileGrid, x: number, y: number): Deck[] => {
   const t = grid.get(x, y);
   return t?.hasPath ? [t, ...(t.upperPaths ?? []).map((l) => ({ ...l, x, y }))] : [];
@@ -41,7 +30,7 @@ function doorPath(grid: TileGrid, hut: Station["exit"]) {
   const p = doorstep(hut);
   if (!p) return;
   const dir = p.fromDir ^ 2;
-  return decks(grid, p.x, p.y).find(n => n.pathEdges & (1 << dir) && edge(n, dir) === p.z);
+  return decks(grid, p.x, p.y).find(n => n.pathEdges & (1 << dir) && pathEdgeZ(n, dir) === p.z);
 }
 
 export function coversExit(worker: StaffSummary, exit: NonNullable<Station["exit"]>) {
@@ -82,23 +71,23 @@ export function returnPaths(grid: TileGrid) {
           gate?.isParkEntrance &&
           p.pathEdges & (1 << dir) &&
           guestEdgeOpen(p, p, dir) &&
-          edge(p, dir) === (gate.spans?.find((s) => s.kind === "entrance")?.baseZ ?? gate.surfaceZ)
+          pathEdgeZ(p, dir) === (gateZ(gate))
         );
       }),
   );
-  const outbound = new Set((returns.length || grid.getParkEntranceTile() ? returns : paths).map(key));
+  const outbound = new Set((returns.length || grid.getParkEntranceTile() ? returns : paths).map(deckKey));
   for (let i = 0; i < returns.length; i++) {
     const p = returns[i]!;
     for (const { dx, dy, dir } of DIR_DELTAS) {
       for (const n of decks(grid, p.x + dx, p.y + dy)) {
         if (
           n.pathIsQueue ||
-          outbound.has(key(n)) ||
+          outbound.has(deckKey(n)) ||
           !pathEdgesMeet(p, n, dir) ||
           !guestEdgeOpen(grid.get(n.x, n.y)!, n, dir ^ 2)
         )
           continue;
-        outbound.add(key(n));
+        outbound.add(deckKey(n));
         returns.push({ ...grid.get(n.x, n.y)!, ...n });
       }
     }
@@ -108,12 +97,12 @@ export function returnPaths(grid: TileGrid) {
 }
 
 export function rideAccess(grid: TileGrid) {
-  const inbound = new Set(grid.getReachablePathTiles().map(key));
+  const inbound = new Set(grid.getReachablePathTiles().map(deckKey));
   const outbound = returnPaths(grid);
   return (rideId: number, st: Station) => {
     const at = (hut: Station["exit"]) => doorPath(grid, hut);
     const exit = at(st.exit);
-    const exitOK = !!exit && !exit.pathIsQueue && outbound.has(key(exit));
+    const exitOK = !!exit && !exit.pathIsQueue && outbound.has(deckKey(exit));
     const queue: Deck[] = [];
     const seen = new Set<string>();
     let current = at(st.entrance);
@@ -121,19 +110,19 @@ export function rideAccess(grid: TileGrid) {
     if (current && door && !guestEdgeOpen(grid.get(current.x, current.y)!, current, door.fromDir ^ 2))
       current = undefined;
     let entranceOK = false;
-    while (current && !seen.has(key(current))) {
+    while (current && !seen.has(deckKey(current))) {
       if (!current.pathIsQueue) {
-        entranceOK = inbound.has(key(current));
+        entranceOK = inbound.has(deckKey(current));
         break;
       }
       if (current.queueRideId !== rideId || current.queueStation !== (st.stationIndex ?? 0)) break;
       queue.push(current);
-      seen.add(key(current));
+      seen.add(deckKey(current));
       const here: Deck = current;
       current = undefined;
       for (const { dx, dy, dir } of DIR_DELTAS) {
         const next = decks(grid, here.x + dx, here.y + dy).find(
-          (n) => !seen.has(key(n)) && pathEdgesMeet(here, n, dir) && guestEdgeOpen(grid.get(n.x, n.y)!, n, dir ^ 2),
+          (n) => !seen.has(deckKey(n)) && pathEdgesMeet(here, n, dir) && guestEdgeOpen(grid.get(n.x, n.y)!, n, dir ^ 2),
         );
         if (next) {
           current = next;
@@ -155,6 +144,10 @@ interface RecordEntry {
   failures: number[];
   samples: Sample[];
 }
+
+/** How often customers are counted, and how long before a low count is reported. */
+const SAMPLE_TICKS = 256;
+const THROUGHPUT_TICKS = TICKS_PER_WEEK;
 
 /** Observations made by this director only. Never infer failure counts from a downtime percentage. */
 export class RideWatch {
@@ -189,15 +182,15 @@ export class RideWatch {
         }
         if (r.brokenDown && !h.broken) h.failures.push(tick);
         h.broken = !!r.brokenDown;
-        h.failures = h.failures.filter((t) => tick - t <= 16384);
+        h.failures = h.failures.filter((t) => tick - t <= TICKS_PER_MONTH);
         if (h.failures.length >= 2) flag(4, h.failures.length + " observed breakdowns this past month");
         if (r.downtime >= 20) flag(3, r.downtime + "% downtime");
         if (r.maintenance && r.maintenance.reliability < 50) flag(3, r.maintenance.reliability + "% reliable");
         const running = snapshot.parkOpen && r.status === "open" && !r.brokenDown && !r.crashed;
         if (!running) h.samples = [];
-        else if (!h.samples.length || tick - h.samples.at(-1)!.tick >= 256) {
+        else if (!h.samples.length || tick - h.samples.at(-1)!.tick >= SAMPLE_TICKS) {
           h.samples.push({ tick, customers: r.totalCustomers });
-          h.samples = h.samples.filter((s) => tick - s.tick <= 8192);
+          h.samples = h.samples.filter((s) => tick - s.tick <= 2 * THROUGHPUT_TICKS);
         }
         const first = h.samples[0];
         const target = queueTarget(r.type, r.operation?.numCarsPerTrain);
@@ -211,7 +204,7 @@ export class RideWatch {
           if (st.exit?.direction !== undefined && !exitOK) flag(5, label + "exit has no return route");
           if (running && entranceOK && (st.queueMinutes ?? 0) >= 10) {
             flag(2, label + st.queueMinutes + " min wait, " + queue.length + " queue tiles");
-            if (first && tick - first.tick >= 4096 && r.totalCustomers - first.customers < 5)
+            if (first && tick - first.tick >= THROUGHPUT_TICKS && r.totalCustomers - first.customers < 5)
               flag(3, "low throughput (" + (r.totalCustomers - first.customers) + " served during observation)");
           } else if (entranceOK && queue.length < Math.ceil(target / 2)) {
             flag(1, label + "short queue " + queue.length + "/" + target + " tiles");

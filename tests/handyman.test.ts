@@ -1,6 +1,6 @@
 import { CleaningHistory } from "../packages/orchestrator/src/world/cleaning-history.ts";
 import { assistHotspot, cleanLitter } from "../packages/orchestrator/src/director/live/cleanup.ts";
-import { PERSISTENT_LITTER_TICKS, type LitterSummary } from "@neuro-coaster/protocol";
+import { pointKey, PERSISTENT_LITTER_TICKS, type LitterSummary } from "@neuro-coaster/protocol";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -17,7 +17,6 @@ import {
   cleaningCoverage,
   litterAccess,
   connect,
-  key,
   patrolBoxes,
   planHandymen,
   zonePaths,
@@ -52,12 +51,12 @@ test("full midway coverage, connected patrols, no lawn, overlap or churn", () =>
       const area = plans.get(s.id)!;
       const xs = area.map((p) => p.x);
       assert.equal(Math.max(...xs) - Math.min(...xs) + 1, xs.length);
-      assert.deepEqual(new Set(patrolBoxes(area).flatMap(rectangle).map(key)), new Set(area.map(key)));
+      assert.deepEqual(new Set(patrolBoxes(area).flatMap(rectangle).map(pointKey)), new Set(area.map(pointKey)));
       return { ...s, patrol: area };
     });
     assert.deepEqual(cleaningCoverage(graph, updated, []), { covered: 49, total: 49, overlap: 0, pressure: [] });
     const again = planHandymen(graph, updated.reverse());
-    for (const s of updated) assert.deepEqual(again.get(s.id)?.map(key), s.patrol.map(key));
+    for (const s of updated) assert.deepEqual(again.get(s.id)?.map(pointKey), s.patrol.map(pointKey));
   }
 });
 
@@ -187,7 +186,7 @@ test("several manual crossings cannot consume the remaining automatic workers on
   const routes = [...planHandymen(graph, [pin, worker(1), worker(2), worker(3), worker(4)]).values()];
   assert.equal(routes.length, 4);
   assert.ok(routes.every(r => r.length <= 16 && r.length >= 8));
-  assert.equal(new Set([...routes.flat(), ...pin.patrol].map(key)).size, graph.size);
+  assert.equal(new Set([...routes.flat(), ...pin.patrol].map(pointKey)).size, graph.size);
 });
 
 function emergency(items: LitterSummary[], paused = false) {
@@ -351,7 +350,7 @@ test("adding one worker can split a single busy patrol without repainting neighb
   const crew = [1, 2, 3, 4].map(id => ({ ...worker(id),
     patrol: [...graph.values()].filter(p => Math.min(4, Math.floor((p.x - 2) / 10) + 1) === id) }));
   const plans = planHandymen(graph, [...crew, worker(5)]);
-  for (const s of crew.slice(0, 3)) assert.deepEqual(plans.get(s.id)?.map(key), s.patrol.map(key));
+  for (const s of crew.slice(0, 3)) assert.deepEqual(plans.get(s.id)?.map(pointKey), s.patrol.map(pointKey));
   assert.equal(new Set([...plans.values()].flat()).size, graph.size);
   assert.ok(plans.get(5)!.length >= 9);
 });

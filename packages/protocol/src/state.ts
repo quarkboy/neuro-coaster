@@ -327,8 +327,11 @@ export interface GuestsSummary {
   sampleGuests: SampleGuestInfo[];
 }
 
-/** Our persistence window, measured from first sighting in this session. */
-export const PERSISTENT_LITTER_TICKS = 4096;
+/** Game ticks in one park month. */
+export const TICKS_PER_MONTH = 16384;
+export const TICKS_PER_WEEK = TICKS_PER_MONTH / 4;
+/** Litter counts as persistent a week after this session first saw it. */
+export const PERSISTENT_LITTER_TICKS = TICKS_PER_WEEK;
 export interface LitterSummary extends TileXY {
   observationId?: number;
   observedTicks?: number;

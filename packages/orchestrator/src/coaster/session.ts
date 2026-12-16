@@ -1,5 +1,4 @@
 import { isLaunchShuttle, shuttleSettings, usesSpecialLayout } from "./special-layouts.ts";
-import { isStationLaunchMode } from "../solver/ride-operations.ts";
 import { availableRideName } from "../solver/ride-names.ts";
 import {
   modeToRideModeCode, rideModeCodeToName,
@@ -9,6 +8,7 @@ export type { CoasterModeName, CoasterTuneOptions } from "./operating-modes.ts";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  isStationLaunchMode,
   RideDepartFlag,
   RideModifyType,
   RideSetSetting,

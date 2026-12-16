@@ -1,4 +1,5 @@
 import type { DirectorWorldView } from "../world/world-view.ts";
+import { TICKS_PER_MONTH } from "@neuro-coaster/protocol";
 import type { ParkSnapshot, RideSummary, ResearchSummary } from "@neuro-coaster/protocol";
 import { formatDollars as money } from "./currency.ts";
 
@@ -81,7 +82,7 @@ export class CoasterTestWatch {
       const key = [r.id, r.name, r.operation?.objectIndex, r.operation?.numTrains, r.operation?.numCarsPerTrain].join("/");
       const start = this.since.get(key) ?? now;
       next.set(key, start);
-      if (now - start >= 16384) overdue.push(r.id);
+      if (now - start >= TICKS_PER_MONTH) overdue.push(r.id);
     }
     this.since = next;
     return overdue;

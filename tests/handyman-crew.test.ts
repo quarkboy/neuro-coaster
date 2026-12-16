@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { PatrolAreaMode, type EngineActionCall } from "@neuro-coaster/protocol";
+import { pointKey, PatrolAreaMode, type EngineActionCall } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { staffCountError } from "../packages/orchestrator/src/director/engine.ts";
-import { cleaningGraph, key } from "../packages/orchestrator/src/world/handyman.ts";
+import { cleaningGraph } from "../packages/orchestrator/src/world/handyman.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 
 test("crew size is bounded and only applies to automatic handyman hires", () => {
@@ -77,7 +77,7 @@ test("Lucky Lake hires the crew before painting and assigns even partial hires",
     assert.ok(relevant.length > 3);
     assert.ok(relevant.slice(3).every(c => c.action === "staffsetpatrolarea" && c.args.mode === PatrolAreaMode.SET));
     const graph = cleaningGraph(await session.world.getGrid(), await ipc.getRides());
-    const tiles = staff.flatMap(s => (s.patrol ?? []).map(key));
+    const tiles = staff.flatMap(s => (s.patrol ?? []).map(pointKey));
     assert.equal(tiles.length, graph.size);
     assert.deepEqual(new Set(tiles), new Set(graph.keys()));
 

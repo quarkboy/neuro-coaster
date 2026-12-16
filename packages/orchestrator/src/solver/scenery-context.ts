@@ -1,5 +1,5 @@
-import { DIR_DELTAS, HEAT_CELL_TILES, tileKey, type TileSummary } from "@neuro-coaster/protocol";
-import { cleaningGraph, key } from "../world/handyman.ts";
+import { pointKey, DIR_DELTAS, HEAT_CELL_TILES, tileKey, type TileSummary } from "@neuro-coaster/protocol";
+import { cleaningGraph } from "../world/handyman.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
 
@@ -9,7 +9,7 @@ export function sceneryContext(grid: TileGrid, world: DirectorWorldView, reserve
   const heat = new Map(world.guests.heatCells.map(c => [tileKey(c.cellX, c.cellY), c.count]));
   const gardeners = world.staff.filter(s => s.staffType === "handyman" && (s.orders & 2));
   const roam = gardeners.some(s => !s.patrol?.length);
-  const watering = new Set(gardeners.flatMap(s => s.patrol?.map(key) ?? []));
+  const watering = new Set(gardeners.flatMap(s => s.patrol?.map(pointKey) ?? []));
   const keepClear = new Set(reserved);
   // Preserve a straight two-tile extension from unfinished paths.
   for (const p of paths.values()) {
@@ -51,7 +51,7 @@ export function sceneryContext(grid: TileGrid, world: DirectorWorldView, reserve
 
 /** Leave one path-facing, level 4x4 site in a zone for a future flat ride or shop complex. */
 export function spareBuildSite(grid: TileGrid, land: TileSummary[], reserved: ReadonlySet<string>): ReadonlySet<string> {
-  const clear = new Set(land.filter(t => !t.slope && !reserved.has(key(t))).map(key));
+  const clear = new Set(land.filter(t => !t.slope && !reserved.has(pointKey(t))).map(pointKey));
   if (clear.size < 32) return reserved;
   for (const t of land) {
     for (const { dx, dy, dir } of DIR_DELTAS) {

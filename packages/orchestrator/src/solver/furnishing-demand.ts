@@ -2,7 +2,7 @@ import {
   DIR_DELTAS, HEAT_CELL_TILES, LAND_STEP_Z, RideType, tileKey, worldToTile,
   type PathLayer, type TileXY,
 } from "@neuro-coaster/protocol";
-import { guestEdgeOpen, pathEdgesMeet, type TileGrid } from "../world/tile-grid.ts";
+import { guestEdgeOpen, pathEdgesMeet, pathLayers, type TileGrid } from "../world/tile-grid.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 
 export interface PathSite extends TileXY {
@@ -24,7 +24,7 @@ export function walkPaths(
       if (!(layer.pathEdges & (1 << dir)) || !guestEdgeOpen(grid.get(x,y)!,layer,dir)) continue;
       const tile = grid.get(x + dx, y + dy);
       if (!tile?.hasPath) continue;
-      for (const next of [tile, ...(tile.upperPaths ?? [])]) {
+      for (const next of pathLayers(tile)) {
         if (seen.has(next) || next.pathIsQueue !== layer.pathIsQueue || !pathEdgesMeet(layer, next, dir)) continue;
         if (layer.pathIsQueue && layer.queueRideId !== next.queueRideId) continue;
         seen.add(next);
@@ -50,7 +50,7 @@ export function furnishingDemand(grid: TileGrid, world: DirectorWorldView, lengt
     function add(x: number, y: number) {
       const tile = grid.get(x, y);
       if (!tile?.hasPath) return;
-      for (const layer of [tile, ...(tile.upperPaths ?? [])]) {
+      for (const layer of pathLayers(tile)) {
         if (layer.pathIsQueue || (z === undefined && layer !== tile)) continue;
         if (z !== undefined && Math.abs(layer.pathZ - z) > LAND_STEP_Z) continue;
         starts.push({ x, y, layer });

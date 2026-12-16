@@ -1,5 +1,6 @@
 import { WorkStopped, WorkYielded } from "./work.ts";
 import {
+  pointKey,
   PatrolAreaMode,
   PeepPickupType,
   TILE_SIZE,
@@ -10,7 +11,7 @@ import {
   type StaffSummary,
   type TileXY,
 } from "@neuro-coaster/protocol";
-import { cleaningGraph, extendPatrols, key, patrolBoxes, planHandymen, type PathPoint } from "../../world/handyman.ts";
+import { cleaningGraph, extendPatrols, patrolBoxes, planHandymen, type PathPoint } from "../../world/handyman.ts";
 import { computeStaffPatrolAssignments, type StaffPatrolBox } from "../../world/zones.ts";
 import type { LiveContext } from "./context.ts";
 
@@ -29,7 +30,7 @@ async function run(ctx: LiveContext, calls: EngineActionCall[]) {
   if (results.length !== calls.length || results.some((r) => !r.ok)) throw new Error(describeEngineError(results));
 }
 
-const inside = (s: StaffSummary, area: Set<string>) => area.has(key({ x: worldToTile(s.x), y: worldToTile(s.y) }));
+const inside = (s: StaffSummary, area: Set<string>) => area.has(pointKey({ x: worldToTile(s.x), y: worldToTile(s.y) }));
 
 /** Keep the pickup and drop together so the motor can use the staff window. */
 export async function moveStaff(ctx: LiveContext, member: StaffSummary, dest: TileXY & {z: number}) {
@@ -91,16 +92,16 @@ export async function paint(
   }
   const id = member.id;
   const prev = member.patrol ?? [];
-  const old = new Set(prev.map(key));
-  const next = new Set(points.map(key));
+  const old = new Set(prev.map(pointKey));
+  const next = new Set(points.map(pointKey));
   const calls: EngineActionCall[] = [];
   function add(box: StaffPatrolBox, mode: number) {
     calls.push({ action: "staffsetpatrolarea", args: { id, ...box, mode } });
   }
   if (!next.size && old.size) add({ x1: 32, y1: 32, x2: 32, y2: 32 }, PatrolAreaMode.CLEAR_ALL);
   else {
-    for (const box of patrolBoxes(points.filter((p) => !old.has(key(p))))) add(box, PatrolAreaMode.SET);
-    for (const box of patrolBoxes(prev.filter((p) => !next.has(key(p))))) add(box, PatrolAreaMode.UNSET);
+    for (const box of patrolBoxes(points.filter((p) => !old.has(pointKey(p))))) add(box, PatrolAreaMode.SET);
+    for (const box of patrolBoxes(prev.filter((p) => !next.has(pointKey(p))))) add(box, PatrolAreaMode.UNSET);
   }
   // Bound each IPC round trip even for large parks on slow game ticks.
   for (let i = 0; i < calls.length; i += 128) {
@@ -109,7 +110,7 @@ export async function paint(
   }
   if (calls.length) {
     const actual = (await ctx.client.getStaff()).find((s) => s.id === id);
-    if (!actual?.patrol || actual.patrol.length !== next.size || actual.patrol.some((p) => !next.has(key(p)))) {
+    if (!actual?.patrol || actual.patrol.length !== next.size || actual.patrol.some((p) => !next.has(pointKey(p)))) {
       throw new Error("Game patrol differs from requested tiles for #" + id);
     }
     member = actual;
@@ -170,14 +171,14 @@ async function applyPatrols(ctx: LiveContext, role?: StaffSummary["staffType"]) 
     let covered = new Set(
       staff
         .filter((s) => s.staffType === "handyman" && s.patrolMode === "manual")
-        .flatMap((s) => s.patrol?.map(key) ?? []),
+        .flatMap((s) => s.patrol?.map(pointKey) ?? []),
     );
     let completed = 0;
     for (const [id, paths] of plans) {
       ctx.work?.checkpoint(`Handyman patrols ${completed++}/${plans.size} processed, now #${id}.`);
       try {
         await paint(ctx, staff.find((s) => s.id === id)!, paths);
-        for (const p of paths) covered.add(key(p));
+        for (const p of paths) covered.add(pointKey(p));
         if (!paths.length) warnings.push("No separate paths left for #" + id + " (roaming).");
       } catch (err) {
         if (err instanceof WorkStopped) throw err;
@@ -187,7 +188,7 @@ async function applyPatrols(ctx: LiveContext, role?: StaffSummary["staffType"]) 
     // Placement can fail after the mask was already saved.
     if (warnings.length) {
       const actual = await ctx.client.getStaff();
-      covered = new Set(actual.filter((s) => s.staffType === "handyman").flatMap((s) => s.patrol?.map(key) ?? []));
+      covered = new Set(actual.filter((s) => s.staffType === "handyman").flatMap((s) => s.patrol?.map(pointKey) ?? []));
     }
     const missing = [...graph.keys()].filter((k) => !covered.has(k)).length;
     if (plans.size && missing) warnings.push(missing + " path tiles have no assigned handyman.");

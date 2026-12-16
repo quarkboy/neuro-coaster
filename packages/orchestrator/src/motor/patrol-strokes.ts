@@ -1,4 +1,5 @@
 import {
+  pointKey,
   DIR_DELTAS,
   PatrolAreaMode,
   TILE_SIZE,
@@ -9,11 +10,10 @@ import {
 import type { MotorEngine } from "./engine.ts";
 import { UiFlowError } from "./ui-operator.ts";
 
-const key = (p: TileXY) => tileKey(p.x, p.y);
 
 /** Convert inclusive world rectangles to the final mask. A second press on a tile toggles it. */
 export function patrolTarget(current: TileXY[], calls: EngineActionCall[]): TileXY[] {
-  const target = new Map(current.map((p) => [key(p), p]));
+  const target = new Map(current.map((p) => [pointKey(p), p]));
   for (const { args } of calls) {
     if (args.mode === PatrolAreaMode.CLEAR_ALL) {
       target.clear();
@@ -44,18 +44,18 @@ export function patrolStrokes(current: TileXY[], target: TileXY[]): TileXY[][] {
     [target, current],
     [current, target],
   ]) {
-    const remaining = new Map(wanted.map((p) => [key(p), p]));
-    for (const p of exclude) remaining.delete(key(p));
+    const remaining = new Map(wanted.map((p) => [pointKey(p), p]));
+    for (const p of exclude) remaining.delete(pointKey(p));
     const neighbours = (p: TileXY) => DIR_DELTAS.filter((d) => remaining.has(tileKey(p.x + d.dx, p.y + d.dy)));
     const starts = [...remaining.values()]
       .map((p) => ({ p, degree: neighbours(p).length }))
       .sort((a, b) => a.degree - b.degree);
     for (const { p } of starts) {
-      if (!remaining.has(key(p))) continue;
+      if (!remaining.has(pointKey(p))) continue;
       let at = p;
       let direction = -1;
       const stroke: TileXY[] = [];
-      while (remaining.delete(key(at))) {
+      while (remaining.delete(pointKey(at))) {
         stroke.push(at);
         const choices = neighbours(at);
         const step = choices.find((d) => d.dir === direction) ?? choices[0];
@@ -74,8 +74,8 @@ export function patrolStrokes(current: TileXY[], target: TileXY[]): TileXY[][] {
 export function patrolBrushes(current: TileXY[], target: TileXY[], maxSize = 16) {
   const result: { size: number; stroke: TileXY[] }[] = [];
   for (const [wanted, exclude] of [[target, current], [current, target]]) {
-    const remaining = new Map(wanted.map(p => [key(p), p]));
-    for (const p of exclude) remaining.delete(key(p));
+    const remaining = new Map(wanted.map(p => [pointKey(p), p]));
+    for (const p of exclude) remaining.delete(pointKey(p));
     const ordered = [...remaining.values()].sort((a, b) => a.y - b.y || a.x - b.x);
     for (let size = Math.min(maxSize, Math.floor(Math.sqrt(remaining.size))); size >= 2; size--) {
       const fits = (x: number, y: number) => {

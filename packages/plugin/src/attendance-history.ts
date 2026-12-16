@@ -1,6 +1,6 @@
+import { TICKS_PER_WEEK } from "@neuro-coaster/protocol";
 import type { AttendanceWeek, CampaignRow } from "@neuro-coaster/protocol";
 
-const WEEK = 4096;
 type VisitCounter = { id: number; name: string; type: number; totalCustomers: number; price: number };
 type Sample = {
   tick: number; admissions: number; guests: number; rating: number; weather: string;
@@ -23,7 +23,7 @@ export class AttendanceHistory {
     const last = this.last;
     this.last = now;
     if (!this.start || !last || now.tick < last.tick || now.admissions < last.admissions ||
-        now.tick - this.start.tick > WEEK) {
+        now.tick - this.start.tick > TICKS_PER_WEEK) {
       this.weeks = [];
       this.changes.clear();
       this.start = now;
@@ -37,7 +37,7 @@ export class AttendanceHistory {
     if (now.rides !== start.rides) this.changes.add("rides");
     if (!start.open || !now.open) this.changes.add("park closed");
     if (Math.abs(now.rating - start.rating) >= 30) this.changes.add("rating");
-    if (now.tick - start.tick < WEEK) return;
+    if (now.tick - start.tick < TICKS_PER_WEEK) return;
 
     const current = counters();
     const popular = current.flatMap(r => {

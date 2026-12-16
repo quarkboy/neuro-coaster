@@ -227,6 +227,12 @@ export const RideMode = {
   POWERED_LAUNCH_BLOCK_SECTIONED: 36,
 } as const;
 
+/** Modes whose operation setting is the speed of a launch from the station. */
+export function isStationLaunchMode(mode: number): boolean {
+  return mode === RideMode.POWERED_LAUNCH || mode === RideMode.POWERED_LAUNCH_PASSTHROUGH ||
+    mode === RideMode.POWERED_LAUNCH_BLOCK_SECTIONED || mode === RideMode.LIM_POWERED_LAUNCH;
+}
+
 /** `ridedemolish.modifyType`. */
 export const RideModifyType = {
   DEMOLISH: 0,

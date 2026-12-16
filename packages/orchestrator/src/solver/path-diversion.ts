@@ -1,13 +1,11 @@
-import { DIR_DELTAS, tileKey, type TileSummary, type TileXY } from "@neuro-coaster/protocol";
-import type { TileGrid } from "../world/tile-grid.ts";
+import { DIR_DELTAS, manhattan, pointKey, tileKey, type TileSummary, type TileXY } from "@neuro-coaster/protocol";
+import { deckKey, type TileGrid } from "../world/tile-grid.ts";
 import { findPath, pathToSimulatedSteps, type PlannedPathTile, type ZInterval } from "./pathfinder.ts";
 
 export interface Diversion {
   remove: TileSummary[];
   bypass: PlannedPathTile[];
 }
-
-export const deckKey = (p: TileSummary) => [p.x, p.y, p.pathZ].join(",");
 
 export function removable(grid: TileGrid, t: TileSummary): boolean {
   return !!(
@@ -55,7 +53,7 @@ export function findBypass(
   if (!lost.length) return [];
   let best: PlannedPathTile[] | null = null;
   const starts = lost.filter(
-    (a) => a.pathSlopeDir === null && remove.some((t) => Math.abs(t.x - a.x) + Math.abs(t.y - a.y) <= 4),
+    (a) => a.pathSlopeDir === null && remove.some((t) => manhattan(t, a) <= 4),
   );
   for (const a of starts.slice(0, 16)) {
     for (const { dx, dy, dir } of DIR_DELTAS) {
@@ -100,7 +98,7 @@ export function planDiversion(grid: TileGrid, remove: TileSummary[], huts: TileX
   if (remove.some((t) => !before.includes(t))) return null;
   const expected = before.filter((t) => !remove.includes(t));
   const cut = grid.withoutPaths(remove);
-  const blocked = new Set([...remove, ...huts].map((t) => tileKey(t.x, t.y)));
+  const blocked = new Set([...remove, ...huts].map(pointKey));
   const bypass = findBypass(cut, expected, remove, blocked, track);
   if (!bypass) return null;
   return { grid: cut.withSimulatedPaths(pathToSimulatedSteps(bypass)), diversion: { remove, bypass } };

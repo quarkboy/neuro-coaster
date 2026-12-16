@@ -1,6 +1,5 @@
 import { shuttleSettings } from "./special-layouts.ts";
-import { isStationLaunchMode } from "../solver/ride-operations.ts";
-import { RideMode, type CoasterRideSpec } from "@neuro-coaster/protocol";
+import { isStationLaunchMode, RideMode, type CoasterRideSpec } from "@neuro-coaster/protocol";
 
 export type CoasterModeName = "continuous_circuit" | "powered_launch" | "reverse_incline";
 

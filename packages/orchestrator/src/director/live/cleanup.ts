@@ -1,8 +1,10 @@
 import {
+  pointKey,
   PERSISTENT_LITTER_TICKS, StaffOrders, StaffType, describeEngineError, worldToTile,
   type LitterSummary, type StaffSummary, type ZoneSummary,
 } from "@neuro-coaster/protocol";
-import { cleaningGraph, key, litterLayer, sameSector } from "../../world/handyman.ts";
+import { cleaningGraph, litterLayer } from "../../world/handyman.ts";
+import { inZone } from "../../world/sectors.ts";
 import type { ActionExecutionFeedback } from "../engine.ts";
 import type { LiveContext } from "./context.ts";
 import { composition } from "../sanitation.ts";
@@ -11,7 +13,7 @@ import { moveStaff } from "./patrols.ts";
 const identity = (p: LitterSummary) => p.observationId!;
 const sweeper = (s: StaffSummary) => s.staffType === "handyman" && (s.orders & 1) !== 0;
 const allowed = (s: StaffSummary, p: LitterSummary) =>
-  !s.patrol?.length || s.patrol.some(tile => key(tile) === key(p));
+  !s.patrol?.length || s.patrol.some(tile => pointKey(tile) === pointKey(p));
 
 // Snapshot targets once. New litter appearing during a job belongs to the next pass.
 export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire: boolean,
@@ -29,13 +31,13 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
   const read = async () => (await ctx.client.getGuestsSummary()).litter ?? [];
   const targets = (await read()).flatMap(p => {
     if (p.observationId === undefined ||
-      p.z === undefined || (zone && !sameSector(p, zone))) return [];
+      p.z === undefined || (zone && !inZone(p, zone))) return [];
     const t = grid.get(p.x, p.y);
     if (!t?.hasPath || (!t.owned && !t.hasRights)) return [];
     // Peep placement needs the path's base Z, even on slopes and elevated paths.
     const path = litterLayer(grid, p);
     if (!path) return [];
-    const isolated = !graph.get(key(p))?.layers?.has(path);
+    const isolated = !graph.get(pointKey(p))?.layers?.has(path);
     if (isolated && (!t.owned || !returns.length)) return [];
     return [{ ...p, z: path.pathZ, isolated }];
   });
@@ -134,13 +136,13 @@ export async function assistHotspot(ctx: LiveContext, workerId: number, zone: Zo
   if (snapshot.paused || snapshot.scenario.status !== "inProgress") return "";
   const member = staff.find(s => s.id === workerId && sweeper(s) && s.patrolMode === "roam" &&
     !s.patrol?.length && s.x >= 0);
-  if (!member || sameSector({ x: worldToTile(member.x), y: worldToTile(member.y) }, zone)) return "";
-  const old = (guests.litter ?? []).filter(p => sameSector(p, zone) &&
+  if (!member || inZone({ x: worldToTile(member.x), y: worldToTile(member.y) }, zone)) return "";
+  const old = (guests.litter ?? []).filter(p => inZone(p, zone) &&
     (p.observedTicks ?? 0) >= PERSISTENT_LITTER_TICKS);
   if (old.length < 6) return "";
   for (const p of old.sort((a,b) => b.observedTicks! - a.observedTicks!)) {
     const layer = litterLayer(grid, p);
-    if (!layer || !graph.get(key(p))?.layers?.has(layer)) continue;
+    if (!layer || !graph.get(pointKey(p))?.layers?.has(layer)) continue;
     if (await moveStaff(ctx, member, { x: p.x, y: p.y, z: layer.pathZ })) {
       return "Roaming handyman #" + member.id + " dropped at old litter in zone #" + zone.id + ".";
     }
