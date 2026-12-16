@@ -40,7 +40,7 @@ import { getRideOwner, readNetworkInfo } from "./multiplayer.ts";
 
 export const PLUGIN_VERSION = "0.2.0";
 
-export function hasGuiUi(): boolean {
+function hasGuiUi(): boolean {
   return typeof ui !== "undefined";
 }
 

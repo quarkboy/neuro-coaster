@@ -9,7 +9,7 @@ import {
   type IpcResponse,
 } from "@neuro-coaster/protocol";
 
-export type RequestHandler = (
+type RequestHandler = (
   req: IpcRequest,
   reply: (res: IpcResponse) => void,
   clientId: number,
@@ -19,13 +19,11 @@ export type RequestHandler = (
  * Localhost-only NDJSON TCP listener bridging OpenRCT2 to the external orchestrator.
  */
 export class PluginTransport {
-  private server: Listener | null = null;
   private clients: Socket[] = [];
   private nextClientId = 1;
 
   start(port: number, onRequest: RequestHandler, onDisconnect?: (clientId: number) => void): void {
     const server = network.createListener();
-    this.server = server;
 
     server.on("connection", (conn: Socket) => {
       const clientId = this.nextClientId++;
@@ -115,17 +113,5 @@ export class PluginTransport {
         // Disconnected clients are cleaned up by close/error handlers.
       }
     }
-  }
-
-  stop(): void {
-    if (this.server) {
-      try {
-        this.server.close();
-      } catch {
-        // Ignore close errors during teardown.
-      }
-      this.server = null;
-    }
-    this.clients = [];
   }
 }

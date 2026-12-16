@@ -29,7 +29,7 @@ function formatCashTenths(tenths: number): string {
   return `${neg ? "-" : ""}$${Number.isInteger(dollars) ? dollars.toFixed(0) : dollars.toFixed(2)}`;
 }
 
-export function formatLiveKpi(): string {
+function formatLiveKpi(): string {
   const m = MONTHS[date.month] ?? `M${date.month + 1}`;
   return `${park.name} | ${formatCashTenths(park.cash)} | G:${park.guests} | R:${park.rating} | ${m} ${date.day}, Y${date.year}`;
 }
@@ -205,7 +205,7 @@ export function tickHud(pluginTicks: number): void {
   }
 }
 
-export function showToast(toast: HudToastParams): void {
+function showToast(toast: HudToastParams): void {
   if (typeof ui === "undefined") {
     return;
   }

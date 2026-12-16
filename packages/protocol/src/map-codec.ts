@@ -76,7 +76,7 @@ const SPAN_KINDS: readonly TileSpanKind[] = [
   "banner",
 ];
 
-export function spanKindCode(kind: TileSpanKind): number {
+function spanKindCode(kind: TileSpanKind): number {
   return SPAN_KINDS.indexOf(kind);
 }
 

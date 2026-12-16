@@ -5,17 +5,6 @@
 
 export type TrackElemTypeId = number;
 
-export interface TrackHeadState {
-  x: number;
-  y: number;
-  z: number;
-  direction8: number;
-  slope: number;
-  bank: number;
-  speedMph: number;
-  energyMargin: number;
-}
-
 export interface RideRatingTuple {
   /** Fixed-point 2 decimal places (`fixed16_2dp`), e.g. 650 = 6.50. */
   excitement: number;
@@ -168,8 +157,6 @@ export interface CoasterSimResult {
   inversions: number;
   totalAirTimeHundredths: number;
   ratings?: RideRatingTuple;
-  head?: TrackHeadState;
-  diagnostics?: CoasterDiagnostic[];
   pieceStats: CoasterPieceTelemetry[];
 }
 

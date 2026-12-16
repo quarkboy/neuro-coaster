@@ -186,7 +186,6 @@ export interface MapDirtyPayload {
 export interface RegisterAgentParams {
   agentId: string;
   agentName: string;
-  role?: string;
 }
 
 export interface RegisterAgentResult {

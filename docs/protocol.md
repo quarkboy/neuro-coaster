@@ -68,7 +68,7 @@ Or on error:
 | `get_ride_tracks` | `{ rideId? }` | `{ pieces: RideTrackPieceInfo[] }` | Every placed track piece of one ride, or of all rides: type, world position, direction, station, chain and brake speed. The plugin answers from a per-tile cache that it refreshes only where executed actions dirtied the map. |
 | `query_batch` | `{ calls: EngineActionCall[] }` | `QueryBatchResult` | Runs `context.queryAction` for each call in one round-trip. Never mutates state. |
 | `execute_batch` | `{ calls: EngineActionCall[], stopOnError?: boolean }` | `ExecuteBatchResult` | Runs `context.executeAction` for each call, attributed to the calling registered agent. Stops on the first error when `stopOnError` is true (default). No pacing. |
-| `register_agent` | `{ agentId, agentName, role? }` | `RegisterAgentResult` | Registers the IPC client socket's agent identity for `map_dirty` edit attribution, ride ownership tracking, and soft site reservations. |
+| `register_agent` | `{ agentId, agentName }` | `RegisterAgentResult` | Registers the IPC client socket's agent identity for `map_dirty` edit attribution, ride ownership tracking, and soft site reservations. |
 | `reserve_site` | `{ reservationId, tiles: TileXY[], label?, ttlMs? }` | `ReserveSiteResult` | Soft-reserves candidate tiles (`5s–300s` TTL, default `60s`, auto-cleaned on socket disconnect) and returns any overlapping reservations held by other agents. |
 | `release_site` | `{ reservationId? }` | `ReleaseSiteResult` | Releases one reservation by ID, or all reservations owned by the calling socket when omitted. |
 | `list_reservations` | `{ excludeSelf? }` | `ListReservationsResult` | Lists active soft site reservations (pruning expired entries first), optionally excluding the caller's own agent. |
