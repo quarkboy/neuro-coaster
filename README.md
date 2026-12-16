@@ -123,7 +123,7 @@ Run `npm start -- help` for all options. Common flags:
 - `--chaos`: Enable optional `guest_action`
 - `--no-hud`: Start with the in-window retro HUD hidden
 - `--no-auto-camera`: Disable periodic auto-director camera panning
-- `--auto-pause`: Auto-pause simulation while in `PLACEMENT_MODE`
+- `--auto-pause` pauses placement menus and ride drafts. Custom coaster decisions pause by default unless Neuro requests `keep_running`. See the [simulation clock](docs/neuro-integration.md#simulation-clock) for SDK speed controls and reminders.
 - `--motor-speed=<0..4>`: Pace of the on-screen cursor on the patched build. `1` is human speed (default), `2` twice as fast, `0` instant: no cursor motion, everything is applied at once. Also `MOTOR_SPEED` in `.env`, and adjustable live in the console
 
 ## Streamer Console & Overlay

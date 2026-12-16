@@ -82,6 +82,7 @@ test("retention separates value, affordability and item IDs and counts each gues
   world.guests.retention = f;
   const report = () => formatInspectReport("retention", world);
   assert.match(report(), /drink 1/);
+  assert.doesNotMatch(report(), /can.t afford 0|Navigation complaints by thought|long waits 0/);
   assert.match(report(), /Merry-Go-Round 1 \$1.50.*expensive 1/);
   assert.match(report(), /Cash: none 1, under \$5 but positive 1/);
   world.snapshot.attendance!.noMoney = true;
@@ -95,7 +96,7 @@ test("the October recovery pattern calls for investigation before expansion", ()
   world.snapshot.attendance!.previousMarketingSpend = 7000;
   const report = formatInspectReport("attendance", world);
   assert.match(report, /Previous month \$700/);
-  assert.match(report, /Rating down 56.*retention and staff/);
+  assert.match(report, /Rating down 56.*retention/);
   assert.doesNotMatch(report + formatParkBrief(world), /plateau/);
 });
 
@@ -118,4 +119,31 @@ test("navigation thoughts overlap and count each destination once per guest", ()
   const report = formatInspectReport("retention",world);
   assert.match(report,/cannot find exit 1, cannot find destination 2/);
   assert.match(report,/Merry-Go-Round 1 \(2\)/);
+});
+
+test("a quiet week doesn't invite intervention and no-money parks omit financial advice", () => {
+  const w = sampleWorld([week()]);
+  assert.doesNotMatch(formatParkBrief(w), /Inspect attendance or retention/);
+  assert.doesNotMatch(formatInspectReport("attendance", w), /to compare|Inspect retention/);
+  w.snapshot.attendance!.noMoney = true;
+  w.snapshot.attendance!.weeks.push(week([], -10));
+  assert.doesNotMatch(formatInspectReport("attendance", w), /marketing|ads|advertising|\$/i);
+  assert.doesNotMatch(formatInspectReport("rides", w), /profit=|price=/);
+});
+
+test("campaign runs use newest-first ranges without merging transitions or unknown weeks", () => {
+  const w = sampleWorld([week(), week([ad]), week([ad]), { ...week(), changes: ["ads"] }, week(), week()]);
+  const report = formatInspectReport("attendance", w);
+  assert.match(report, /1–2 no ads, 3 ad transition, 4–5 park ads, 6 no ads/);
+});
+
+test("later ride feedback pages retain counts and omit survey boilerplate", () => {
+  const w = sampleWorld();
+  w.rides = Array.from({ length: 6 }, (_, id) => ({ ...w.rides[0], id }));
+  const feedback = new GuestFeedback();
+  for (const r of w.rides) feedback.add(20, 100, [{type:"queuing_ages",item:r.id}], {hungry:false, thirsty:false});
+  w.guests.retention = feedback.result();
+  const later = formatInspectReport("retention", w, 2);
+  assert.match(later, /#5 .*long waits 1/);
+  assert.doesNotMatch(later, /Happiness bar|Cash:|Next:/);
 });

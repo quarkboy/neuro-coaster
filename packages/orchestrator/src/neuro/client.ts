@@ -1,3 +1,4 @@
+import { TokenUsage } from "./token-usage.ts";
 import WebSocket from "ws";
 import { errorText } from "../errors.ts";
 import type {
@@ -21,9 +22,12 @@ interface ActiveForce {
 }
 
 export class NeuroClient {
+  readonly tokens = new TokenUsage();
   private readonly wsUrl: string;
   private readonly game: string;
   private readonly reconnectDelayMs: number;
+  private readonly staleForceGraceMs: number;
+  private staleForceTimer?: NodeJS.Timeout;
   private readonly handshakeTimeoutMs: number;
   private readonly maxQueuedContexts: number;
   private readonly onShutdownGraceful?: (wantsShutdown: boolean) => void;
@@ -31,24 +35,27 @@ export class NeuroClient {
 
   private socket: WebSocket | null = null;
   private closed = false;
+  private finishStartup?: () => void;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private activeActions = new Map<string, NeuroActionDef>();
   private activeForce: ActiveForce | null = null;
   // SDK v1 has no cancellation message. A local dismissal does not retire
   // the prompt on the peer until a matching action succeeds or it reconnects.
   private sentForce: ActiveForce | null = null;
-  private pendingActions = new Map<string, ActiveForce | null>();
+  private pendingActions = new Map<string, { answering: ActiveForce | null; name: string; args: unknown }>();
+  private lastFailure?: { key: string; count: number };
   private wantsShutdown = false;
   private actionHandlers = new Set<ActionHandler>();
   private reconnectListeners = new Set<() => void>();
   private queuedContexts: Array<{ message: string | (() => string); silent: boolean }> = [];
   private hasConnectedOnce = false;
-  private connectResolve: (() => void) | null = null;
+  private readonly connectWaiters: Array<() => void> = [];
 
   constructor(options: NeuroClientOptions) {
     this.wsUrl = options.wsUrl;
     this.game = options.game ?? "RollerCoaster Tycoon 2";
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1200;
+    this.staleForceGraceMs = options.staleForceGraceMs ?? 10_000;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? 8000;
     this.maxQueuedContexts = Math.max(1, options.maxQueuedContexts ?? 20);
     this.onShutdownGraceful = options.onShutdownGraceful;
@@ -56,7 +63,7 @@ export class NeuroClient {
   }
 
   isConnected(): boolean {
-    return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+    return !this.finishStartup && this.socket !== null && this.socket.readyState === WebSocket.OPEN;
   }
 
   onAction(handler: ActionHandler): () => void {
@@ -81,7 +88,7 @@ export class NeuroClient {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
-      this.connectResolve = resolve;
+      this.connectWaiters.push(resolve);
       this.openSocket();
     });
   }
@@ -98,12 +105,11 @@ export class NeuroClient {
     });
     this.socket = sock;
 
-    sock.on("open", () => {
-      if (this.closed) {
-        sock.close();
-        return;
-      }
-      this.sendRaw("startup");
+    let registrationTimer: NodeJS.Timeout | undefined;
+    const register = () => {
+      if (this.socket !== sock || sock.readyState !== WebSocket.OPEN || this.closed) return;
+      clearTimeout(registrationTimer);
+      this.finishStartup = undefined;
       const registered = [...this.activeActions.values()];
       if (registered.length > 0) {
         this.sendRaw("actions/register", { actions: registered });
@@ -116,9 +122,7 @@ export class NeuroClient {
       this.flushForce();
       const isReconnect = this.hasConnectedOnce;
       this.hasConnectedOnce = true;
-      const res = this.connectResolve;
-      this.connectResolve = null;
-      if (res) res();
+      for (const resolve of this.connectWaiters.splice(0)) resolve();
       if (isReconnect) {
         for (const listener of this.reconnectListeners) {
           try {
@@ -128,6 +132,16 @@ export class NeuroClient {
           }
         }
       }
+    };
+
+    sock.on("open", () => {
+      if (this.closed) return sock.close();
+      this.sendRaw("startup");
+      if (!this.activeActions.size) return register();
+      // Gary asks for the entire catalog shortly after startup. Answer that
+      // request once, or register proactively for peers that never ask.
+      this.finishStartup = register;
+      registrationTimer = setTimeout(register, 500);
     });
 
     sock.on("message", (raw) => {
@@ -139,11 +153,14 @@ export class NeuroClient {
     });
 
     sock.on("close", () => {
+      clearTimeout(registrationTimer);
       if (this.socket === sock) {
+        this.finishStartup = undefined;
         this.socket = null;
       }
       this.pendingActions.clear();
-      this.sentForce = null;
+      this.lastFailure = undefined;
+      this.releaseSentForce();
       if (!this.closed) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => {
@@ -164,6 +181,10 @@ export class NeuroClient {
       return;
     }
 
+    if (this.finishStartup && msg.command !== "startup") {
+      this.finishStartup();
+      if (msg.command === "actions/reregister_all") return;
+    }
     if (msg.command === "actions/reregister_all") {
       const actions = [...this.activeActions.values()];
       if (actions.length > 0) {
@@ -185,13 +206,14 @@ export class NeuroClient {
         return;
       }
       const answering = this.sentForce?.actionNames.includes(data.name) ? this.sentForce : null;
-      this.pendingActions.set(data.id, answering);
+      const pending = { answering, name: data.name, args: data.data };
+      this.pendingActions.set(data.id, pending);
       if (answering && answering !== this.activeForce) {
         // Failure tells Neuro to retry the obsolete prompt indefinitely.
         this.sendActionResult(data.id, true, "That prompt has expired. No change was made.");
         return;
       }
-      let parsedArgs: unknown = {};
+      let parsedArgs: unknown = typeof data.data === "string" ? {} : data.data ?? {};
       if (typeof data.data === "string" && data.data.trim() !== "") {
         try {
           parsedArgs = JSON.parse(data.data);
@@ -200,6 +222,7 @@ export class NeuroClient {
           return;
         }
       }
+      pending.args = parsedArgs;
       const call: NeuroActionCall = {
         id: data.id,
         name: data.name,
@@ -219,6 +242,7 @@ export class NeuroClient {
     }
     const frame = data !== undefined ? { game: this.game, command, data } : { game: this.game, command };
     this.socket.send(JSON.stringify(frame));
+    this.tokens.record(command, data);
   }
 
   private flushForce(): void {
@@ -260,6 +284,7 @@ export class NeuroClient {
     }
 
     this.activeActions = nextMap;
+    this.tokens.setCatalog([...nextMap.values()]);
 
     if (this.isConnected()) {
       if (toUnregister.length > 0) {
@@ -285,11 +310,24 @@ export class NeuroClient {
   }
 
   sendActionResult(id: string, success: boolean, message: string): void {
-    const answering = this.pendingActions.get(id);
-    if (!this.pendingActions.delete(id) || !this.isConnected()) return;
+    const pending = this.pendingActions.get(id);
+    if (!pending || !this.pendingActions.delete(id) || !this.isConnected()) return;
+    const { answering, name, args } = pending;
+    // Compare flat SDK arguments independently of field order and request ID.
+    // Always answer, including forced choices. A rejection must never clear a force.
+    if (success) this.lastFailure = undefined;
+    else {
+      const fields = args && typeof args === "object" && !Array.isArray(args)
+        ? Object.keys(args).sort().map(k => [k, (args as Record<string, unknown>)[k]]) : args;
+      const key = JSON.stringify([name, fields, message]);
+      const count = this.lastFailure?.key === key ? this.lastFailure.count + 1 : 1;
+      this.lastFailure = { key, count };
+      if (count === 2) this.log(`Repeated SDK rejection for ${name}: ${message}`);
+      if (count >= 2) message = `Unchanged request failed ${count} times. ${message} Change the arguments or choose another action.`;
+    }
     this.sendRaw("action/result", { id, success, message });
     if (success && answering && answering === this.sentForce) {
-      this.sentForce = null;
+      this.releaseSentForce();
       if (this.activeForce === answering) this.clearForce();
     }
     this.flushForce();
@@ -327,7 +365,7 @@ export class NeuroClient {
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       force.timer = setTimeout(() => {
         if (this.activeForce !== force) return;
-        this.activeForce = null;
+        this.clearForce();
         if (force.onTimeout) {
           void Promise.resolve(force.onTimeout()).catch((err) => {
             this.log(`Force timeout callback error: ${errorText(err)}`);
@@ -346,6 +384,27 @@ export class NeuroClient {
       clearTimeout(this.activeForce.timer);
     }
     this.activeForce = null;
+    this.scheduleStaleForceRecovery();
+  }
+
+  private releaseSentForce(): void {
+    clearTimeout(this.staleForceTimer);
+    this.staleForceTimer = undefined;
+    this.sentForce = null;
+  }
+
+  // A peer can exhaust its retries without telling us. Never send a second
+  // force on that connection. Reconnect to replay only the current choice.
+  private scheduleStaleForceRecovery(): void {
+    if (!this.sentForce || this.staleForceTimer) return;
+    this.staleForceTimer = setTimeout(() => {
+      this.staleForceTimer = undefined;
+      if (!this.sentForce || this.sentForce === this.activeForce || !this.isConnected()) return;
+      if (this.pendingActions.size) return this.scheduleStaleForceRecovery();
+      this.log("Retired SDK prompt unanswered. Reconnecting to restore decisions.");
+      this.socket?.close(1000, "Retired prompt expired");
+    }, this.staleForceGraceMs);
+    this.staleForceTimer.unref();
   }
 
   hasActiveForce(): boolean {
@@ -358,17 +417,14 @@ export class NeuroClient {
 
   close(): void {
     this.closed = true;
+    this.finishStartup = undefined;
     clearTimeout(this.reconnectTimer);
     this.pendingActions.clear();
-    this.sentForce = null;
+    this.releaseSentForce();
     this.queuedContexts = [];
     this.reconnectListeners.clear();
     this.clearForce();
-    if (this.connectResolve) {
-      const res = this.connectResolve;
-      this.connectResolve = null;
-      res();
-    }
+    for (const resolve of this.connectWaiters.splice(0)) resolve();
     if (this.socket) {
       try {
         this.socket.close();

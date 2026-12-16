@@ -482,8 +482,8 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
 
     async startDirector(opts = {}): Promise<void> {
       subscriptions.push(
-        settings.subscribe((next, changed) => {
-          if (changed.has("gameSpeed") && agents[0]) {
+        settings.subscribe((next, changed, source) => {
+          if (source !== "speed_override" && changed.has("gameSpeed") && agents[0]) {
             void agents[0].director.runOperatorAction("Game speed", (eng) => eng.setGameSpeed(next.gameSpeed));
           }
           if (changed.has("hudVisible")) {

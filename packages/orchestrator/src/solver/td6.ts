@@ -52,7 +52,13 @@ export interface ParsedTd6 {
 }
 
 const TD6_HEADER_SIZE = 0xa3;
-const ROTATION_CONTROL_TOGGLE_ALIAS = 256;
+// TD6 stores a byte. OpenRCT2 expands two legacy aliases on import.
+// TD7 already carries the full track type.
+export function td6TrackType(raw: number, rideType: number): number {
+  if (raw === 101) return 255; // inverted quarter loop
+  if (raw === 100 && (rideType === 54 || rideType === 94)) return 256; // spinning control
+  return raw;
+}
 
 /** Track element types that carry a brake/booster speed in TD6 flags. */
 const TRACK_TYPES_WITH_SPEED = new Set<number>([
@@ -157,7 +163,6 @@ export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string)
       if (all === 0) break;
     }
   } else {
-    const isWildMouse = rideType === 54 || rideType === 94;
     if (version === "td7") {
       while (pos + 2 <= data.length) {
         const type = view.getUint16(pos, true);
@@ -179,7 +184,7 @@ export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string)
         if (pos + 2 > data.length) break;
         const flags = view.getUint8(pos + 1);
         pos += 2;
-        const type = isWildMouse && rawType === 0xfc ? ROTATION_CONTROL_TOGGLE_ALIAS : rawType;
+        const type = td6TrackType(rawType, rideType);
         trackElements.push(decodeElement(type, flags, "td6"));
       }
     }

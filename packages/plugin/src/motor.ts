@@ -96,7 +96,7 @@ interface NeuroMotorApi {
   uiState(): MotorUiState;
   locate(kind: string, query: Omit<MotorLocateParams, "kind"> & { trackType?: number }): MotorListItem | null;
   pick(
-    point: ScreenXY & { entities?: boolean },
+    point: MotorPickParams,
   ): Omit<MotorPickResult, "overWorld" | "window"> & { overWorld?: boolean; window?: string };
   typeText(text: string): boolean;
 }
@@ -690,6 +690,7 @@ export function motorPick(params: Partial<MotorPickParams>): MotorPickResult {
   const point = {
     x: finite(params.x, "x"),
     y: finite(params.y, "y"),
+    ...(params.peepDrop === true ? { peepDrop: true } : {}),
     ...(params.entities === true ? { entities: true } : {}),
   };
   const motor = getMotor();

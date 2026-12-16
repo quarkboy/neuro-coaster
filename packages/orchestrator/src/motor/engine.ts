@@ -280,7 +280,7 @@ export class MotorEngine {
       await this.cursorAction("press", {}, signal);
       signal.throwIfAborted();
       if (rest.length) {
-        const path = rest.map(({ x, y }) => ({ x, y, durationMs: scaleMs(40, this.speed) }));
+        const path = rest.map(({ x, y }) => ({ x, y, durationMs: Math.max(50, scaleMs(40, this.speed)) }));
         const id = this.nextId++;
         const finished = await this.animate(id, pathDurationMs(path), signal, () =>
           this.client.request("motor_cursor", { id, path }),
@@ -386,11 +386,12 @@ export class MotorEngine {
   }
 
   /** What the main view shows at a screen point, and whether a click there reaches the world. */
-  async pick(point: ScreenXY, options: { entities?: boolean } = {}): Promise<MotorPickResult | null> {
+  async pick(point: ScreenXY, options: { entities?: boolean; peepDrop?: boolean } = {}): Promise<MotorPickResult | null> {
     if (!this.canCapture) return null;
     return this.client.request("motor_pick", {
       x: Math.round(point.x),
       y: Math.round(point.y),
+      ...(options.peepDrop ? { peepDrop: true } : {}),
       ...(options.entities ? { entities: true } : {}),
     });
   }

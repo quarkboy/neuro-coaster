@@ -42,7 +42,7 @@ export interface PathPlanOptions {
   isQueue: boolean;
   /** Existing path tiles are treated as valid goal targets when `targets` is omitted. */
   connectToAnyExistingPath?: boolean;
-  /** Maximum elevated height above surfaceZ in Z units (default 64 = 4 land steps). */
+  /** Maximum elevated height above land or water in Z units (default 64 = 4 land steps). */
   maxHeightAboveSurface?: number;
   /** Avoid creating 2x2 wide regular paths (default true). */
   forbidWidePaths?: boolean;
@@ -238,7 +238,7 @@ export function canSupportPathAt(
   const floor = Math.max(followsTerrain ? tile.surfaceZ : groundTopZ(tile), waterClearance);
   if (terrainBand(tile, baseZ, pathHighZ, floor) === "blocked") return false;
   const maxTileZ = sloped ? baseZ + LAND_STEP : baseZ;
-  if (maxTileZ - tile.surfaceZ > maxHeightAboveSurface) return false;
+  if (maxTileZ - Math.max(tile.surfaceZ, tile.waterHeight) > maxHeightAboveSurface) return false;
 
   // Forbid any regular path bordering an existing queue tile, and forbid queues bordering another queue.
   if (hasAdjacentQueue(grid, tx, ty, baseZ, exitZ)) {

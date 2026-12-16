@@ -1,10 +1,14 @@
 import {
   RideModifyType,
+  dirDelta,
+  tileToWorld,
+  TrackElemType,
   describeEngineError,
   type EngineActionCall,
   type EngineActionResult,
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
+import { availableRideName } from "../solver/ride-names.ts";
 import { bindStep, type BuildPlan } from "../solver/build-plan.ts";
 import type { Stage, StagedBuild } from "../stage/stage.ts";
 import { formatDollars } from "./presenter.ts";
@@ -40,7 +44,7 @@ export interface ExecuteBuildOptions {
 }
 
 /** Headroom kept on top of the dry-run estimate for steps that cannot be queried. */
-const COST_MARGIN = 200;
+export const COST_MARGIN = 200;
 
 function fail(plan: BuildPlan, failure: BuildFailure, error: string): BuildResult {
   return { ok: false, cost: 0, queueTiles: plan.queueTiles, exitTiles: plan.exitTiles, failure, error };
@@ -56,10 +60,10 @@ function fail(plan: BuildPlan, failure: BuildFailure, error: string): BuildResul
  * 3. Dry-runs every remaining track and footpath placement with `queryAction`,
  *    so a map that changed since planning (another player, a human) or an
  *    unaffordable build is caught before anything more is placed.
- * 4. Executes the steps: in one batch on an instant stage, otherwise one at a
+ * 4. Executes the steps: in batches on an instant stage, otherwise one at a
  *    time. Each is first offered to the staged build; a step it does not take
  *    is presented by the stage and run here.
- * 5. On any failure takes back what was placed, including the ride.
+ * 5. On a required step failure takes back what was placed, including the ride.
  *
  * It never substitutes a different site; choosing what to do next is the caller's job.
  */
@@ -116,6 +120,12 @@ export async function runBuildPlan(
 
   if (rideId !== undefined && existingRideId === undefined) options.onRideCreated?.(rideId);
   const calls = plan.steps.map((s) => bindStep(s, rideId));
+  const rename = calls.find(c => c.action === "ridesetname");
+  let name = plan.label;
+  if (rename && rideId !== undefined) {
+    name = await availableRideName(client, String(rename.args.name), rideId);
+    rename.args = { ...rename.args, name };
+  }
   const discardRide = async (): Promise<void> => {
     if (rideId !== undefined && existingRideId === undefined) {
       await client.executeBatch(
@@ -148,14 +158,37 @@ export async function runBuildPlan(
 
   const results: EngineActionResult[] = [];
   let failure: BuildFailure | null = null;
+  const firstDoor = plan.design ? calls.findIndex((c, i) =>
+    c.action === "rideentranceexitplace" && !staged?.done.has(i)) : -1;
+
+  const bindDoors = async () => {
+    const error = await bindSavedDoors(client, rideId, plan, calls, staged)
+      .catch(err => "Could not verify saved station positions: " + String(err));
+    if (!error) return true;
+    results.push({ ok: false, error: 1, cost: 0, errorMessage: error });
+    failure = "engine";
+    return false;
+  };
 
   if (stage.instant) {
-    const exec = await client.executeBatch(calls, true);
-    results.push(...exec.results);
-    if (exec.completedCount !== calls.length) failure = "engine";
+    while (results.length < calls.length) {
+      if (results.length === firstDoor && !(await bindDoors())) break;
+      const remaining = calls.slice(results.length, results.length < firstDoor ? firstDoor : undefined);
+      const exec = await client.executeBatch(remaining, true);
+      results.push(...exec.results);
+      if (exec.completedCount === remaining.length) continue;
+      // A concurrent rename may have taken our choice. Resume after that
+      // optional step, retaining result indices for any later rollback.
+      if (exec.results.length !== exec.completedCount + 1 ||
+          remaining[exec.completedCount]?.action !== "ridesetname") {
+        failure = "engine";
+        break;
+      }
+    }
   } else {
     try {
       for (let i = 0; i < calls.length; i++) {
+        if (i === firstDoor && !(await bindDoors())) break;
         if (staged?.done.has(i)) {
           results.push({ ok: true, error: 0, cost: 0 });
           continue;
@@ -167,7 +200,7 @@ export async function runBuildPlan(
           result = (await client.executeBatch([calls[i]], true)).results[0] ?? { ok: false, error: 1, cost: 0 };
         }
         results.push(result);
-        if (!result.ok) {
+        if (!result.ok && calls[i].action !== "ridesetname") {
           failure = "engine";
           break;
         }
@@ -181,11 +214,14 @@ export async function runBuildPlan(
   }
 
   if (failure === null) {
-    for (const r of results) cost += r.cost;
+    for (const r of results) if (r.ok) cost += r.cost;
+    if (rename && !results[calls.indexOf(rename)]?.ok) {
+      name = (await client.getRides()).find(r => r.id === rideId)?.name ?? "unnamed ride";
+    }
     return {
       ok: true,
       rideId,
-      name: plan.label,
+      name,
       cost,
       queueTiles: plan.queueTiles,
       exitTiles: plan.exitTiles,
@@ -210,7 +246,28 @@ export async function runBuildPlan(
     if (undo.length) await client.executeBatch(undo,false);
   }
   await discardRide();
-  return fail(plan, failure, failure === "cancelled" ? "Build cancelled." : describeEngineError(results));
+  const required = results.filter((_, i) => calls[i]?.action !== "ridesetname");
+  return fail(plan, failure, failure === "cancelled" ? "Build cancelled." : describeEngineError(required));
+}
+
+/** Resolve each door after track placement. The station slot is assigned by
+ * OpenRCT2, and loading and unloading platforms can be at different heights. */
+async function bindSavedDoors(
+  client: IpcClient, rideId: number | undefined, plan: BuildPlan, calls: EngineActionCall[], staged: StagedBuild | null,
+): Promise<string | undefined> {
+  if (rideId === undefined) return "Missing ride for saved station.";
+  const { pieces } = await client.getRideTracks(rideId);
+  for (const [i, call] of calls.entries()) {
+    if (call.action !== "rideentranceexitplace" || staged?.done.has(i)) continue;
+    const { dx, dy } = dirDelta(Number(call.args.direction));
+    const x = Number(call.args.x) + tileToWorld(dx);
+    const y = Number(call.args.y) + tileToWorld(dy);
+    const station = pieces.find(p => p.rideId === rideId && p.x === x && p.y === y && p.z === plan.steps[i].z &&
+      (p.type === TrackElemType.BEGIN_STATION || p.type === TrackElemType.MIDDLE_STATION ||
+       p.type === TrackElemType.END_STATION))?.station;
+    if (station == null) return "No adjacent station at the saved " + plan.steps[i].kind + " height.";
+    call.args.station = station;
+  }
 }
 
 /** Takes back the footpaths a failed build placed, newest first. Track goes with the ride. */

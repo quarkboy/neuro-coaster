@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { draftMessages, optionMessages } from "../packages/orchestrator/src/coaster/messages.ts";
+import { draftMessages, optionMessages, returnAdvice } from "../packages/orchestrator/src/coaster/messages.ts";
 import {
   buildMessages,
   landscapeMessages,
@@ -90,4 +90,14 @@ test("coaster draft results read correctly with every optional part on and off",
   assert.equal(draftMessages.added("Small drop", true), "Added Small drop — circuit is now closed!");
   assert.equal(optionMessages.macroPreview({ exitSpeedMph: 31.6, relHeightFt: -12, pieces: 4 }), "exit 32 mph, -12ft, 4 pcs");
   assert.equal(optionMessages.macroPreview({ exitSpeedMph: 8, relHeightFt: 20, pieces: 2 }), "exit 8 mph, +20ft, 2 pcs");
+});
+
+test("automatic returns flag long straights and disproportionate routes without treating brakes as flats", () => {
+  const flats = Array(8).fill({ type: 0 });
+  const brake = { type: 99 };
+  assert.match(returnAdvice(flats, 60), /8 straight flat tiles/);
+  assert.equal(returnAdvice([...flats.slice(1), brake, ...flats.slice(1)], 20), "");
+  const winding = Array(10).fill([{ type: 43 }, { type: 0 }]).flat();
+  assert.match(returnAdvice(winding, 40), /long automatic return/);
+  assert.equal(returnAdvice(winding, 41), "");
 });

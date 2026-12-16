@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { TrackElemType as E, TrackPlaceFlag } from "@neuro-coaster/protocol";
+import { RideMode, RideType, TrackElemType as E, TrackPlaceFlag } from "@neuro-coaster/protocol";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import {
@@ -23,7 +23,7 @@ async function withEngine(scenarioPath: string, run: (client: IpcClient) => Prom
   const client = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
   try {
     launcher.start({ scenarioPath, headless: true, userDataPath, ipcPort, hostPort: 11882 });
-    await client.connect();
+    await client.connect(150);
     await run(client);
   } finally {
     client.close();
@@ -103,13 +103,23 @@ test("native coaster capabilities, compound track, lifts and returning shuttles"
         assert.ok(spec);
         assert.ok(isCustomCoasterEligible(spec));
         const item = { ...object, category: "rollercoaster", rideType, objectIndex: object.index };
-        const [site] = planCustomCoasterStationSites(await getGrid(), item, spec, segmentsByType, { maxSites: 2 });
-        assert.ok(site);
-        const start = await CoasterDraftSession.start({
-          client, getGrid, stage: new HeadlessStage(), segmentsByType, pathStyle,
-        }, site);
-        assert.ok(start.ok, start.ok ? "" : start.error);
-        const { session } = start;
+        // A site guarantees some departure. Earlier test rides can block
+        // the particular lift under test, so check the other sites too.
+        const sites = planCustomCoasterStationSites(await getGrid(), item, spec, segmentsByType, { maxSites: 5 });
+        let selected: CoasterDraftSession | undefined;
+        for (const site of sites) {
+          const start = await CoasterDraftSession.start({
+            client, getGrid, stage: new HeadlessStage(), segmentsByType, pathStyle,
+          }, site);
+          assert.ok(start.ok, start.ok ? "" : start.error);
+          if (start.view.options.some(o => o.macroId === id)) {
+            selected = start.session;
+            break;
+          }
+          assert.ok((await start.session.scrap()).ok);
+        }
+        assert.ok(selected, "No site offered " + id);
+        const session = selected;
         const add = async () => {
           const option = session.getView().options.find((o) => o.macroId === id);
           assert.ok(option);
@@ -159,5 +169,60 @@ test("a deliberate holding-brake stop releases before the vertical plunge", asyn
       rideType, rideObject, pieces: walk.pieces, includeParkTerrain: false, ignoreClearance: false,
     });
     assert.ok(sim.ok && sim.reachedEnd && !sim.stalled && !sim.crashed, sim.error);
+  });
+});
+
+test("Extreme Heights builds both launch towers and a Heartline transfer circuit", async t => {
+  const scenario = path.join(loadConfig().rct2DataPath, "Scenarios", "Extreme Heights.SC6");
+  if (!fs.existsSync(scenario)) return t.skip("Extreme Heights is unavailable");
+  await withEngine(scenario, async client => {
+    const segmentsByType = new Map((await client.getTrackSegments()).map(s => [s.type, s]));
+    const objects = (await client.getObjects("ride")).objects;
+    const getGrid = async () => TileGrid.fromMapResult(await client.getMapTiles());
+    const pathStyle = await resolveFootpathStyle(client);
+    for (const [rideType, mode, name] of [
+      [RideType.REVERSE_FREEFALL_COASTER, RideMode.LIM_POWERED_LAUNCH, "Freefall"],
+      [RideType.AIR_POWERED_VERTICAL_COASTER, RideMode.POWERED_LAUNCH, "Thrust"],
+      [RideType.HEARTLINE_TWISTER_COASTER, RideMode.CONTINUOUS_CIRCUIT, "Twister"],
+    ] as const) {
+      await t.test(name, async () => {
+        const object = objects.find(o => o.rideTypes?.includes(rideType))!;
+        const { spec } = await client.coasterRideSpec({ rideType, rideObject: object.index });
+        assert.ok(spec && isCustomCoasterEligible(spec));
+        const item = { ...object, category: "rollercoaster", rideType, objectIndex: object.index };
+        const sites = planCustomCoasterStationSites(await getGrid(), item, spec, segmentsByType, { maxSites: 8 });
+        assert.ok(sites.length, "no sites");
+        const deps = { client, getGrid, stage: new HeadlessStage(), segmentsByType, pathStyle };
+        const start = await CoasterDraftSession.start(deps, sites[0]!);
+        assert.ok(start.ok, start.ok ? "" : start.error);
+        const { session } = start;
+        const heartline = rideType === RideType.HEARTLINE_TWISTER_COASTER;
+        const options = session.getView().options;
+        assert.ok(options.every(o => o.projected));
+        if (heartline) assert.ok(options.some(o => o.macroId?.startsWith("heartline_right")));
+        const option = options[0]!;
+        assert.ok(option);
+        const added = await session.addElement(option.choice);
+        assert.ok(added.ok, added.message);
+        assert.ok(session.getView().isClosed);
+        assert.equal(session.getView().isShuttle, !heartline);
+        assert.equal(session.getView().options.length, 0);
+        const undo = await session.undoElements(1);
+        assert.ok(undo.ok, undo.message);
+        assert.ok(!session.getView().isClosed);
+        const rebuilt = await session.addElement(1);
+        assert.ok(rebuilt.ok, rebuilt.message);
+        const finish = await session.finish({ name, openImmediately: true });
+        assert.ok(finish.ok, finish.message);
+        const ride = (await client.getRides()).find(r => r.name === name);
+        assert.equal(ride?.status, "open");
+        assert.equal(ride.operation?.mode, mode);
+        const { pieces } = await client.getRideTracks(ride.id);
+        const types = new Set(pieces.map(p => p.type));
+        const required = heartline ? [E.HEARTLINE_TRANSFER_UP, E.HEARTLINE_TRANSFER_DOWN, E.LEFT_HEARTLINE_ROLL]
+          : [E.REVERSE_FREEFALL_SLOPE, E.REVERSE_FREEFALL_VERTICAL];
+        for (const type of required) assert.ok(types.has(type));
+      });
+    }
   });
 });

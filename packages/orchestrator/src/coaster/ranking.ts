@@ -1,4 +1,6 @@
-import type { MacroElementDef } from "./catalog.ts";
+import { dirDelta, TILE_SIZE } from "@neuro-coaster/protocol";
+import type { TrackHead } from "../solver/track-walker.ts";
+import type { MacroElementDef, WalkedMacro } from "./catalog.ts";
 
 /** Where the draft stands when the next elements are ranked. */
 export interface RankingState {
@@ -42,6 +44,7 @@ function score(m: MacroElementDef, s: RankingState): number {
     if (m.id === "drop_vertical_hold" && s.headHeightRelZ >= 208) return 126;
     if (m.id === "drop_vertical" && s.headHeightRelZ >= 224) return 125;
     if (m.id === "drop_steep_medium") return 120;
+    if (m.id.startsWith("drop_gentle_long_")) return 118;
     if (m.id === "drop_gentle_medium") return 115;
     if (m.id === "drop_gentle_short") return 110;
     if (m.id === "drop_steep_tall") return 105;
@@ -93,4 +96,27 @@ export function rankMacroCandidates(macros: readonly MacroElementDef[], state: R
   const rest = rotated.filter((m) => !turns.includes(m));
   rest.splice(4, 0, ...turns);
   return rest;
+}
+
+/** Prefer an actual gain in distance, allowing a turn to spend a few tiles
+ * getting pointed home. Look ahead one short straight to judge the exit. */
+export function returnScore(head: TrackHead, origin: TrackHead, walk: WalkedMacro): number {
+  const { next, macro } = walk;
+  if (macro.category === "lift" || macro.category === "brakes") return 0;
+  const distance = (point: TrackHead) => Math.hypot(origin.x - point.x, origin.y - point.y) / TILE_SIZE;
+  const before = distance(head);
+  const after = distance(next);
+  if (!after) return next.direction === origin.direction ? before : 0;
+  const facing = (point: TrackHead) => {
+    const { dx, dy } = dirDelta(point.direction);
+    return ((origin.x - point.x) * dx + (origin.y - point.y) * dy) / (TILE_SIZE * distance(point));
+  };
+  if (!before) return 0;
+  const gain = before - after;
+  const turn = facing(next) - facing(head);
+  // A quarter turn can be the first half of a U-turn when the station is behind.
+  if (facing(next) < 0 && turn < 0.5) return 0;
+  // Favour shaped track over repeatedly extending the return with flat tiles.
+  const score = gain + 4 * turn;
+  return macro.category === "straight" ? Math.min(score, 0.1) : score;
 }

@@ -13,8 +13,8 @@ This document describes the current compatibility of all **44** OpenRCT2 rollerc
 |---|---|---|
 | **Full Core Support** | **15** | Complete track vocabulary (station, hills/drops, turns, banking, helices, loops, brakes/boosters where supported) plus RTD-specific flag handling (`upInclineRequiresLift`, `noTestMode`, `poweredTrains`). |
 | **Partial Support** | **23** | Circuit builders with specialty pieces or layouts still missing. |
-| **Initial Support** | **3** | Spiral and Flying circuits and a single-spike Inverted Impulse shuttle. |
-| **Excluded** | **3** | Require dedicated tower or transfer geometry. |
+| **Initial Support** | **6** | Spiral, Flying and Heartline circuits plus three launch shuttle families. |
+| **Excluded** | **0** | Each type has a custom construction path. Vehicle availability and terrain still constrain it. |
 | **Total Audited** | **44** | — |
 
 ### From eligibility to a working ride
@@ -24,6 +24,16 @@ The matrix covers the pinned ride definitions. A park also needs an unlocked com
 The builder previews the full replacement for each suggested fix, preserving closed circuits, then checks again before removing track. A live edit can still collide with the same ride. See the [repeat runs](scenario-readiness.md#repeat-runs-through-the-sdk). A successful preview also cannot guarantee the measured rating, train configuration or length.
 
 [Operating modes](../packages/orchestrator/src/coaster/operating-modes.ts) map onto the ride’s supported modes. Continuous circuit can use its block-sectioned variant. A launch-only ride refuses that request. See [tuning](neuro-integration.md#44-coaster-builder-coaster_builder).
+
+### Stations over water
+
+Custom coasters can start on supports over owned water. The site menu distinguishes a station over water from an access path that crosses water. The four station pieces and both huts share a level deck. The planner leaves at least one land step above water, checks ride support height from the lakebed and keeps room for the outgoing and returning track. The path planner measures its bridge height allowance above the higher of land and water. The game still prices supports from the ground.
+
+`node --test tests/water-stations.test.ts` checks the height and ownership limits and opens a custom Mouse Cars coaster in Lucky Lake. It checks the actual queue and the return route through the exit. It also removes the entrance after placement to exercise recovery.
+
+Undo checks the ride, position, height and heading of the construction preview before clicking Demolish. If the window has selected another piece, including a station on a closed circuit, the motor uses the exact removal action instead. Finishing checks that the entire station still exists before placing doors.
+
+After the path tool closes, the builder checks both doors against the planned station coordinates, height and direction. It retries a missing door once using the game action directly. If verification still fails, the builder rolls back the access work and keeps the circuit available for another finish attempt.
 
 ### Tunnels through existing terrain
 
@@ -65,13 +75,13 @@ Run `node --test tests/tunnels.test.ts` to check clearance, routing and a live O
 2. **Eligibility gate (`isCustomCoasterEligible()` in `packages/orchestrator/src/coaster/catalog.ts`):**
    - Requires `hasTrack` and `isCoaster`.
    - Requires `TrackElemType.BEGIN_STATION`.
-   - Inverted Impulse uses its own gate requiring all station and spike pieces plus powered launch. The remaining requirements apply to circuits.
+   - The three launch shuttles and Heartline Twister require a compatible mode and every piece of at least one complete layout. The remaining requirements apply to ordinary circuits.
    - Requires at least one 90° quarter-turn (`LEFT_QUARTER_TURN_1_TILE`, `LEFT_QUARTER_TURN_3_TILES`, or `LEFT_QUARTER_TURN_5_TILES`).
    - Requires `UP_25` and `DOWN_25` 25° slopes.
    - Requires at least one propulsion source such as `chainLift`, `curvedLift`, `boosters`, `poweredTrains`, or station launch (`supportsStationLaunch()` checking `RideMode.POWERED_LAUNCH`, `POWERED_LAUNCH_PASSTHROUGH`, or `POWERED_LAUNCH_BLOCK_SECTIONED`).
 3. **Flat-to-flat macro composition & circuit closure (`catalog.ts`, `router.ts`, `draft-options.ts`, `ranking.ts`):**
    - Every macro element in `MACRO_ELEMENT_CATALOG` begins and ends level, unbanked, and orthogonal (`(direction & 4) === 0`), so any two macros chain cleanly and the 3D A* circuit closer (`findReturnToStationPath()`) always knows how to bring the track back to the station.
-   - On station-launched rides (`isStationLaunchMode(defaultMode)`), `CoasterDraftSession` sets `RideSetSetting.OPERATION` on launch (`22`, matching ~50 mph on LIM Launched) in both the live game and the scratch simulator, and `rankMacroCandidates()` prioritizes hills, inversions, and banked elements right out of the station (`headSpeedMph >= 20`).
+   - On ordinary station-launched circuits (`isStationLaunchMode(defaultMode)`), `CoasterDraftSession` sets `RideSetSetting.OPERATION` on launch (`22`, matching ~50 mph on LIM Launched) in both the live game and the scratch simulator, and `rankMacroCandidates()` prioritizes hills, inversions, and banked elements right out of the station (`headSpeedMph >= 20`).
    - On powered-train coasters (`poweredTrains`), `buildMacroOptions()` skips `minEntrySpeedMph` gating so powered climbs and hills can follow immediately out of the station.
    - On quarter-helix-only coasters (such as `InvertedRollerCoaster` and `CompactInvertedCoaster`), `getSupportedMacroElements()` swaps half-banked helices for paired 180° quarter-banked helix macros (`LEFT/RIGHT_QUARTER_BANKED_HELIX_LARGE_UP/DOWN`).
    - On `upInclineRequiresLift` coasters (`AlpineCoaster`), unpowered upward slope macros (like `camelback_small`, `camelback_medium`, `climb_unpowered`) are excluded.
@@ -149,15 +159,20 @@ This table lists remaining limitations by ride family. The actual selection also
 
 ---
 
-## 6. Newly eligible and excluded coasters
+## 6. Specialized layouts
 
 | Newly eligible RTD | Supported layout | Limits |
 |---|---|---|
 | `SpiralRollerCoaster` | Two linked 90° curved chain lifts, left or right | The station site must fit the climb and a return route. |
 | `FlyingRollerCoaster` | Inverted station, lift and circuit with paired flying twists | Sections must return to the starting rail orientation. |
 | `InvertedImpulseCoaster` | One train launches up a straight spike of eight or ten vertical pieces and returns to the station. | Uses powered launch with a station catch. No second spike or passthrough launch. |
+| `ReverseFreefallCoaster` | LIM launch, straight acceleration run of 14, 18 or 22 tiles and a vertical tower. | One train. The launch setting is fixed at the game default. |
+| `AirPoweredVerticalCoaster` | Powered launch with short, medium or long approach and matching tower. | One train with a station catch. Raw settings 30–50. No over-the-top circuits. |
+| `HeartlineTwisterCoaster` | Reversing transfer above the station, steep chain lift, dive, lower transfer and left or right heartline roll. | Single or alternating double rolls. The return runs under the outbound track. |
 
-Three types remain excluded. `ReverseFreefallCoaster` and `AirPoweredVerticalCoaster` need dedicated launch towers. `HeartlineTwisterCoaster` needs a reversing transfer.
+These choices are generated from native pieces in `special-layouts.ts`. After station placement each choice builds one complete section, which can be undone and replaced. They do not require a saved design. The site planner checks space for the section and access paths. The simulator must complete the ride before offering it. `tests/coaster-compatibility.test.ts` exercises all three families in Extreme Heights through opening.
+
+Run `node scripts/test-special-coaster-motor.ts` with the expansion scenarios installed to check native construction from the SDK catalog through opening. The script uses Extreme Heights for Heartline and Future World for both towers. It omits post-build patrol maintenance.
 
 ## 7. Progress on the five priorities
 
@@ -165,6 +180,6 @@ Three types remain excluded. `ReverseFreefallCoaster` and `AirPoweredVerticalCoa
 2. **Inversions.** The catalog can join barrel rolls, zero-G rolls, inline twists and half loops into level-ended sections. The Immelmann and diving half loop require both twist and half-loop pieces. Native dive loops, quarter loops and large corkscrews remain future work.
 3. **Lifts.** Steep 60° and curved 180° lifts require the corresponding ride capabilities. Cable lifts remain unsupported.
 4. **Rail variants.** Flying, Lay-down and Multi-Dimension use paired twists. The starting variant follows the ride definition, and the GUI checks the preview orientation before placement. Arbitrary sections on the opposite rail and 4D seat rotation remain unsupported.
-5. **Shuttles.** Inverted Impulse bypasses circuit routing. A spike is offered only after the simulator reports a completed test and safe return. Reaching the open end fails validation. Finish repeats the check after tuning.
+5. **Shuttles.** Inverted Impulse, Reverse Freefall and Air Powered Vertical bypass circuit routing. A spike is offered only after the simulator reports a completed test and safe return. Reaching the open end fails validation. Finish repeats the check after tuning.
 
 Run `node --test tests/coaster-compatibility.test.ts` with the patched engine and local RCT2 data. The tests exercise headless construction and simulation. The holding-brake test uses Extreme Heights when installed. They do not certify every vehicle or every cursor interaction.

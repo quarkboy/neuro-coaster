@@ -5,6 +5,7 @@ import type {
   HudStateParams,
   ResearchFocus,
   TileXY,
+  ZoneSummary,
 } from "@neuro-coaster/protocol";
 import type {
   CoasterBuilderView,
@@ -64,6 +65,7 @@ export interface CrisisEvent {
   summary: string;
   options: CrisisOption[];
   defaultChoice: number;
+  offerHandyman?: boolean;
   previousUmbrellaPrices?: ReadonlyMap<string, number>;
   umbrellaPriceTenths?: number;
   rideId?: number;
@@ -84,6 +86,15 @@ export interface CommitSiteFeedback extends ActionExecutionFeedback {
 
 /** Feedback from an action on the custom coaster draft; `draft` is present while it stays open. */
 export type CoasterDraftFeedback = DraftResult;
+
+export const MAX_HANDYMAN_HIRES = 8;
+
+export function staffCountError(action: StaffAction, count = 1, zoneId?: number): string | undefined {
+  if (!Number.isInteger(count) || count < 1 || count > MAX_HANDYMAN_HIRES)
+    return `Hire between 1 and ${MAX_HANDYMAN_HIRES} handymen at once.`;
+  if (count > 1 && (action !== "hire_handyman" || zoneId !== undefined))
+    return "For multiple hires use hire_handyman without zone_id so each worker gets a separate route.";
+}
 
 export const STAFF_ACTIONS = [
   "hire_handyman",
@@ -121,8 +132,11 @@ export interface CommitSiteOptions {
  */
 export interface DirectorEngine {
   listPaths?(): Promise<Awaited<ReturnType<typeof import("./live/paths.ts").listPaths>>>;
+  repairPrompt?(): string | undefined;
   managePaths?(action: "close" | "reopen" | "remove" | "reconnect", id: string): Promise<ActionExecutionFeedback>;
   readonly work?: import("./live/work.ts").ParkWork;
+  maintainPatrols?(): Promise<string>;
+  assistHotspot?(workerId: number, zone: ZoneSummary): Promise<string>;
   refreshWorld(): Promise<DirectorWorldView>;
   listBuildCatalog(category: BuildCategory, world: DirectorWorldView): Promise<BuildMenuOption[]>;
   /** Finds sites, and shows them on stage (camera + highlight). */
@@ -165,6 +179,7 @@ export interface DirectorEngine {
   demolishRide(rideId: number): Promise<ActionExecutionFeedback>;
   manageStaff(opts: {
     action: StaffAction;
+    count?: number;
     staffId?: number;
     rideId?: number;
     zoneId?: number;
@@ -223,7 +238,7 @@ export interface DirectorEngine {
     world: DirectorWorldView,
   ): Promise<ActionExecutionFeedback>;
   setGameSpeed(speed: GameSpeed): Promise<ActionExecutionFeedback>;
-  setPaused(paused: boolean): Promise<ActionExecutionFeedback>;
+  setPaused(paused: boolean): Promise<ActionExecutionFeedback & { changed: boolean }>;
   serviceRide?(request: import("./live/service.ts").ServiceRequest): Promise<ActionExecutionFeedback>;
   manageLand?(request: import("./live/land.ts").LandRequest): Promise<ActionExecutionFeedback>;
   setParkOpen(open: boolean): Promise<ActionExecutionFeedback>;

@@ -41,7 +41,7 @@ export function attendanceBrief(snapshot: ParkSnapshot) {
   if (!weeks || !last) return "";
   const hint = last.net < 0 && (weeks.at(-2)?.net ?? 0) < 0 ? "Two weekly declines." :
     plateau(weeks) ? "Possible plateau." : "";
-  return `Last full week: ${flow(last)}. ${hint ? hint + " " : ""}Inspect attendance or retention.`;
+  return `Last full week: ${flow(last)}.${hint ? " " + hint + " Inspect attendance or retention." : ""}`;
 }
 
 function comparison(weeks: AttendanceWeek[]) {
@@ -56,23 +56,42 @@ function comparison(weeks: AttendanceWeek[]) {
 export function attendanceReport(snapshot: ParkSnapshot) {
   const a = snapshot.attendance;
   if (!a) return "Attendance history unavailable.";
-  const lines = [`Attendance now ${snapshot.guests}, cumulative admissions ${a.admissions}.`, marketingSummary(a)];
-  if (!a.weeks.length) return [...lines, "Collecting the first full week. Inspect retention for current guest feedback."].join("\n");
+  const lines = [`Attendance now ${snapshot.guests}, cumulative admissions ${a.admissions}.`];
+  if (!a.noMoney) lines.push(marketingSummary(a));
+  if (!a.weeks.length) return [...lines, "Collecting the first full week."].join("\n");
   lines.push("Full weeks since observation began, newest first. Estimated exits include other removals. Changes in brackets.");
+  const campaignRuns: { label: string; start: number; end: number }[] = [];
   for (const [i, w] of [...a.weeks].reverse().entries()) {
     const campaigns = w.changes.includes("ads") ? "ad transition" :
       w.campaigns === undefined ? "ads unknown" : w.campaigns.map(campaignName).join(", ") || "no ads";
+    const last = campaignRuns.at(-1);
+    if (last?.label === campaigns) last.end = i + 1;
+    else campaignRuns.push({ label: campaigns, start: i + 1, end: i + 1 });
     const changes = w.changes.filter(c => c !== "ads");
-    lines.push(`${i + 1} wk back: ${flow(w)}, ended ${w.guests}, rating ${w.rating}, ${campaigns}` +
+    lines.push(`${i + 1} wk back: ${flow(w)}, ended ${w.guests}, rating ${w.rating}` +
       (changes.length ? " [" + changes.join(", ") + "]" : ""));
   }
-  lines.push(comparison(a.weeks));
+  if (!a.noMoney) {
+    const runs = campaignRuns.map(r => (r.start === r.end ? r.start : r.start + "–" + r.end) + " " + r.label);
+    lines.push("Ads by week back: " + runs.join(", ") + ".");
+  }
+  if (!a.noMoney && a.weeks.some(w => w.campaigns?.length)) lines.push(comparison(a.weeks));
   const recent = a.weeks.slice(-3);
   const ratingDrop = recent[0].rating - recent.at(-1)!.rating;
-  if (ratingDrop >= 30) lines.push(`Rating down ${ratingDrop} across recent weekly readings. Check retention and staff before expanding or advertising.`);
-  else if (plateau(a.weeks)) lines.push("Possible attendance plateau over three weeks. Check retention and queues. If guests seem satisfied, try a different attraction and compare arrivals. Capacity is unknown.");
-  else if (a.weeks.at(-1)!.net < 0) lines.push("Attendance fell. Inspect retention and compare entries with prior weeks before buying more ads.");
+  if (ratingDrop >= 30) lines.push(`Rating down ${ratingDrop} across recent weekly readings. Check retention.`);
+  else if (plateau(a.weeks)) lines.push("Possible attendance plateau over three weeks. Capacity is unknown.");
+  else if (a.weeks.at(-1)!.net < 0) lines.push("Attendance fell. Inspect retention.");
   return lines.join("\n");
+}
+
+function counts(values: Record<string, number>) {
+  return Object.entries(values).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n}`).join(", ");
+}
+
+export function guestNeeds(g: DirectorWorldView["guests"]) {
+  const needs = counts({ hungry: g.hungryCount, thirsty: g.thirstyCount, toilet: g.toiletCount,
+    "low energy": g.tiredCount, nauseous: g.nauseousCount });
+  return needs ? [`Estimated needs from bars: ${needs}.`] : [];
 }
 
 export function retentionReport(world: DirectorWorldView, page: number) {
@@ -81,23 +100,28 @@ export function retentionReport(world: DirectorWorldView, page: number) {
   if (!f) return "Guest feedback unavailable.";
   if (!guests.totalInPark) return "No guests in the park to survey.";
   const money = !snapshot.attendance?.noMoney;
+  const issues = counts({ "thinking of going home": f.wantHome, "long waits": f.longWait, "navigation trouble": guests.lostCount });
   const lines = [
-    `Surveyed all ${guests.totalInPark} guests in the park. Happiness bar high (75%+) ${f.happy}, low (25% or less) ${f.unhappy}.`,
-    `Thinking of going home ${f.wantHome}, long waits ${f.longWait}, navigation trouble ${guests.lostCount}. Counts can overlap.`,
-    `Needs: hungry ${guests.hungryCount}, thirsty ${guests.thirstyCount}, toilet ${guests.toiletCount}, low energy ${guests.tiredCount}, nauseous ${guests.nauseousCount}.`,
+    `Surveyed all ${guests.totalInPark} guests. Happiness bar high (75%+) ${f.happy}, low (25% or less) ${f.unhappy}. Counts can overlap.`,
+    ...(issues ? ["Thoughts: " + issues + "."] : []),
+    ...guestNeeds(guests),
   ];
   const n = f.navigation;
   const targets = n.targets.flatMap(t => {
     const ride = rides.find(r => r.id === t.id);
     return ride ? [`#${ride.id} ${ride.name} (${t.count})`] : [];
   });
-  lines.push(`Navigation complaints by thought: lost ${n.lost}, cannot find exit ${n.exit}, cannot find destination ${n.destination}.`);
+  const navigation = counts({ lost: n.lost, "cannot find exit": n.exit, "cannot find destination": n.destination });
+  if (navigation) lines.push("Navigation complaints by thought: " + navigation + ".");
   if (targets.length) lines.push("Hard to find: " + targets.slice(0,4).join(", "));
-  if (guests.lostCount) lines.push(`Of those reporting navigation trouble, ${n.unhappy} have low happiness, ${n.hungry} are hungry, ${n.thirsty} are thirsty and ${n.wantHome} want to go home.`);
-  if (f.unhappy) lines.push(`Of ${f.unhappy} guests with low happiness, ${n.unhappyHungry} are hungry and ${n.unhappyHome} want to go home.`);
+  const related = counts({ "low happiness": n.unhappy, hungry: n.hungry, thirsty: n.thirsty, "want home": n.wantHome });
+  if (related) lines.push("Among guests reporting navigation trouble: " + related + ".");
+  const unhappy = counts({ hungry: n.unhappyHungry, "want home": n.unhappyHome });
+  if (unhappy) lines.push("Among guests with low happiness: " + unhappy + ".");
   if (money) {
-    lines.push(`Cash: none ${f.noCash}, under $5 but positive ${f.lowCash}, $5+ ${guests.totalInPark-f.noCash-f.lowCash}.`,
-      `Price objections ${f.priceObjections}, unable to afford ${f.cannotAfford}. Thoughts cannot establish why guests left.`);
+    lines.push(`Cash: none ${f.noCash}, under $5 but positive ${f.lowCash}, $5+ ${guests.totalInPark-f.noCash-f.lowCash}.`);
+    const prices = counts({ "Price objections": f.priceObjections, "unable to afford": f.cannotAfford });
+    if (prices) lines.push(prices + ". Thoughts cannot establish why guests left.");
     if (f.products.length) lines.push("Item price objections: " + f.products.map(p => p.product.replaceAll("_", " ") + " " + p.count).join(", "));
   }
   const popular = snapshot.attendance?.weeks.at(-1)?.popular;
@@ -105,13 +129,20 @@ export function retentionReport(world: DirectorWorldView, page: number) {
   const rows = f.rideFeedback.flatMap(r => {
     const ride = rides.find(x => x.id === r.id);
     if (!ride || (!money && !r.waits)) return [];
-    const price = money ? ` ${formatDollars(ride.price[0] ?? 0)} — expensive ${r.expensive}, can't afford ${r.unaffordable}, good value ${r.goodValue},` : "";
+    const feedback = counts({
+      ...(money ? { expensive: r.expensive, "can't afford": r.unaffordable, "good value": r.goodValue } : {}),
+      "long waits": r.waits,
+    });
+    if (!feedback) return [];
+    const price = money && ride.price[0] !== undefined ? " " + formatDollars(ride.price[0]) : "";
     return [{ count: r.waits + (money ? r.expensive + r.unaffordable : 0),
-      text: `#${ride.id} ${ride.name}${price} long waits ${r.waits}` }];
+      text: `#${ride.id} ${ride.name}${price} — ${feedback}` }];
   }).sort((a,b) => b.count - a.count);
   const pages = Math.ceil(rows.length / 5);
   const current = Math.max(1, Math.min(page, pages));
-  lines.push(...rows.slice((current-1)*5, current*5).map(r => r.text));
-  if (pages > 1) lines.push(`Ride feedback page ${current}/${pages}. Use inspect_park topic retention with page.`);
-  return lines.join("\n");
+  const output = current === 1 ? lines : [`Ride feedback for ${guests.totalInPark} guests. Survey on page 1.`];
+  output.push(...rows.slice((current-1)*5, current*5).map(r => r.text));
+  if (pages > 1) output.push(`Ride feedback page ${current}/${pages}.` +
+    (current < pages ? ` Next: inspect_park topic retention page ${current+1}.` : ""));
+  return output.join("\n");
 }

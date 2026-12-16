@@ -17,13 +17,14 @@
     "doctor": "node scripts/doctor.ts",
     "check:docs": "node scripts/check-docs.ts && npm run audit:windows -- --check",
     "audit:source": "node scripts/audit-source.ts",
+    "audit:tokens": "node scripts/audit-tokens.ts",
     "audit:windows": "node scripts/window-audit.ts",
     "audit:ui": "node scripts/audit-ui.ts",
     "bench": "node packages/orchestrator/src/cli.ts bench --days=5",
     "console": "node packages/orchestrator/src/cli.ts console",
     "demo:coaster": "node packages/orchestrator/src/cli.ts watch --mock --coaster-demo --think-ms=1200",
     "start": "node packages/orchestrator/src/cli.ts",
-    "test:offline": "node --test --test-concurrency=2 tests/action-queue.test.ts tests/attendance.test.ts tests/coaster-challenge.test.ts tests/console-camera.test.ts tests/construction-view.test.ts tests/director-lifecycle.test.ts tests/handyman.test.ts tests/information-access.test.ts tests/layering.test.ts tests/runtime-layout.test.ts tests/setup.test.ts tests/management.test.ts tests/motor.test.ts tests/motor-attribution.test.ts tests/patrol-strokes.test.ts tests/wording.test.ts tests/world-stage-build.test.ts"
+    "test:offline": "node --test --test-concurrency=2 tests/action-queue.test.ts tests/attendance.test.ts tests/coaster-challenge.test.ts tests/console-camera.test.ts tests/construction-view.test.ts tests/director-lifecycle.test.ts tests/handyman.test.ts tests/information-access.test.ts tests/layering.test.ts tests/runtime-layout.test.ts tests/setup.test.ts tests/management.test.ts tests/motor.test.ts tests/motor-attribution.test.ts tests/path-diversion.test.ts tests/patrol-strokes.test.ts tests/wording.test.ts tests/world-stage-build.test.ts"
   },
   "dependencies": {
     "ws": "^8.18.0"

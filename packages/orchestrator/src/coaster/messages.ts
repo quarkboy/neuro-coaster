@@ -1,4 +1,4 @@
-import { dirDelta, worldToTile, type CoasterSimResult, type RideRatingTuple } from "@neuro-coaster/protocol";
+import { TrackElemType, dirDelta, worldToTile, type CoasterSimResult, type RideRatingTuple } from "@neuro-coaster/protocol";
 import type { CustomCoasterStationSite } from "./station-sites.ts";
 
 /**
@@ -25,6 +25,21 @@ export function simWarningLabel(sim: CoasterSimResult): string | undefined {
   if (sim.maxLateralG > 2.8) return `fatal lat-G (${sim.maxLateralG.toFixed(1)}G)`;
   if (sim.maxLateralG > 2.4) return `high lat-G (${sim.maxLateralG.toFixed(1)}G)`;
   return undefined;
+}
+
+/** Describe the actual return geometry, independent of the simulated safety warning. */
+export function returnAdvice(route: readonly { type: number }[], built: number): string {
+  let run = 0;
+  let longest = 0;
+  for (const piece of route) {
+    run = piece.type === TrackElemType.FLAT ? run + 1 : 0;
+    longest = Math.max(longest, run);
+  }
+  // Ignore normal brake approaches. Flag a long straight or a return that
+  // would design at least a third of the entire ride on the player's behalf.
+  const reason = longest >= 8 ? `${longest} straight flat tiles in a row`
+    : route.length >= 20 && 2 * route.length >= built ? "long automatic return" : "";
+  return reason ? ` · ${reason}` : "";
 }
 
 /** One station site in a placement menu. */

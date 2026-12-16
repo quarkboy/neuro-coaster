@@ -370,7 +370,7 @@ Without a dedicated key · `BACKGROUND`, `TITLE`, `CLOSE`, `PASSWORD`
 | --- | --- | --- | --- |
 | `CLOSE` | `new_campaign.close` | — | — |
 | `RIDE_DROPDOWN` | `new_campaign.ride` | — | — |
-| `RIDE_DROPDOWN_BUTTON` | `new_campaign.ride_dropdown` | — | manage_finances.ad_campaign=ride_voucher or ride_ads (ride_id) |
+| `RIDE_DROPDOWN_BUTTON` | `new_campaign.ride_dropdown` | — | manage_finances.ad_campaign=ride_voucher, ride_ads or food_voucher (ride_id) |
 | `WEEKS_SPINNER` | `new_campaign.weeks` | — | manage_finances.campaign_weeks (2 to 6) |
 | `WEEKS_INCREASE_BUTTON` | `new_campaign.weeks_increase` | — | manage_finances.campaign_weeks (2 to 6) |
 | `WEEKS_DECREASE_BUTTON` | `new_campaign.weeks_decrease` | — | manage_finances.campaign_weeks (2 to 6) |

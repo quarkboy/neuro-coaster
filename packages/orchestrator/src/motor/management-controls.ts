@@ -15,6 +15,7 @@ import { finiteNumber as num, MAX_SPINNER_CLICKS, resultOf, type FlowOutcome, ty
 /** The game state and the direct route the flows fall back on; `IpcClient` in a live session. */
 export interface ManagementLink {
   getRides(): Promise<RideSummary[]>;
+  getObjects?(type: "ride"): Promise<{ objects: import("@neuro-coaster/protocol").LoadedObjectSummary[] }>;
   getStaff(): Promise<StaffSummary[]>;
   getSnapshot(): Promise<ParkSnapshot>;
   getResearch(): Promise<ResearchSummary>;

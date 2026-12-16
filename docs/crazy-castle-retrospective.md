@@ -36,7 +36,7 @@ The plugin registers as `remote`. It calls `context.subscribe("map.changed", ...
 
 I verified that the running plugin file matched the built bundle. In two isolated headless sessions loading the same October Year 3 save, the original bundle logged the hook error and sent zero day events as the calendar advanced four days. A disposable copy omitting only the unsupported registration sent four and logged no hook error. This did not change the live game or the shipped code. Breakdown and crash subscriptions are downstream of the same exception. Their delivery still needs a separate test.
 
-The director normally checks world triggers on day events and attempts a brief every 14 days when idle. Even with the hook repaired, its generic low-rating threshold is 450, already 150 points below this scenario's requirement. The scenario report omitted the rating condition, current date and current rating. I should have investigated the missing briefs when the user had to tell me the date.
+During this run the director used day events to check world triggers and attempted a brief every 14 days when idle. Current builds schedule briefs by estimated tokens sent. Even with the hook repaired, its generic low-rating threshold is 450, already 150 points below this scenario's requirement. The scenario report omitted the rating condition, current date and current rating. I should have investigated the missing briefs when the user had to tell me the date.
 
 ### 2. The cleaning report measured assignments, not service
 

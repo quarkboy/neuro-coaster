@@ -1,3 +1,4 @@
+import { GAME_MULTIPLIERS } from "./clock.ts";
 import { type ParkSnapshot, AdCampaignType, ResearchCategoryBit } from "@neuro-coaster/protocol";
 import type { NeuroActionDef } from "../neuro/types.ts";
 import {
@@ -16,7 +17,7 @@ import {
   GROUND_STYLES,
   TERRAFORM_OPERATIONS,
 } from "./options.ts";
-import { CAMERA_TARGETS, GUEST_ACTIONS, RIDE_STATUSES, STAFF_ACTIONS } from "./engine.ts";
+import { CAMERA_TARGETS, GUEST_ACTIONS, RIDE_STATUSES, MAX_HANDYMAN_HIRES, STAFF_ACTIONS } from "./engine.ts";
 
 export type DirectorMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER" | "RIDE_BUILDER";
 
@@ -90,7 +91,7 @@ const COASTER_MODES = ["continuous_circuit", "powered_launch", "reverse_incline"
 
 export const ACTION_MANAGE_PATHS: NeuroActionDef = {
   name: "manage_paths",
-  description: "Inspect paths first. Close a detour by ID with one-way no-entry banners, preserving the route back. Reopen a whole closure by its ID or one owned sign by its sign ID. Remove permanently only by tested closure ID when clear. Reconnect a disconnected station by its fence ID. Rebalance cleaners afterwards.",
+  description: "Inspect paths first. Close a detour by ID with one-way no-entry banners, preserving the route back. Reopen a whole closure by its ID or one owned sign by its sign ID. Remove permanently only by tested closure ID when clear. Reconnect by station fence ID or construction repair ID. Rebalance cleaners afterwards.",
   schema: { type: "object", properties: {
     action: { type: "string", enum: ["close", "reopen", "remove", "reconnect"] },
     id: { type: "string", minLength: 1, maxLength: 40 },
@@ -122,7 +123,7 @@ export const ACTION_INSPECT_PARK: NeuroActionDef = {
 export const ACTION_START_BUILD: NeuroActionDef = {
   name: "start_build",
   description:
-    "Browse unlocked attractions in a category (omit item_number; optional page) or scan verified sites for a numbered item (including custom_ride for all buildable non-coasters, transport_ride or custom_coaster with optional sync_with_ride_id) and enter placement mode.",
+    "Browse unlocked attractions in a category (omit item_number; optional page) or scan verified sites for a numbered item (including custom_ride for all buildable non-coasters, transport_ride or custom_coaster for guided track design with simulation and suggested fixes) and enter placement mode.",
   schema: {
     type: "object",
     properties: {
@@ -131,6 +132,7 @@ export const ACTION_START_BUILD: NeuroActionDef = {
       page: { type: "integer", minimum: 1 },
       design: { type: "string", description: "custom_ride only. Use draft for live piece-by-piece construction, ? for the selected ride's pieces or supply your own sequence. Omit for the preset." },
       sync_with_ride_id: { type: "integer", minimum: 0 },
+      keep_running: { type: "boolean", description: "Custom coaster only. True keeps time running during drafting. Default pauses." },
       prefer_tunnels: { type: "boolean", description: "For a numbered custom_coaster without sync_with_ride_id, show stations with possible tunnel openings first. Falls back to ordinary sites." },
     },
     required: ["category"],
@@ -170,11 +172,12 @@ export const ACTION_DEMOLISH_RIDE: NeuroActionDef = {
 export const ACTION_MANAGE_STAFF: NeuroActionDef = {
   name: "manage_staff",
   description:
-    "Hire staff with optional zone_id or fire by staff_id. For a handyman use staff_id with assign_patrol or expand_patrol and zone_id (main connected paths), clear_patrol to roam or auto_patrol to rebalance. Use preview_patrol with staff_id and zone_id before assigning, or rebalance_cleaners to redistribute automatic routes. For visible litter, clean_litter reuses a sweeping handyman (optional staff_id), hire_cleanup hires one new roaming handyman. Isolated path cleanup includes a return drop. Both repeatedly drop the same worker on up to 6 visible litter targets, optionally within zone_id. Mechanics support clear_patrol and auto_patrol. For a breakdown use dispatch_mechanic with ride_id and a covering staff_id to drop a mechanic by the exit. The game assigns the repair.",
+    `Hire staff or fire by staff_id. For hire_handyman, count (1–${MAX_HANDYMAN_HIRES}, default 1) hires the crew first, then divides patrols once. Use zone_id only for a single hire. For a handyman use staff_id with assign_patrol or expand_patrol and zone_id (main connected paths), clear_patrol to roam or auto_patrol to rebalance. Use preview_patrol with staff_id and zone_id before assigning, or rebalance_cleaners to redistribute automatic routes. For visible litter, clean_litter reuses a sweeping handyman (optional staff_id), hire_cleanup hires one new roaming handyman. Isolated path cleanup includes a return drop. Both repeatedly drop the same worker on up to 6 visible litter targets, optionally within zone_id. Mechanics support clear_patrol and auto_patrol. For breakdowns use dispatch_mechanic with ride_id. Add staff_id if multiple mechanics cover the exit. The game assigns the repair.`,
   schema: {
     type: "object",
     properties: {
       action: { type: "string", enum: STAFF_ACTIONS },
+      count: { type: "integer", minimum: 1, maximum: MAX_HANDYMAN_HIRES },
       ride_id: { type: "integer", minimum: 0 },
       staff_id: { type: "integer", minimum: 0 },
       zone_id: { type: "integer", minimum: 1 },
@@ -186,7 +189,7 @@ export const ACTION_MANAGE_STAFF: NeuroActionDef = {
 
 export const ACTION_SERVICE_RIDE: NeuroActionDef = {
   name: "service_ride",
-  description: "Inspect operations first. Inspection minutes 10/20/30/45/60/120. Dispatch quick (any), balanced (half), full. Close and empty before trains, refurbishment or queue extension. Paths and refurbishment quote first unless max_cost_dollars is supplied. Station defaults to 0.",
+  description: "Inspect operations first. Mini golf has no train, dispatch or inspection interval controls. Inspection minutes 10/20/30/45/60/120. Dispatch quick (any), balanced (half), full. Close and empty for trains or refurbishment. Queue quotes work while open. Close to extend, then reopen. Paths and refurbishment quote first unless max_cost_dollars is supplied. Station defaults to 0.",
   schema: {
     type: "object",
     properties: {
@@ -219,6 +222,17 @@ export const ACTION_MANAGE_LAND: NeuroActionDef = {
   },
 };
 
+export const ACTION_SET_GAME_SPEED: NeuroActionDef = {
+  name: "set_game_speed",
+  description: "0 pauses. 1 resumes at normal speed. 2, 4 or 8 fast-forward. Slow down for emergencies.",
+  schema: {
+    type: "object",
+    properties: { multiplier: { type: "integer", enum: [0, ...GAME_MULTIPLIERS] } },
+    required: ["multiplier"],
+    additionalProperties: false,
+  },
+};
+
 export const ACTION_OPEN_PARK: NeuroActionDef = {
   name: "open_park",
   description: "Open the park to guests when ready. The operator controls closing.",
@@ -227,7 +241,7 @@ export const ACTION_OPEN_PARK: NeuroActionDef = {
 export const ACTION_MANAGE_FINANCES: NeuroActionDef = {
   name: "manage_finances",
   description:
-    "Adjust bank loan (in dollars), park entry fee, research focus, or run an ad campaign (supply ride_id for ride_voucher or ride_ads).",
+    "Adjust bank loan (in dollars), park entry fee, research focus, or run an ad campaign (supply ride_id for ride_voucher or ride_ads, or an open food/drink stall ID for food_voucher).",
   schema: {
     type: "object",
     properties: {
@@ -237,7 +251,7 @@ export const ACTION_MANAGE_FINANCES: NeuroActionDef = {
       campaign_weeks: { type: "integer", minimum: 2, maximum: 6 },
       research_focus: { type: "string", enum: Object.keys(ResearchCategoryBit) },
       ad_campaign: { type: "string", enum: Object.keys(AdCampaignType) },
-      ride_id: { type: "integer", minimum: 0 },
+      ride_id: { type: "integer", minimum: 0, description: "Only for ride_ads, ride_voucher or food_voucher (stall ID). Omit for park_ads." },
     },
     additionalProperties: false,
   },
@@ -407,7 +421,7 @@ export const ACTION_APPLY_FIX: NeuroActionDef = {
 export const ACTION_FINISH_COASTER: NeuroActionDef = {
   name: "finish_coaster",
   description:
-    "Auto-close the custom coaster circuit if still open, place entrance/exit huts and paths, set name/price/status/colors, optionally save .td6, and return to park management.",
+    "Auto-close an open circuit. For a more varied return, try “Back toward station” via add_element when offered. Place entrances and paths, set ride details, optionally save .td6 and exit.",
   schema: {
     type: "object",
     properties: {
@@ -496,11 +510,7 @@ export const ACTION_TERRAFORM_ZONE: NeuroActionDef = {
   },
 };
 
-/**
- * Every action is registered once and stays registered; which ones are valid
- * right now is enforced by the director and steered with `actions/force`.
- * Re-registering per mode would churn Neuro's action list for no benefit.
- */
+/** Scenario-compatible definitions before filtering for the current catalog. */
 export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
   const decorateAction: NeuroActionDef =
     opts.sceneryStyles && opts.sceneryStyles.length > 0
@@ -534,7 +544,7 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
     ACTION_UPDATE_RIDE, ACTION_SERVICE_RIDE,
     ACTION_DEMOLISH_RIDE,
     ACTION_MANAGE_STAFF,
-    ACTION_OPEN_PARK, ACTION_MANAGE_LAND, ACTION_MANAGE_FINANCES,
+    ACTION_SET_GAME_SPEED, ACTION_OPEN_PARK, ACTION_MANAGE_LAND, ACTION_MANAGE_FINANCES,
     ACTION_FURNISH_AREA,
     ...(opts.sceneryStyles?.length === 0 ? [] : [decorateAction]),
     ACTION_TERRAFORM_ZONE,
@@ -568,7 +578,8 @@ export function getStableActions(opts: SchemaOptions = {}): NeuroActionDef[] {
           (rules.gatePrice || !["free_entry", "half_price"].includes(key)) &&
           (rules.ridePrices || key !== "ride_voucher")) };
       }
-      description = money ? "Set finances and research (funding 0 off to 3 maximum). Ads last 2–6 weeks. Supply ride_id for ride_ads or ride_voucher." : "Choose a research focus and funding level (0–3).";
+      description = money ? "Set finances and research (funding 0 off to 3 maximum)." : "Choose a research focus and funding level (0–3).";
+      if (properties.ad_campaign) description += ' Ads last 2–6 weeks (default 2). For park ads send {"ad_campaign":"park_ads"}.';
     }
     if (!money || (action === ACTION_FINISH_COASTER && !rules.ridePrices)) delete properties.price_dollars;
     return [{ ...action, description, schema: { ...action.schema, properties } }];

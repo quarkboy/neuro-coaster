@@ -1,5 +1,8 @@
+import { isLaunchShuttle, shuttleSettings, usesSpecialLayout } from "./special-layouts.ts";
+import { isStationLaunchMode } from "../solver/ride-operations.ts";
+import { availableRideName } from "../solver/ride-names.ts";
 import {
-  isStationLaunchMode, modeToRideModeCode, rideModeCodeToName,
+  modeToRideModeCode, rideModeCodeToName,
   type CoasterModeName, type CoasterTuneOptions,
 } from "./operating-modes.ts";
 export type { CoasterModeName, CoasterTuneOptions } from "./operating-modes.ts";
@@ -7,7 +10,6 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   RideDepartFlag,
-  RideMode,
   RideModifyType,
   RideSetSetting,
   RideSetVehicleType,
@@ -32,12 +34,11 @@ import type { FootpathStyleConfig } from "../solver/pathfinder.ts";
 import { hutStep, pathSteps, removalOrigin, trackPlaceCall, trackPlaceStep, trackRemoveCall, trackRemoveStep } from "../solver/track-steps.ts";
 import { draftMessages, optionMessages, tuneChanges } from "./messages.ts";
 import { executeStagedSteps } from "../stage/run-steps.ts";
-import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
+import { advanceHead, walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import type { Stage } from "../stage/stage.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
 import {
   buildOccupiedSpans,
-  isImpulseShuttle,
   withTrackVariant,
   isTrackFootprintClear,
   maxTrackHeightZ,
@@ -228,8 +229,9 @@ export class CoasterDraftSession {
     this.site = site;
     this.origin = { ...site.origin };
     this.history = stationHistory(stationPieces, head);
-    this.modeCode = isImpulseShuttle(site.spec) ? RideMode.POWERED_LAUNCH : site.spec.defaultMode;
-    this.launchSpeedMph = isStationLaunchMode(this.modeCode) ? DEFAULT_LAUNCH_OPTION : 30;
+    const launch = shuttleSettings(site.spec);
+    this.modeCode = launch?.mode ?? site.spec.defaultMode;
+    this.launchSpeedMph = isStationLaunchMode(this.modeCode) ? (launch?.speed ?? DEFAULT_LAUNCH_OPTION) : 30;
     this.liftSpeedMph = Math.max(site.spec.liftSpeedMin, site.spec.liftSpeedDefault);
     this.numCarsPerTrain = clamp(4, site.spec.minCarsPerTrain, site.spec.maxCarsPerTrain);
     this.clearanceOpts = { clearanceHeight: site.spec.clearanceHeight, maxHeightAboveGroundZ: maxTrackHeightZ(site.spec) };
@@ -243,17 +245,17 @@ export class CoasterDraftSession {
     if (!walked || !stationPieces || !stationStillFits(grid, site)) return false;
     const probe = new CoasterDraftSession(deps, -1, "", site, stationPieces, walked.end);
     probe.rebuildOccupiedSpans();
-    const shuttle = isImpulseShuttle(site.spec);
+    const special = usesSpecialLayout(site.spec);
     for (const macro of stationStarters(site.spec, deps.segmentsByType)) {
       const walk = walkMacroElement(probe.history.head, macro, deps.segmentsByType);
-      if (!walk || !(shuttle
+      if (!walk || !(special
         ? isTrackFootprintClear(grid, walk.tiles, probe.occupiedSpans, probe.clearanceOpts)
         : probe.planner().fitsAndCanStillClose(grid, walk))) continue;
       // Scratch simulation still sees plants until the priced clearing runs.
       // start() always repeats this check against the cleared live park.
       if (pendingTrackClearance) return true;
       const sim = await probe.simulatePieces([...stationPieces, ...walk.pieces]);
-      if (shuttle ? shuttleReturned(sim) : sim.ok && !sim.placementError && !sim.crashed && !sim.stalled) return true;
+      if (special ? shuttleReturned(sim) : sim.ok && !sim.placementError && !sim.crashed && !sim.stalled) return true;
     }
     return false;
   }
@@ -329,7 +331,7 @@ export class CoasterDraftSession {
       );
     };
 
-    const rideName = opts.name?.trim() || optionMessages.defaultRideName(site.rideItem.name);
+    let rideName = await availableRideName(deps.client, opts.name?.trim() || optionMessages.defaultRideName(site.rideItem.name), rideId);
     const configCalls: EngineActionCall[] = [
       { action: "ridesetname", args: { ride: rideId, name: rideName } },
     ];
@@ -342,24 +344,26 @@ export class CoasterDraftSession {
     if (opts.colorTheme !== undefined) {
       configCalls.push(...buildRideAppearanceCalls(rideId, opts.colorTheme, originColorSeed(site.origin)));
     }
-    const shuttle = isImpulseShuttle(site.spec);
-    if (shuttle) {
+    const shuttle = shuttleSettings(site.spec);
+    const firstLaunchSetting = configCalls.length;
+    if (shuttle && shuttle.mode !== site.spec.defaultMode) {
       configCalls.push({
         action: "ridesetsetting",
-        args: { ride: rideId, setting: RideSetSetting.MODE, value: RideMode.POWERED_LAUNCH },
+        args: { ride: rideId, setting: RideSetSetting.MODE, value: shuttle.mode },
       });
     }
-    if (shuttle || isStationLaunchMode(site.spec.defaultMode)) {
+    if (shuttle ? shuttle.min !== shuttle.max : isStationLaunchMode(site.spec.defaultMode)) {
       configCalls.push({
         action: "ridesetsetting",
-        args: { ride: rideId, setting: RideSetSetting.OPERATION, value: DEFAULT_LAUNCH_OPTION },
+        args: { ride: rideId, setting: RideSetSetting.OPERATION, value: shuttle?.speed ?? DEFAULT_LAUNCH_OPTION },
       });
     }
     const configured = await changeRideSettings(deps, configCalls, false).catch(async (err) => {
       await demolishDraft();
       throw err;
     });
-    if (shuttle && (!configured.results[configCalls.length - 2]?.ok || !configured.results[configCalls.length - 1]?.ok)) {
+    if (!configured.results[0]?.ok) rideName = (await deps.client.getRides()).find(r => r.id === rideId)?.name ?? rideName;
+    if (shuttle && configCalls.some((_, i) => i >= firstLaunchSetting && !configured.results[i]?.ok)) {
       await demolishDraft();
       return { ok: false, error: describeEngineError(configured.results) };
     }
@@ -488,7 +492,7 @@ export class CoasterDraftSession {
     this.lastSim = await this.simulatePieces(this.history.pieces);
 
     const planner = this.planner();
-    const closeRoute = this.history.isClosed || this.userSections < 1 || isImpulseShuttle(this.spec)
+    const closeRoute = this.history.isClosed || this.userSections < 1 || isLaunchShuttle(this.spec)
       ? null : await planner.validatedReturn(grid, "menu");
     this.canCloseNow = !!closeRoute;
 
@@ -509,7 +513,7 @@ export class CoasterDraftSession {
     this.diagnostics = analysis.diagnostics;
     this.fixes = analysis.fixes;
 
-    this.candidateOptions = await planner.menu(grid, this.lastSim.headSpeedMph, closeRoute);
+    this.candidateOptions = await planner.menu(grid, this.lastSim, closeRoute);
     return this.toView();
   }
 
@@ -535,7 +539,7 @@ export class CoasterDraftSession {
       sectionCount: this.userSections,
       pieceCount: this.history.pieces.length,
       isClosed: this.history.isClosed,
-      isShuttle: isImpulseShuttle(this.spec),
+      isShuttle: isLaunchShuttle(this.spec),
       canCloseNow: this.canCloseNow,
       head: { ...this.history.head },
       headSpeedMph: Math.round(this.lastSim.headSpeedMph),
@@ -614,7 +618,7 @@ export class CoasterDraftSession {
       };
     }
 
-    const closed = isImpulseShuttle(this.spec) || option.kind === "close_circuit" || headsMatch(option.nextHead, this.origin);
+    const closed = isLaunchShuttle(this.spec) || option.kind === "close_circuit" || headsMatch(option.nextHead, this.origin);
     this.history = appendSection(this.history, {
       id: option.macroId ?? option.kind,
       label: option.label,
@@ -626,15 +630,18 @@ export class CoasterDraftSession {
     const view = await this.refreshState();
     return {
       ok: true,
-      message: isImpulseShuttle(this.spec) ? "Shuttle track complete." : draftMessages.added(option.label, this.history.isClosed),
+      message: isLaunchShuttle(this.spec) ? "Shuttle track complete." : draftMessages.added(option.label, this.history.isClosed),
       draft: view,
     };
   }
 
   private async removeSuffix(pieces: CoasterSimPieceInput[]): Promise<string | undefined> {
-    const removed = await executeStagedSteps(
-      this.deps.client, this.deps.stage, [...pieces].reverse().map(p => trackRemoveStep(removalOrigin(p, this.deps.segmentsByType.get(p.type)!))), true,
-    );
+    const steps = [...pieces].reverse().map(p => {
+      const segment = this.deps.segmentsByType.get(p.type)!;
+      const { next } = advanceHead({ ...p, z: p.z + segment.beginZ }, segment);
+      return { ...trackRemoveStep(removalOrigin(p, segment)), undoHead: { ...next, rideId: this.rideId } };
+    });
+    const removed = await executeStagedSteps(this.deps.client, this.deps.stage, steps, true);
     if (removed.completedCount === pieces.length) return;
     const reason = describeEngineError(removed.results);
     // Stop at the first failure so we only need to rebuild a contiguous suffix.
@@ -670,7 +677,7 @@ export class CoasterDraftSession {
       return { ok: false, message: "Undo failed: " + failure, draft: await this.refreshState() };
     }
 
-    this.history = replayHistory(pieces, sections, this.deps.segmentsByType, this.origin, isImpulseShuttle(this.spec));
+    this.history = replayHistory(pieces, sections, this.deps.segmentsByType, this.origin, isLaunchShuttle(this.spec));
 
     await this.focusOnHead();
     const view = await this.refreshState();
@@ -719,10 +726,11 @@ export class CoasterDraftSession {
       });
     }
 
-    if (opts.launchSpeedMph !== undefined) {
+    const limits = shuttleSettings(this.spec);
+    const fixedLaunch = limits && limits.min === limits.max;
+    if (opts.launchSpeedMph !== undefined && !fixedLaunch) {
       const speed = Math.round(opts.launchSpeedMph);
-      // InvertedImpulseCoasterRTD.OperatingSettings limits the raw launch setting.
-      const clamped = isImpulseShuttle(this.spec) ? clamp(speed, 10, 33) : clamp(speed, 5, 100);
+      const clamped = clamp(speed, limits?.min ?? 5, limits?.max ?? 100);
       calls.push({
         action: "ridesetsetting",
         args: { ride: this.rideId, setting: RideSetSetting.OPERATION, value: clamped },
@@ -734,7 +742,7 @@ export class CoasterDraftSession {
     }
 
     if (opts.trains !== undefined) {
-      const clamped = clamp(Math.round(opts.trains), 1, isImpulseShuttle(this.spec) ? 1 : 8);
+      const clamped = clamp(Math.round(opts.trains), 1, isLaunchShuttle(this.spec) ? 1 : 8);
       calls.push({
         action: "ridesetvehicle",
         args: { ride: this.rideId, type: RideSetVehicleType.NUM_TRAINS, value: clamped, colour: 0 },
@@ -758,6 +766,9 @@ export class CoasterDraftSession {
     }
 
     if (calls.length === 0) {
+      if (fixedLaunch && opts.launchSpeedMph !== undefined) {
+        return { ok: true, message: "Fixed launch. Choose a different length of straight to change acceleration.", draft: this.toView() };
+      }
       return { ok: false, message: draftMessages.nothingToTune(), draft: this.toView() };
     }
 
@@ -793,7 +804,7 @@ export class CoasterDraftSession {
     const applied = applyCoasterFix(this.snapshot(), fix, this.deps.segmentsByType);
     if (!applied) return null;
     const walk = walkTrack(applied.pieces.map(p => p.type), this.deps.segmentsByType, this.origin);
-    if (!walk || (this.history.isClosed && !isImpulseShuttle(this.spec) && !headsMatch(walk.end, this.origin))) return null;
+    if (!walk || (this.history.isClosed && !isLaunchShuttle(this.spec) && !headsMatch(walk.end, this.origin))) return null;
 
     // Only the scratch park can exclude the existing draft. Check the
     // unbuilt access structures separately, then replay the entire circuit.
@@ -904,7 +915,7 @@ export class CoasterDraftSession {
       }
 
       this.history = replayHistory(
-        applied.pieces, applied.sections, this.deps.segmentsByType, this.origin, isImpulseShuttle(this.spec),
+        applied.pieces, applied.sections, this.deps.segmentsByType, this.origin, isLaunchShuttle(this.spec),
       );
     }
 
@@ -951,7 +962,7 @@ export class CoasterDraftSession {
   }
 
   private async checkSafety(finalSim: CoasterSimResult, chaosEnabled: boolean): Promise<DraftResult | undefined> {
-    if (isImpulseShuttle(this.spec) && !shuttleReturned(finalSim)) {
+    if (isLaunchShuttle(this.spec) && !shuttleReturned(finalSim)) {
       return { ok: false, message: "Shuttle did not safely return. Adjust launch speed or undo the spike.", draft: await this.refreshState() };
     }
     this.lastSim = finalSim;
@@ -981,6 +992,32 @@ export class CoasterDraftSession {
     }
   }
 
+  // A successful click is not proof that the door survived tool cleanup.
+  // Check the actual station after the path tool has closed. Never replay
+  // the whole batch (doing so could replace a queue or charge twice).
+  private async verifyDoors(huts: BuildStep[]): Promise<string | undefined> {
+    const { client } = this.deps;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ride = (await client.getRides()).find(r => r.id === this.rideId);
+      const station = ride?.stations.find(s => (s.stationIndex ?? 0) === 0);
+      if (!station) return "Station 0 is missing.";
+      const missing: EngineActionCall[] = [];
+      for (const { call, z, kind } of huts) {
+        const door = kind === "exit" ? station.exit : station.entrance;
+        if (!door) {
+          if (attempt) return `Station 0 still has no ${kind} after retry.`;
+          missing.push(call);
+        } else if (door.x !== call.args.x || door.y !== call.args.y || door.z !== z ||
+                   door.direction !== call.args.direction) {
+          return `Station 0 ${kind} is off its planned position.`;
+        }
+      }
+      if (!missing.length) return;
+      const retry = await client.executeBatch(missing, true);
+      if (retry.completedCount !== missing.length) return describeEngineError(retry.results);
+    }
+  }
+
   private async placeAccess(grid: TileGrid): Promise<DraftResult | undefined> {
     const paths =
       routeStationPaths(
@@ -1000,7 +1037,12 @@ export class CoasterDraftSession {
     ];
     const exitSteps = pathSteps(paths.exitPath, this.deps.pathStyle);
     const queueSteps = pathSteps(paths.queue, this.deps.pathStyle);
-    if ([...paths.exitPath, ...paths.queue].some(p => p.baseZ < (grid.get(p.x, p.y)?.surfaceZ ?? 0))) {
+    // During drafting another builder can change a crossing or raise the
+    // water. Validate the final paths before committing either doorway.
+    if ([...paths.exitPath, ...paths.queue].some(p => {
+      const tile = grid.get(p.x, p.y);
+      return !tile || tile.waterHeight > 0 || p.baseZ < tile.surfaceZ;
+    })) {
       const calls = [...exitSteps, ...queueSteps].map(step => step.call);
       const dry = await this.deps.client.queryBatch(calls);
       if (dry.results.length !== calls.length || dry.results.some(r => !r.ok)) {
@@ -1013,7 +1055,10 @@ export class CoasterDraftSession {
     }
     const allPlaceSteps = [...hutSteps, ...exitSteps, ...queueSteps];
     const placeRes = await executeStagedSteps(this.deps.client, this.deps.stage, allPlaceSteps, true);
-    if (placeRes.completedCount !== allPlaceSteps.length) {
+    const failure = placeRes.completedCount !== allPlaceSteps.length
+      ? describeEngineError(placeRes.results)
+      : await this.verifyDoors(hutSteps);
+    if (failure !== undefined) {
       // Undo paths before doors so a retry cannot collide with its own entrance.
       const undoAccess: EngineActionCall[] = [];
       for (let i = placeRes.completedCount - 1; i >= 0; i--) {
@@ -1035,7 +1080,7 @@ export class CoasterDraftSession {
       const view = await this.refreshState();
       return {
         ok: false,
-        message: draftMessages.hutsFailed(describeEngineError(placeRes.results)),
+        message: draftMessages.hutsFailed(failure),
         draft: view,
       };
     }
@@ -1097,13 +1142,31 @@ export class CoasterDraftSession {
     const unsafe = await this.checkSafety(finalSim, !!opts.chaosEnabled);
     if (unsafe) return unsafe;
 
+    // A door action can succeed beside missing track, only to be cleared
+    // when OpenRCT2 next recalculates the station. Check the live platform.
+    const { pieces } = await this.deps.client.getRideTracks(this.rideId);
+    const intact = this.site.stationTiles.every(t => pieces.some(p =>
+      p.rideId === this.rideId && CUSTOM_STATION_TYPES.includes(p.type) &&
+      worldToTile(p.x) === t.x && worldToTile(p.y) === t.y && p.z === this.origin.z &&
+      p.direction === this.origin.direction && (p.station ?? 0) === 0));
+    if (!intact) {
+      return {
+        ok: false,
+        message: "Station track is missing or changed. Restore the platform before finishing or scrap this draft.",
+        draft: await this.refreshState(),
+      };
+    }
+
     const inaccessible = await this.placeAccess(grid);
     if (inaccessible) return inaccessible;
 
-    const finishName = opts.name.trim().slice(0, 32) || this.rideName;
-    this.rideName = finishName;
+    let finishName = await availableRideName(this.deps.client, opts.name.trim() || this.rideName, this.rideId);
     const postCalls = this.openingCalls(opts, finishName);
     const post = await this.changeSettings(postCalls, false);
+    if (!post.results[postCalls.findIndex(c => c.action === "ridesetname")]?.ok) {
+      finishName = (await this.deps.client.getRides()).find(r => r.id === this.rideId)?.name ?? this.rideName;
+    }
+    this.rideName = finishName;
     const status = post.results[postCalls.length - 1];
     if (!status?.ok) {
       // Access paths and huts are committed. Retire the draft without exporting a broken design.

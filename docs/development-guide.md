@@ -64,7 +64,7 @@ orchestrator (Node 22, runs TypeScript directly)
      ├─ world/world-model        map cache kept fresh by plugin dirty events (with actor attribution)
      ├─ bridge/ipc-client        typed NDJSON client; bridge/launcher starts the game
      └─ console/*                streamer web console and overlay (single & Versus multi-agent)
-        │ TCP 127.0.0.1:11753, NDJSON, protocol v19
+        │ TCP 127.0.0.1:11753, NDJSON, protocol v20
         ▼
 plugin (packages/plugin, bundled to dist/plugin/neuro-coaster.js, ES2020)
   main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ multiplayer.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts
@@ -199,6 +199,7 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `session.ts` | `CoasterDraftSession`: owns live track edits, rollback, tuning, simulation, step IDs and the current option list. |
 | `draft-history.ts` | Builds a new history of sections, pieces, endpoint and closure state. Undo plans retain the station. Commit only after the live operations succeed. |
 | `draft-options.ts` | `DraftOptions` checks candidate clearance, simulates shuttles and macros, ranks offers and validates returns for menus and finishing. It has no access to live editing. |
+| `special-layouts.ts` | Complete launch spikes and reversing Heartline circuits, required pieces, launch modes and limits. |
 | `operating-modes.ts` | Maps supported ride modes to and from SDK labels. |
 | `tunnels.ts` | Finds and describes buried track candidates and crossings. |
 | `ranking.ts` | `rankMacroCandidates`: the pure ordering of macros offered next. |
@@ -228,7 +229,7 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `live/ride-draft.ts`, `live/work.ts` | Interactive non-coaster edits and maintenance progress. |
 | `scenario.ts`, `attendance.ts` | Objective pace, eligibility, attendance and retention reports. |
 | `live/management.ts` | Rides, staff, finances, guests, crises, game clock. |
-| `live/patrols.ts` | Applies patrol tile differences, verifies the result and places handymen inside their assignments. The motor opens the staff patrol tool and sizes the brush to solid blocks of changed tiles up to 16×16. Narrow edges and gaps use one-tile strokes. The first tile determines whether a stroke adds or erases. It rechecks the game mask before retrying missed tiles. Headless, instant and older builds without the brush support use direct actions. |
+| `live/patrols.ts` | Applies patrol tile differences, verifies the result and places handymen inside their assignments. The motor opens the staff patrol tool and sizes the brush to solid blocks of changed tiles up to 16×16. Narrow edges and gaps use one-tile strokes. The first tile determines whether a stroke adds or erases. The motor waits for size changes and checks the game mask before retrying missed tiles. If the tool closes while the motor still owns the pointer, it can reopen it for the same worker and replan the remaining tiles. A final correction taps individual missed tiles. Headless, instant and older builds without the brush support use direct actions. |
 | `live/landscaping.ts` | `furnishArea`, `decorateArea`, `terraformZone`, all through `runAreaPlan`. |
 | `live/camera-target.ts` | `focusCamera` and what each target resolves to. |
 | `build-executor.ts` | `executeBuildPlan`: create ride, dry-run, execute step by step through the stage, roll back on failure. |
@@ -325,7 +326,7 @@ See [portable builds](portable-builds.md) for platform-specific pins and smoke t
 ## 6. Conventions and invariants
 
 - **Answer first, then act.** `prepare` must not wait on the game for anything slow. The result message goes out before `run` starts.
-- **Mode switches preserve registration.** Modes are enforced by the director, never by re-registering actions.
+- **Keep registrations stable within a catalog.** Park and placement share a catalog. Switch only at draft boundaries. Derive membership from handler modes in `action-catalog.ts` and keep enforcing modes locally. Check costs with `npm run audit:tokens`.
 - **Stale choices are refused.** `menu_id` guards placement menus and `step_id` guards coaster options, fixes and interactive ride edits.
 - **Never relocate a build.** A changed site is replanned at the same site or fails with a reason. On failure, attempt rollback of placed steps and report any incomplete recovery. Paid clearance and completed maintenance may persist.
 - **All mutation goes through `GameAction`.** That is what keeps the map cache and multiplayer correct.
@@ -376,7 +377,7 @@ The [graphical fixture](../tests/helpers/motor-session.ts) launches an offscreen
 
 Use [motor checks](../tests/helpers/motor-checks.ts) to block direct batches after setup, read uncached tiles and verify cleanup. Keep guarded direct edits in separate tests. Coordinate arguments for guest drops can already be centred. Compare destination tiles and height against the placement receipt before checking the guest's subsequent position.
 
-The draft check follows a custom coaster through opening. It allows one direct tertiary vehicle colour action for a missing control. When adding operating controls, use the ride window's filtered mode order and raw operation value. Displayed launch speeds use different units. For staff pickup, check the tool owner before retrying a missing receipt. A second press can put the employee down.
+The draft check follows a custom coaster through opening. It rejects direct actions. Skip colour channels explicitly hidden by the ride window. When adding operating controls, use the ride window's filtered mode order and raw operation value. Displayed launch speeds use different units. For staff pickup, check the tool owner before retrying a missing receipt. A second press can put the employee down.
 
 Run the [full UI sweep](ui-sweep.md) after changes to native widget bindings. It compares the patched client source with the registry and records named clicks separately from game actions. The benchmark exercises a smaller surface than the full test suite.
 

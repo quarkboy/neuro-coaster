@@ -186,7 +186,7 @@ function findEntranceExitPairs(
       if (fpSet.has(key) || seen.has(key)) continue;
       if (hutSides && ((hutSides[`${t.x - origin.x},${t.y - origin.y}`] ?? 0) & (1 << dir)) === 0) continue;
       if (grid.hasWallBetween(t.x, t.y, dir) || grid.hasWallBetween(nx, ny, dir)) continue;
-      if (!grid.isClearForBuilding(nx, ny, true)) continue;
+      if (!grid.isClearForDeck(nx, ny, true)) continue;
       const tile = grid.get(nx, ny);
       if (!tile || effectiveGroundZ(tile) > baseZ || baseZ - tile.surfaceZ > MAX_SUPPORT_HEIGHT) continue;
       seen.add(key);
@@ -243,7 +243,7 @@ export function planFlatRideOrStallAtSite(
   let maxEffGroundZ = site.baseZ;
   for (const t of site.tiles) {
     const tile = grid.get(t.x, t.y);
-    if (!tile || !tile.owned) return null;
+    if (!tile || !grid.isClearForDeck(t.x, t.y)) return null;
     if (tile.surfaceZ < minGroundZ) minGroundZ = tile.surfaceZ;
     const eff = effectiveGroundZ(tile);
     if (eff > maxEffGroundZ) maxEffGroundZ = eff;
@@ -281,7 +281,10 @@ export function planFlatRideOrStallAtSite(
     : new Set(grid.getReachablePathTiles().map((p) => tileKey(p.x, p.y)));
 
   for (const z of zLevels) {
-    if (site.tiles.some(p => !grid.permits(grid.get(p.x, p.y)!, z, z + 32))) continue;
+    if (site.tiles.some(p => {
+      const tile = grid.get(p.x, p.y)!;
+      return tile.waterHeight ? !grid.isZRangeFree(p.x, p.y, z, z + 32) : !grid.permits(tile, z, z + 32);
+    })) continue;
     if (!spec.needsEntranceExit) {
       const stallPlan = planStallFacing(grid, site, z, reachable!);
       if (stallPlan) return stallPlan;
@@ -471,6 +474,8 @@ function* unrankedFlatRideSites(
 
   const common = {
     tileMask: spec.tileMask,
+    allowDeck: true,
+    maxRelief: MAX_SUPPORT_HEIGHT,
     existingRides: ctx.existingRides,
     rideType: item.rideType,
     heatCells: ctx.heatCells,
@@ -495,7 +500,6 @@ function* unrankedFlatRideSites(
           ...common,
           maxPathDistance: spec.needsEntranceExit ? 14 : 8,
           requireFlat: false,
-          maxRelief: 48,
         }),
     },
   ];
@@ -528,9 +532,6 @@ export function planFlatRideAt(
   site: FlatRideSite,
   preferredBaseZ?: number,
 ): BuildPlan | null {
-  if (!site.tiles.every((t) => grid.isClearForBuilding(t.x, t.y, true))) {
-    return null;
-  }
   const sitePlan = planFlatRideOrStallAtSite(grid, site, item, preferredBaseZ);
   return sitePlan ? flatRideBuildPlan(site, item, sitePlan, pathStyle) : null;
 }

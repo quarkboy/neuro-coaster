@@ -1,5 +1,6 @@
-import { dragPatrol, patrolBrushes, patrolTarget } from "./patrol-strokes.ts";
+import { PatrolToolError, dragPatrol, patrolBrushes, patrolTarget } from "./patrol-strokes.ts";
 import {
+  PatrolAreaMode,
   PeepPickupType,
   StaffType,
   TILE_SIZE,
@@ -10,10 +11,17 @@ import {
   type MotorActionEntry,
   type StaffSummary,
 } from "@neuro-coaster/protocol";
+import { DEFAULT_KEEP_OPEN } from "./world-sight.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
 import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome } from "./ui-operator.ts";
 
 import { argEquals, finish, type ManagementContext } from "./management-controls.ts";
+
+// Closing the owner window aborts pickup, turning the next click into a guest selection.
+const PICKUP_WINDOWS = new Set([...DEFAULT_KEEP_OPEN, "staff" as const]);
+
+// Only retry after positive evidence that the worker is back on the map.
+class ReleasedWorker extends Error {}
 
 const STAFF_PAGE_OVERVIEW = 0;
 const STAFF_PAGE_ORDERS = 1;
@@ -145,6 +153,35 @@ export function peopleFlows({ operator: op, link, note }: ManagementContext) {
     return last;
   }
 
+  async function openPatrol(id: number, signal: AbortSignal, index = 0): Promise<boolean> {
+    await openStaff(id, signal);
+    await op.selectTab("staff", id, STAFF_PAGE_OVERVIEW, signal);
+    if (!(await op.clickable("staff", id, "patrol"))) return false;
+    return op.chooseFromDropdown("staff", id, "patrol", { index }, signal);
+  }
+
+  async function paintPass(
+    id: number,
+    strokes: ReturnType<typeof patrolBrushes>,
+    pass: number,
+    signal: AbortSignal,
+    progress?: (detail: string) => void,
+  ) {
+    let activeSize = (await op.engine.uiState())?.land?.size ?? 1;
+    for (const [index, { size, stroke }] of strokes.entries()) {
+      const checkpoint = () =>
+        progress?.(`Painting #${id}, stroke ${index + 1}/${strokes.length}, pass ${pass + 1}.`);
+      checkpoint();
+      if (activeSize !== size) {
+        await op.engine.setPlacement(null);
+        if (!(await op.setToolSize("patrol_area", size, signal)))
+          throw new PatrolToolError(`Cannot resize patrol brush from ${activeSize} to ${size}`);
+        activeSize = size;
+      }
+      await dragPatrol(op.engine, id, stroke, signal, size, checkpoint);
+    }
+  }
+
   /** The first tile pressed determines set/unset. Re-read before any corrective strokes. */
   async function paintPatrol(batch: EngineActionCall[], signal?: AbortSignal, progress?: (detail: string) => void) {
     const id = num(batch[0]?.args.id);
@@ -157,10 +194,16 @@ export function peopleFlows({ operator: op, link, note }: ManagementContext) {
     try {
       return await op.engine.run(async (s) => {
         await op.prepare(s);
-        await openStaff(id, s);
-        await op.selectTab("staff", id, STAFF_PAGE_OVERVIEW, s);
-        if (!(await op.clickable("staff", id, "patrol"))) return null;
-        if (!(await op.chooseFromDropdown("staff", id, "patrol", { index: 0 }, s))) return null;
+        if (!target.length && batch.some(c => c.args.mode === PatrolAreaMode.CLEAR_ALL)) {
+          if (initial.length) {
+            if (!(await openPatrol(id, s, 1))) return null;
+            started = true;
+            await op.need("clear patrol", async () =>
+              (await link.getStaff()).find(worker => worker.id === id)?.patrol?.length === 0, s);
+          }
+          return finish(batch.map(() => ({ ok: true, error: 0, cost: 0 })));
+        }
+        if (!(await openPatrol(id, s))) return null;
         try {
           await op.need("patrol tool", async () => (await op.engine.uiState())?.patrolStaffId === id, s);
           started = true;
@@ -172,29 +215,47 @@ export function peopleFlows({ operator: op, link, note }: ManagementContext) {
           });
           const maxSize = canResize ? 16 : 1;
           let strokes = patrolBrushes(initial, target, maxSize);
-          let activeSize = (await op.engine.uiState())?.land?.size ?? 1;
-          for (let pass = 0; strokes.length && pass < 3; pass++) {
-            for (const [index, { size, stroke }] of strokes.entries()) {
-              const checkpoint = () =>
-                progress?.(`Painting #${id}, stroke ${index + 1}/${strokes.length}, pass ${pass + 1}.`);
-              checkpoint();
-              if (activeSize !== size) {
-                await op.engine.setPlacement(null);
-                if (!(await op.setToolSize("patrol_area", size, s)))
-                  throw new UiFlowError("Cannot resize patrol brush");
-                activeSize = size;
-              }
-              await dragPatrol(op.engine, id, stroke, s, size, checkpoint);
+          let recoveries = 0;
+          for (let pass = 0; strokes.length && pass < 3;) {
+            let interrupted = false;
+            try {
+              await paintPass(id, strokes, pass, s, progress);
+            } catch (err) {
+              s.throwIfAborted();
+              if (!(err instanceof PatrolToolError) || recoveries >= 2) throw err;
+              const state = await op.engine.uiState();
+              if (!state?.captured || (state.tool && state.patrolStaffId !== id)) throw err;
+              await op.engine.setPlacement(null);
+              if (state.patrolStaffId !== id && !(await openPatrol(id, s))) throw err;
+              await op.need("restored patrol tool", async () => (await op.engine.uiState())?.patrolStaffId === id, s);
+              recoveries++;
+              interrupted = true;
+              note(`Rechecking patrol #${id} after interruption: ${err.message}`);
             }
-            const actual = (await link.getStaff()).find((worker) => worker.id === id)?.patrol;
-            if (!actual) throw new UiFlowError("Staff disappeared during painting");
-            strokes = patrolBrushes(actual, target, 1);
+            if (!interrupted) pass++;
+            // A delayed last drag must not be toggled off by a corrective click.
+            // After a lost tool, rebuild only the unpainted part of the plan.
+            await op.engine.waitFor(async () => {
+              const actual = (await link.getStaff()).find((worker) => worker.id === id)?.patrol;
+              if (!actual) throw new UiFlowError("Staff disappeared during painting");
+              strokes = patrolBrushes(actual, target, pass === 0 ? maxSize : Math.min(maxSize, 4));
+              return !strokes.length;
+            }, 400, s);
+            if (strokes.length) {
+              const missing = strokes.reduce((sum, b) => sum + b.size ** 2 * b.stroke.length, 0);
+              note(`Patrol #${id}: ${missing} tiles differ after pass ${pass}, target ${target.length}.`);
+              // Another fast drag can miss the same centres. Tap each remaining
+              // square separately, preserving compact brushes for dense gaps.
+              if (pass === 2) {
+                strokes = strokes.flatMap(({ size, stroke }) => stroke.map(point => ({ size, stroke: [point] })));
+              }
+            }
           }
-          if (strokes.length) throw new UiFlowError("Patrol tiles did not match after painting");
+          if (strokes.length) throw new UiFlowError(`Patrol tiles did not match after painting staff #${id}`);
           return finish(batch.map(() => ({ ok: true, error: 0, cost: 0 })));
         } finally {
           await op.engine.setPlacement(null);
-          if ((await op.engine.uiState())?.tool) {
+          if ((await op.engine.uiState())?.patrolStaffId === id) {
             await op.chooseFromDropdown("staff", id, "patrol", { index: 0 }, s).catch(() => false);
           }
         }
@@ -272,7 +333,17 @@ export function peopleFlows({ operator: op, link, note }: ManagementContext) {
     try {
       return await op.engine.run(async (s) => {
         await op.prepare(s);
-        const result = await movePeepPair(pickupCall, placeCall, s);
+        const result = await movePeepPair(pickupCall, placeCall, s).catch(async err => {
+          if (!(err instanceof ReleasedWorker) || (await op.engine.uiState())?.tool) throw err;
+          const id = pickupCall.args.id;
+          const worker = (await link.getStaff()).find(member => member.id === id);
+          if (!worker || worker.x < 0) throw err;
+          note(`Retrying drop for #${id} after release. ${err.message}`);
+          const retry = { ...pickupCall, args: { ...pickupCall.args, x: worker.x } };
+          const moved = await movePeepPair(retry, placeCall, s);
+          if (!moved) throw err;
+          return moved;
+        });
         if (!result) note(`Pickup for #${pickupCall.args.id} was unconfirmed. Using direct pickup and placement.`);
         return result;
       }, signal);
@@ -303,62 +374,105 @@ export function peopleFlows({ operator: op, link, note }: ManagementContext) {
     // A tool for this exact employee is also evidence of success if the receipt went missing.
     const holding = async () => {
       const tool = (await op.engine.uiState())?.tool;
-      return tool?.window === kind && tool.windowNumber === id && tool.key === "pickup";
+      return tool?.window === kind && (tool.windowNumber === id || (!staff && tool.windowNumber === undefined)) && tool.key === "pickup";
     };
     let pickupResult: EngineActionResult = { ok: true, error: 0, cost: 0 };
     if (!staff || !(await holding())) {
-      if (staff) {
-        await op.need("staff pickup becoming available", () => op.clickable(kind, id, "pickup"), signal);
-      } else if (!(await op.clickable(kind, id, "pickup"))) return null;
-
-      const entry = await op.clickForAction(
-        kind,
-        id,
-        "pickup",
-        "peeppickup",
-        signal,
-        (e) => argEquals(e, "id", id) && argEquals(e, "type", PeepPickupType.PICKUP),
-      );
-      if (entry) pickupResult = resultOf(entry);
-      else if (!staff || !(await holding())) return null;
+      for (let attempt = 0; ; attempt++) {
+        if (staff) {
+          // A newly dropped worker can still be landing. Restore a lost
+          // overview once and give disabled pickup buttons another tick window.
+          const ready = () => op.clickable(kind, id, "pickup");
+          if (!(await op.engine.waitFor(ready, 2500, signal))) {
+            if (await holding()) break;
+            const button = await op.widget(kind, id, "pickup");
+            const reason = !button ? "missing window or button" : !button.onPage ? "wrong tab"
+              : !button.isVisible ? "hidden button" : "disabled button";
+            note(`Staff #${id} pickup delayed (${reason}). Rechecking overview.`);
+            await openStaff(id, signal);
+            await op.selectTab(kind, id, STAFF_PAGE_OVERVIEW, signal);
+            await op.need(`staff #${id} pickup after ${reason}`, ready, signal, 2500);
+          }
+        } else if (!(await op.clickable(kind, id, "pickup"))) return null;
+        const entry = await op.clickForAction(
+          kind, id, "pickup", "peeppickup", signal,
+          (e) => argEquals(e, "id", id) && argEquals(e, "type", PeepPickupType.PICKUP),
+        );
+        if (entry) {
+          pickupResult = resultOf(entry);
+          break;
+        }
+        if (await holding()) break;
+        // An obscured button can miss. Only retry a worker confirmed still on the map.
+        if (!staff || attempt || (await op.engine.uiState())?.tool ||
+            !(await link.getStaff()).some(s => s.id === id && s.x >= 0)) return null;
+        await op.close(kind, id, signal);
+        await openStaff(id, signal);
+        await op.selectTab(kind, id, STAFF_PAGE_OVERVIEW, signal);
+      }
     }
     if (!pickupResult.ok) {
       return [pickupResult, { ok: false, error: 1, cost: 0, errorMessage: "Person could not be picked up." }];
     }
 
     // A missed drop must never repeat pickup or leave the person in hand.
-    const placeDirectly = async (): Promise<EngineActionResult[]> => {
-      note(`Already holding #${id}. Using direct placement only.`);
+    let placementAttempted = false;
+    const placeDirectly = async (reason: string): Promise<EngineActionResult[]> => {
+      placementAttempted = true;
+      if (staff && !(await holding()) && (await link.getStaff()).some(s => s.id === id && s.x >= 0)) {
+        // A cancelled tool already put the worker down. CANCEL would affect whoever is held next.
+        throw new ReleasedWorker(`Pickup of staff #${id} ended before placement was confirmed. Recheck staff positions.`);
+      }
+      note(`Already holding #${id}. Direct placement at (${destX},${destY},${destZ}): ${reason}.`);
       const fallback = await link.executeBatch([placeCall], true);
       const placeResult = fallback.results[0] ?? { ok: false, error: 1, cost: 0 };
       return [pickupResult, placeResult];
     };
 
     try {
-      await op.need(
-        "pickup tool arming",
-        async () => {
-          const tool = (await op.engine.uiState())?.tool;
-          return tool?.window === kind && tool.key === "pickup" && (!staff || tool.windowNumber === id) ? tool : null;
-        },
-        signal,
-      );
+      await op.need("pickup tool arming", holding, signal);
       // Staff jobs pass tile origins. Guest zone targets already use tile centres.
       const centre = (v: number) => tileToWorld(worldToTile(v)) + TILE_SIZE / 2;
       const targetPoint = { x: centre(destX), y: centre(destY), z: destZ };
-      const spot = await op.findInWorld(
-        targetPoint,
-        (p) => p.type === "footpath" || p.type === "water" || p.type === "terrain",
-        signal,
-        { reach: 16, strict: true },
-      );
-      if (!spot) {
-        return await placeDirectly();
-      }
-      // OpenRCT2 `Guest.cpp` checks coordinates 16px below the pointer when placing a held guest.
-      const clickPoint = { x: spot.x, y: Math.max(1, spot.y - 16) };
-      const mark = await op.engine.actionMark();
-      await op.clickAt(clickPoint, signal);
+      const drop = async () => {
+        const spot = await op.findInWorld(
+          targetPoint,
+          (p) => staff
+            ? (p.type === "footpath" || p.type === "path_addition") && p.z === destZ
+            : p.type === "footpath" || p.type === "water" || p.type === "terrain",
+          signal,
+          { reach: 16, strict: true, peepDrop: true, keepOpen: PICKUP_WINDOWS },
+        );
+        if (!spot) throw new UiFlowError("no visible drop target");
+        // The game tests the path 16 pixels below the actual press.
+        const clickPoint = { x: spot.x, y: Math.max(1, spot.y - 16) };
+        const cover = await op.engine.pick(clickPoint);
+        if (!cover?.overWorld && (!cover?.window || !PICKUP_WINDOWS.has(cover.window) ||
+            !(await op.sight.moveWindowAside(cover.window, cover.windowNumber, clickPoint, signal)))) {
+          throw new UiFlowError("press obstructed by " + (cover?.window ?? "viewport edge"));
+        }
+        const mark = await op.engine.actionMark();
+        await op.clickAt(clickPoint, signal, async () => {
+          if (!(await holding())) throw new UiFlowError("pickup tool lost during hover");
+          if (!(await op.engine.pick(clickPoint))?.overWorld) throw new UiFlowError("press obscured during hover");
+          if (staff) {
+            const hit = await op.engine.pick(spot, { peepDrop: true });
+            if (!hit?.overWorld || hit.ghost || hit.type !== "footpath" ||
+                hit.x !== destX || hit.y !== destY || hit.z !== destZ)
+              throw new UiFlowError(`deck moved during hover (hit ${hit?.type} at ${hit?.x},${hit?.y},${hit?.z})`);
+          }
+          pressStarted = true;
+          return true;
+        });
+        return mark;
+      };
+      let pressStarted = false;
+      const mark = await drop().catch(async err => {
+        // Only retry a missed projection. Never repeat an unconfirmed press.
+        if (!(err instanceof UiFlowError) || pressStarted || !staff || !(await holding())) throw err;
+        note(`Retrying native drop for #${id}: ${err.message}.`);
+        return drop();
+      });
       const placeEntry = await op.awaitAction(
         mark,
         "peeppickup",
@@ -366,14 +480,19 @@ export function peopleFlows({ operator: op, link, note }: ManagementContext) {
         (e) => argEquals(e, "id", id) && argEquals(e, "type", PeepPickupType.PLACE),
       );
       if (!placeEntry) {
-        return await placeDirectly();
+        return await placeDirectly("no placement receipt");
+      }
+      if (staff && placeEntry.ok && !["x", "y", "z"].every(k => placeEntry.args[k] === placeCall.args[k])) {
+        // The game released the worker. Do not cancel or PLACE again.
+        placementAttempted = true;
+        throw new ReleasedWorker(`Staff #${id} landed on a different path. Recheck staff positions.`);
       }
       return [pickupResult, resultOf(placeEntry)];
     } catch (err) {
       if (err instanceof UiFlowError) {
-        return await placeDirectly();
+        return await placeDirectly(err.message);
       }
-      await placeDirectly().catch(() => {});
+      if (!placementAttempted) await placeDirectly("interrupted").catch(() => {});
       throw err;
     }
   }

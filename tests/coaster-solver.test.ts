@@ -34,6 +34,9 @@ import { walkTrack, type TrackHead } from "../packages/orchestrator/src/solver/t
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { makeGrid, makeOfflineSegments as makeBasicSegments } from "./helpers/offline-world.ts";
 
+import { DraftOptions, zToFeet } from "../packages/orchestrator/src/coaster/draft-options.ts";
+import { stationHistory, appendSection } from "../packages/orchestrator/src/coaster/draft-history.ts";
+
 const E = TrackElemType;
 
 /** The basic pieces plus large turns, banking, S-bends, brakes and boosters. */
@@ -175,6 +178,11 @@ test("coaster catalog filters macros by ride spec and verifies flat-to-flat inva
     assert.equal(walked.next.direction & 4, 0, `${m.id} must end on cardinal direction`);
   }
 
+  const crest = walkMacroElement(origin, macros.find(m => m.id === "lift_tall")!, segs)!.next;
+  const descents = rankMacroCandidates(macros, { headSpeedMph: 5, headHeightRelZ: crest.z - origin.z, userSections: 1 })
+    .filter(m => m.id.startsWith("drop_gentle_long_")).map(m => walkMacroElement(crest, m, segs)!);
+  assert.deepEqual(descents.map(d => zToFeet(d.dZ)), [-39, -34, -30]);
+  assert.equal(descents[0].next.z, origin.z);
   assert.equal(mphToBrakeSpeed(9), 4);
   assert.equal(mphToBrakeSpeed(18), 8);
   assert.equal(mphToBrakeSpeed(200), 30);
@@ -371,7 +379,7 @@ test("Live headless integration: A* closes drafted coaster for authentic ratings
       ipcPort,
       hostPort,
     });
-    await client.connect();
+    await client.connect(150); // Allow cold engine startup on shared runners.
 
     const [rideObjects, segments] = await Promise.all([
       client.getObjects("ride"),
@@ -614,19 +622,21 @@ test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift,
     },
   };
 
-  // Heartline Twister: no quarter turns -> ineligible
+  // Slopes alone cannot replace the reversing transfers.
   assert.equal(
     isCustomCoasterEligible({
       ...baseSpec,
+      rideType: 66,
       supportedTrackTypes: [E.BEGIN_STATION, E.FLAT, E.UP_25, E.DOWN_25],
     }),
     false,
   );
-  // Air Powered Vertical: no 25° slopes -> ineligible
+  // Air Powered Vertical needs a station catch, even with tower pieces.
   assert.equal(
     isCustomCoasterEligible({
       ...baseSpec,
-      supportedTrackTypes: [E.BEGIN_STATION, E.FLAT, E.LEFT_QUARTER_TURN_5_TILES],
+      rideType: 75,
+      supportedTrackTypes: [E.BEGIN_STATION, E.MIDDLE_STATION, E.END_STATION, E.FLAT, E.REVERSE_FREEFALL_SLOPE, E.REVERSE_FREEFALL_VERTICAL],
       modes: [RideMode.POWERED_LAUNCH_PASSTHROUGH],
       flags: { ...baseSpec.flags, chainLift: false, boosters: true },
     }),
@@ -696,4 +706,46 @@ test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift,
     headHeightRelZ: 0,
   });
   assert.equal(rankedLaunch[0]?.category, "hill");
+});
+
+test("Back toward station reserves one existing slot only for ready, viable drafts", async () => {
+  const grid = makeGrid(64, 64);
+  const spec = makeMockSpec();
+  const origin = { x: 20 * 32, y: 30 * 32, z: 128, direction: 2 };
+  const head = { ...origin, x: 40 * 32, y: 20 * 32, direction: 0 };
+  const piece = { ...head, type: E.FLAT };
+  const history = appendSection(stationHistory([], origin),
+    { id: "test", label: "test", category: "hill", pieces: [piece] }, [piece], head, false);
+  const sim: CoasterSimResult = {
+    ok: true, completedCircuit: false, reachedEnd: true, stalled: false, crashed: false,
+    stationOverspeed: false, ticksSimulated: 800, rideTimeSeconds: 20, rideLengthMeters: 400,
+    maxSpeedMph: 40, averageSpeedMph: 25, headSpeedMph: 32, maxPositiveVerticalG: 2,
+    maxNegativeVerticalG: -0.2, maxLateralG: 1, drops: 3, highestDropMeters: 18, inversions: 0,
+    totalAirTimeHundredths: 0, pieceStats: [],
+  };
+  const hut = { x: 20, y: 31, z: 128, direction: 3 };
+  let stall = false;
+  const planner = new DraftOptions({
+    site: { origin, spec, rideItem: { name: "Test", category: "rollercoaster", identifier: "test",
+      rideType: spec.rideType, objectIndex: 0 }, stationTiles: [], entrance: hut, exit: hut,
+      queue: [], exitPath: [], openBuildTiles: 200, nearestPathDist: 1, score: 0 },
+    rideId: 1, history, occupiedSpans: new Map(), clearanceOpts: {}, segmentsByType: makeOfflineSegments(),
+    simulate: async () => ({ ...sim, stalled: stall, reachedEnd: !stall }),
+    surroundings: async () => ({ tracks: [], heatCells: [] }),
+  });
+  const back = (o: { label: string }) => o.label.startsWith("Back toward station");
+  for (const requirementsMet of [undefined, false]) {
+    const options = await planner.menu(grid, { ...sim, requirementsMet }, null);
+    assert.ok(options.length > 0 && !options.some(back));
+  }
+  const ready = { ...sim, requirementsMet: true };
+  const options = await planner.menu(grid, ready, null);
+  assert.ok(options.length <= 8);
+  assert.equal(options.filter(back).length, 1);
+  const pick = options.find(back)!;
+  assert.equal(pick.kind, "macro");
+  assert.ok(Math.hypot(pick.nextHead.x - origin.x, pick.nextHead.y - origin.y) <
+    Math.hypot(head.x - origin.x, head.y - origin.y));
+  stall = true;
+  assert.ok(!(await planner.menu(grid, ready, null)).some(back));
 });

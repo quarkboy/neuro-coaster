@@ -1,3 +1,4 @@
+import { markAction } from "../action-timing.ts";
 import { executeBuildPlan } from "../build-executor.ts";
 import { CoasterDraftSession, type CoasterTuneOptions } from "../../coaster/index.ts";
 import type { ColorTheme } from "../../solver/color-themes.ts";
@@ -11,7 +12,7 @@ import type {
 } from "../engine.ts";
 import { currentStationSite, stationPlacementFailure } from "./commit.ts";
 import type { LiveContext } from "./context.ts";
-import { rebalanceStaffPatrolZones } from "./management.ts";
+import { requestPatrols } from "./patrols.ts";
 import type { CoasterStationPayload } from "./proposals.ts";
 import { buildMessages } from "../messages.ts";
 
@@ -161,7 +162,8 @@ export class CoasterDrafts {
       const res = await this.draft.finish({ ...opts, savedTracksDir: this.savedTracksDir });
       if (!res.ok) return res;
       this.close();
-      res.message += await ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(ctx));
+      markAction("confirmed");
+      res.message += await requestPatrols(ctx);
       await ctx.stage.settle?.().catch(() => {});
       return res;
     } finally {

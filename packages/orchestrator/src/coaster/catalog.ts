@@ -1,8 +1,8 @@
+import { specialLayouts, usesSpecialLayout } from "./special-layouts.ts";
 import {
   CLEARANCE_Z,
   LAND_STEP_Z,
   RideMode,
-  RideType,
   TrackElemType,
   tileKey,
   type CoasterRideSpec,
@@ -126,19 +126,19 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   // Lifts
   {
     id: "lift_short",
-    label: "Short chain lift (+24ft)",
+    label: "Short chain lift",
     category: "lift",
     pieces: [chain(E.FLAT_TO_UP_25), chain(E.UP_25), chain(E.UP_25), chain(E.UP_25_TO_FLAT)],
   },
   {
     id: "lift_medium",
-    label: "Medium chain lift (+36ft)",
+    label: "Medium chain lift",
     category: "lift",
     pieces: [chain(E.FLAT_TO_UP_25), ...repeat(4, () => chain(E.UP_25)), chain(E.UP_25_TO_FLAT)],
   },
   {
     id: "lift_tall",
-    label: "Tall chain lift (+54ft)",
+    label: "Tall chain lift",
     category: "lift",
     pieces: [chain(E.FLAT_TO_UP_25), ...repeat(7, () => chain(E.UP_25)), chain(E.UP_25_TO_FLAT)],
   },
@@ -172,19 +172,26 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   // Drops
   {
     id: "drop_gentle_short",
-    label: "Short gentle drop (-24ft)",
+    label: "Short gentle drop",
     category: "drop",
     pieces: [p(E.FLAT_TO_DOWN_25), p(E.DOWN_25), p(E.DOWN_25), p(E.DOWN_25_TO_FLAT)],
   },
   {
     id: "drop_gentle_medium",
-    label: "Medium gentle drop (-36ft)",
+    label: "Medium gentle drop",
     category: "drop",
     pieces: [p(E.FLAT_TO_DOWN_25), ...repeat(4, () => p(E.DOWN_25)), p(E.DOWN_25_TO_FLAT)],
   },
+  // Long descents share a single menu slot. Try the deepest fit first.
+  ...[7, 6, 5].map((n): MacroElementDef => ({
+    id: `drop_gentle_long_${n}`,
+    label: "Long gentle drop",
+    category: "drop",
+    pieces: [p(E.FLAT_TO_DOWN_25), ...repeat(n, () => p(E.DOWN_25)), p(E.DOWN_25_TO_FLAT)],
+  })),
   {
     id: "drop_steep_medium",
-    label: "Medium steep drop (-42ft)",
+    label: "Medium steep drop",
     category: "drop",
     pieces: [
       p(E.FLAT_TO_DOWN_25),
@@ -196,7 +203,7 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   },
   {
     id: "drop_steep_tall",
-    label: "Tall steep drop (-54ft)",
+    label: "Tall steep drop",
     category: "drop",
     pieces: [
       p(E.FLAT_TO_DOWN_25),
@@ -224,7 +231,7 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   // Hills
   {
     id: "camelback_small",
-    label: "Small airtime hill (up 18ft, down 18ft)",
+    label: "Small airtime hill",
     category: "hill",
     minEntrySpeedMph: 20,
     pieces: [
@@ -238,7 +245,7 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   },
   {
     id: "camelback_medium",
-    label: "Medium airtime hill (up 24ft, down 24ft)",
+    label: "Medium airtime hill",
     category: "hill",
     minEntrySpeedMph: 26,
     pieces: [
@@ -254,7 +261,7 @@ export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   },
   {
     id: "climb_unpowered",
-    label: "Unpowered climb (+18ft)",
+    label: "Unpowered climb",
     category: "hill",
     minEntrySpeedMph: 20,
     pieces: [p(E.FLAT_TO_UP_25), p(E.UP_25), p(E.UP_25_TO_FLAT)],
@@ -510,29 +517,12 @@ export function supportsStationLaunch(spec: CoasterRideSpec): boolean {
   );
 }
 
-/** Terminal layouts, kept out of the flat-to-flat circuit vocabulary.
- * Powered launch (not passthrough) catches a returning train at the station. */
-export const IMPULSE_SPIKES: readonly MacroElementDef[] = [8, 10].map((height) => ({
-  id: `impulse_spike_${height}`,
-  label: `Launch shuttle with a ${height}-piece vertical spike`,
-  category: "lift",
-  pieces: [p(E.FLAT), p(E.FLAT_TO_UP_25), p(E.UP_25_TO_UP_60), p(E.UP_60_TO_UP_90),
-    ...repeat(height, () => p(E.UP_90))],
-}));
-
-export function isImpulseShuttle(spec: CoasterRideSpec): boolean {
-  return spec.rideType === RideType.INVERTED_IMPULSE_COASTER &&
-    spec.modes.includes(RideMode.POWERED_LAUNCH) &&
-    [E.BEGIN_STATION, E.MIDDLE_STATION, E.END_STATION].every((type) => spec.supportedTrackTypes.includes(type)) &&
-    IMPULSE_SPIKES[0]!.pieces.every((piece) => spec.supportedTrackTypes.includes(piece.type));
-}
-
 /** A station and either a supported shuttle layout or a routable powered circuit. */
 export function isCustomCoasterEligible(spec: CoasterRideSpec): boolean {
   if (!spec.hasTrack || !spec.isCoaster) return false;
   const supported = new Set(spec.supportedTrackTypes);
   if (!supported.has(E.BEGIN_STATION)) return false;
-  if (spec.rideType === RideType.INVERTED_IMPULSE_COASTER) return isImpulseShuttle(spec);
+  if (usesSpecialLayout(spec)) return specialLayouts(spec).length > 0;
   const hasQuarterTurn =
     supported.has(E.LEFT_QUARTER_TURN_1_TILE) ||
     supported.has(E.LEFT_QUARTER_TURN_3_TILES) ||
@@ -554,7 +544,7 @@ export function getSupportedMacroElements(
   segmentsByType: Map<number, TrackSegmentInfo>,
 ): MacroElementDef[] {
   const supported = new Set(spec.supportedTrackTypes);
-  if (isImpulseShuttle(spec)) return [];
+  if (usesSpecialLayout(spec)) return [];
   const hasHalfHelixDown =
     supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL) || supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_LARGE);
   const hasHalfHelixUp =

@@ -9,7 +9,7 @@ import { withRideOptions } from "../packages/orchestrator/src/solver/build-plan.
 import { planFlatRideAt, planFlatRideOrStallAtSite, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
 import { planPathExpansions } from "../packages/orchestrator/src/solver/path-expansion.ts";
 import { aboveScenery, layoutTd6, td6TrackZIntervals } from "../packages/orchestrator/src/solver/td6-placement.ts";
-import { scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
+import { td6TrackType, scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
 import { advanceHead } from "../packages/orchestrator/src/solver/track-walker.ts";
@@ -496,6 +496,14 @@ test("saved track retains trees only when every crossing clears their canopy", (
   setTile(grid, 3, 3, { spans: [{ kind: "large_scenery", baseZ: 112, clearanceZ: 208 }] });
   assert.equal(aboveScenery(grid, 3, 3, [high]), true);
   assert.equal(aboveScenery(grid, 3, 3, [high, low]), false);
+});
+
+test("legacy TD6 aliases depend on ride family", () => {
+  assert.equal(td6TrackType(100, 54), 256);
+  assert.equal(td6TrackType(100, 94), 256);
+  assert.equal(td6TrackType(100, 15), 100);
+  assert.equal(td6TrackType(101, 54), 255);
+  assert.equal(td6TrackType(252, 54), 252);
 });
 
 test("scanTd6Directory parses real RCT2 .td6 coaster designs cleanly", () => {

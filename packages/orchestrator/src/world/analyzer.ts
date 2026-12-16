@@ -7,6 +7,14 @@ import type {
 import type { TileGrid } from "./tile-grid.ts";
 import { clusterZones } from "./zones.ts";
 
+/** Loading and unloading platforms can be at different stations. */
+export function rideDoors(ride: RideSummary) {
+  return {
+    entrance: ride.stations.some(s => s.hasEntrance),
+    exit: ride.stations.some(s => s.hasExit),
+  };
+}
+
 export interface ParkBottleneck {
   severity: "info" | "warning" | "critical";
   kind:
@@ -44,7 +52,7 @@ export function analyzePark(
     bottlenecks.push({
       severity: "critical",
       kind: "closed_park",
-      message: "Park is currently closed; open the park to admit guests.",
+      message: "Park closed.",
     });
   }
 
@@ -52,14 +60,14 @@ export function analyzePark(
     bottlenecks.push({
       severity: cashHeadroom < 5000 ? "critical" : "warning",
       kind: "low_cash",
-      message: `Cash is low (${snapshot.cash}); available loan headroom is ${snapshot.maxBankLoan - snapshot.bankLoan}.`,
+      message: "Cash is low.",
     });
   }
 
   for (const r of rides) {
     if (r.classification === "ride") {
-      const missingConn = r.stations.some((s) => !s.hasEntrance || !s.hasExit);
-      if (missingConn) {
+      const doors = rideDoors(r);
+      if (!doors.entrance || !doors.exit) {
         bottlenecks.push({
           severity: "warning",
           kind: "unconnected_ride",
@@ -84,14 +92,14 @@ export function analyzePark(
       bottlenecks.push({
         severity: "warning",
         kind: "hungry_guests",
-        message: `${guests.hungryCount}/${guests.totalInPark} guests are hungry — consider a food stall.`,
+        message: `${guests.hungryCount}/${guests.totalInPark} guests are hungry.`,
       });
     }
     if (ratio(guests.thirstyCount) > 0.2) {
       bottlenecks.push({
         severity: "warning",
         kind: "thirsty_guests",
-        message: `${guests.thirstyCount}/${guests.totalInPark} guests are thirsty — consider a drink stall.`,
+        message: `${guests.thirstyCount}/${guests.totalInPark} guests are thirsty.`,
       });
     }
     if (ratio(guests.toiletCount) > 0.15) {
@@ -105,21 +113,21 @@ export function analyzePark(
       bottlenecks.push({
         severity: "warning",
         kind: "lost_guests",
-        message: `${guests.lostCount}/${guests.totalInPark} guests report navigation trouble — check path connectivity or add an Information Kiosk.`,
+        message: `${guests.lostCount}/${guests.totalInPark} guests report navigation trouble.`,
       });
     }
     if (ratio(guests.tiredCount) > 0.25) {
       bottlenecks.push({
         severity: "info",
         kind: "tired_guests",
-        message: `${guests.tiredCount}/${guests.totalInPark} guests have low energy — consider placing benches.`,
+        message: `${guests.tiredCount}/${guests.totalInPark} guests have low energy.`,
       });
     }
     if (ratio(guests.nauseousCount) > 0.15) {
       bottlenecks.push({
         severity: "info",
         kind: "nauseous_guests",
-        message: `${guests.nauseousCount}/${guests.totalInPark} guests feel nauseous — consider First Aid or calmer rides.`,
+        message: `${guests.nauseousCount}/${guests.totalInPark} guests feel nauseous.`,
       });
     }
   }

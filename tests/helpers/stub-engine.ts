@@ -1,3 +1,4 @@
+import { RideType } from "@neuro-coaster/protocol";
 import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView, CoasterTuneOptions } from "../../packages/orchestrator/src/coaster/session.ts";
 import type { ColorTheme } from "../../packages/orchestrator/src/solver/color-themes.ts";
@@ -17,6 +18,13 @@ import type {
 import type { BuildMenuOption } from "../../packages/orchestrator/src/director/presenter.ts";
 import type { DirectorWorldView } from "../../packages/orchestrator/src/world/world-view.ts";
 import type { BuildCategory } from "../../packages/orchestrator/src/director/schemas.ts";
+
+export function makeRainWorld() {
+  const world = makeStubWorld("rain");
+  world.rides.push({ ...world.rides[0], id: 2, type: RideType.INFORMATION_KIOSK,
+    name: "Information Kiosk", classification: "facility", price: [10, 30] });
+  return world;
+}
 
 export function makeStubWorld(weather = "sunny"): DirectorWorldView {
   return {
@@ -193,6 +201,7 @@ export class StubDirectorEngine implements DirectorEngine {
     parkEntryFeeTenths?: number;
     researchFocus?: string;
     adCampaign?: string;
+    campaignWeeks?: number;
     rideId?: number;
   }> = [];
   guestActions: Array<{ guestId: number; action: string; name?: string; zoneId?: number }> = [];
@@ -365,6 +374,7 @@ export class StubDirectorEngine implements DirectorEngine {
     parkEntryFeeTenths?: number;
     researchFocus?: string;
     adCampaign?: string;
+    campaignWeeks?: number;
     rideId?: number;
   }): Promise<ActionExecutionFeedback> {
     this.financeCalls.push(opts);
@@ -412,9 +422,10 @@ export class StubDirectorEngine implements DirectorEngine {
     this.world.snapshot.gameSpeed = speed;
     return { ok: true, message: `Speed ${speed}` };
   }
-  async setPaused(paused: boolean): Promise<ActionExecutionFeedback> {
+  async setPaused(paused: boolean): Promise<ActionExecutionFeedback & { changed: boolean }> {
+    const changed = this.world.snapshot.paused !== paused;
     this.world.snapshot.paused = paused;
-    return { ok: true, message: paused ? "Paused" : "Unpaused" };
+    return { ok: true, changed, message: paused ? "Paused" : "Unpaused" };
   }
   async setParkOpen(open: boolean): Promise<ActionExecutionFeedback> {
     this.world.snapshot.parkOpen = open;

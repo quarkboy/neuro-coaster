@@ -78,6 +78,7 @@ export interface WorldSightOptions {
   accept?: (picked: MotorPickResult) => boolean;
   /** Ask `motor_pick` to resolve entities (guests, staff) too. */
   entities?: boolean;
+  peepDrop?: boolean;
   /** Screen radius (px) to search around the target tile centre when the exact centre is obstructed. */
   reach?: number;
   keepOpen?: ReadonlySet<MotorWindowKind>;
@@ -264,7 +265,7 @@ export class WorldSight {
     const ownTiles = options.ownTiles ?? this.ownTiles;
     const strict = options.strict ?? false;
     const offsets = ringOffsets(options.reach ?? 0);
-    const pickOpts = options.entities ? { entities: true } : {};
+    const pickOpts = options.peepDrop ? { peepDrop: true } : options.entities ? { entities: true } : {};
 
     let at = await this.aim(point, signal, { keepOpen });
     let turnsHere = 0;

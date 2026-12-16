@@ -1,14 +1,25 @@
 import {
   DIR_DELTAS,
   LAND_STEP_Z,
+  RideMode,
   worldToTile,
-  type RideSummary,
+  type RideSummary, type StaffSummary,
   type PathLayer,
   type TileXY,
   type ParkSnapshot,
 } from "@neuro-coaster/protocol";
 import { guestEdgeOpen, pathEdgesMeet, type TileGrid } from "../world/tile-grid.ts";
+import { rideDoors } from "../world/analyzer.ts";
 import { queueTarget } from "./queue-length.ts";
+
+export function isStationLaunchMode(code: number): boolean {
+  return (
+    code === RideMode.POWERED_LAUNCH ||
+    code === RideMode.POWERED_LAUNCH_PASSTHROUGH ||
+    code === RideMode.POWERED_LAUNCH_BLOCK_SECTIONED ||
+    code === RideMode.LIM_POWERED_LAUNCH
+  );
+}
 
 type Deck = TileXY & PathLayer;
 type Station = RideSummary["stations"][number];
@@ -26,9 +37,41 @@ export function doorstep(hut: Station["exit"]) {
   return { x: worldToTile(hut.x) + dx, y: worldToTile(hut.y) + dy, z: hut.z, fromDir };
 }
 
+function doorPath(grid: TileGrid, hut: Station["exit"]) {
+  const p = doorstep(hut);
+  if (!p) return;
+  const dir = p.fromDir ^ 2;
+  return decks(grid, p.x, p.y).find(n => n.pathEdges & (1 << dir) && edge(n, dir) === p.z);
+}
+
+export function coversExit(worker: StaffSummary, exit: NonNullable<Station["exit"]>) {
+  return worker.staffType === "mechanic" && worker.x >= 0 && !!(worker.orders & 2) &&
+    (!worker.patrol?.length || worker.patrol.some(p => p.x === worldToTile(exit.x) && p.y === worldToTile(exit.y)));
+}
+
+export function coveringMechanics(ride: RideSummary, staff: StaffSummary[], grid?: TileGrid) {
+  const exits = ride.stations.flatMap(s => s.exit && (!grid || mechanicLandings(grid, s.exit).length) ? [s.exit] : []);
+  return staff.filter(worker => exits.some(exit => coversExit(worker, exit)));
+}
+
+export function mechanicHint(mechanics: StaffSummary[]) {
+  if (!mechanics.length) return "check exit access and repair coverage";
+  const ids = mechanics.map(m => "#" + m.id).join(", ");
+  return mechanics.length === 1 ? "dispatch_mechanic available (" + ids + ")" : "dispatch_mechanic needs staff_id from " + ids;
+}
+
+/** Try the exit deck first, then directly connected landings if the drop is obstructed. */
+export function mechanicLandings(grid: TileGrid, exit: Station["exit"]) {
+  const path = doorPath(grid, exit);
+  if (!path || path.pathIsQueue) return [];
+  const adjacent = DIR_DELTAS.flatMap(({ dx, dy, dir }) =>
+    decks(grid, path.x + dx, path.y + dy).filter(n => !n.pathIsQueue && pathEdgesMeet(path, n, dir))
+  );
+  return [path, ...adjacent].map(({ x, y, pathZ }) => ({ x, y, z: pathZ }));
+}
+
 /** A sign can allow the trip out without allowing the trip back. Keep the two searches separate. */
-export function rideAccess(grid: TileGrid) {
-  const inbound = new Set(grid.getReachablePathTiles().map(key));
+export function returnPaths(grid: TileGrid) {
   const paths = grid.getReachablePathTiles(true);
   const returns = paths.filter(
     (p) =>
@@ -61,13 +104,14 @@ export function rideAccess(grid: TileGrid) {
     }
   }
 
+  return outbound;
+}
+
+export function rideAccess(grid: TileGrid) {
+  const inbound = new Set(grid.getReachablePathTiles().map(key));
+  const outbound = returnPaths(grid);
   return (rideId: number, st: Station) => {
-    const at = (hut: Station["exit"]) => {
-      const p = doorstep(hut);
-      if (!p) return;
-      const dir = p.fromDir ^ 2;
-      return decks(grid, p.x, p.y).find((n) => n.pathEdges & (1 << dir) && edge(n, dir) === p.z);
-    };
+    const at = (hut: Station["exit"]) => doorPath(grid, hut);
     const exit = at(st.exit);
     const exitOK = !!exit && !exit.pathIsQueue && outbound.has(key(exit));
     const queue: Deck[] = [];
@@ -118,7 +162,7 @@ export class RideWatch {
   private park = "";
   private last = -1;
 
-  report(grid: TileGrid, rides: RideSummary[], snapshot: ParkSnapshot) {
+  report(grid: TileGrid, rides: RideSummary[], snapshot: ParkSnapshot, staff: StaffSummary[] = []) {
     const tick = snapshot.date.ticksElapsed;
     if (snapshot.parkName !== this.park || tick < this.last) this.history.clear();
     this.last = tick;
@@ -135,7 +179,7 @@ export class RideWatch {
         issues.push(issue);
       };
       if (r.crashed) flag(6, "crashed");
-      if (r.brokenDown) flag(5, "broken, dispatch a mechanic");
+      if (r.brokenDown) flag(5, "broken, " + mechanicHint(coveringMechanics(r, staff, grid)));
       if (r.status === "closed") flag(1, "closed");
       if (r.classification === "ride") {
         let h = this.history.get(r.id);
@@ -157,9 +201,9 @@ export class RideWatch {
         }
         const first = h.samples[0];
         const target = queueTarget(r.type, r.operation?.numCarsPerTrain);
-        // Loading and unloading may be at separate stations.
-        if (!r.stations.some((s) => s.hasEntrance)) flag(4, "missing entrance building");
-        if (!r.stations.some((s) => s.hasExit)) flag(4, "missing exit building");
+        const doors = rideDoors(r);
+        if (!doors.entrance) flag(4, "missing entrance building");
+        if (!doors.exit) flag(4, "missing exit building");
         for (const st of r.stations) {
           const { entranceOK, exitOK, queue } = access(r.id, st);
           const label = "station " + (st.stationIndex ?? 0) + " ";

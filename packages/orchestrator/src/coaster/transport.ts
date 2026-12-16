@@ -25,6 +25,8 @@ import {
   routeStationPaths,
   stationPiecesAt,
   stationStillFits,
+  stationCell,
+  trackDeckFits,
   type HutLayout,
   type StationHutSpec,
 } from "./station-sites.ts";
@@ -75,6 +77,7 @@ const HUT_LAYOUTS: readonly HutLayout[] = [
 
 function findStationCandidates(
   grid: TileGrid,
+  spec: CoasterRideSpec,
   segmentsByType: Map<number, TrackSegmentInfo>,
   ctx: SiteSearchContext,
 ): TransportStationCandidate[] {
@@ -110,8 +113,11 @@ function findStationCandidates(
   for (let y = bounds.minY + 1; y <= bounds.maxY - 1; y += 3) {
     for (let x = bounds.minX + 1; x <= bounds.maxX - 1; x += 3) {
       const anchor = grid.get(x, y);
-      if (!anchor || !anchor.owned || !grid.isClearForBuilding(x, y, true)) continue;
+      if (!stationCell(anchor)) continue;
 
+      // Leave room for both legs of a rail loop off the shoreline. Low
+      // decks preserve support headroom for the return trip over deep water.
+      const waterLoop = anchor.waterHeight > 0 && !isPointToPointTransport(spec);
       let nearestPathDist = Infinity;
       for (const p of reachablePaths) {
         const d = manhattan({ x, y }, p);
@@ -140,7 +146,7 @@ function findStationCandidates(
           const baseZ = lowestHutStationZ(maxGroundZ, ground);
 
           let huts: { entrance: StationHutSpec; exit: StationHutSpec } | null = null;
-          for (const zOff of TRANSPORT_Z_OFFSETS) {
+          for (const zOff of waterLoop ? [0, 16, 32, 48] : TRANSPORT_Z_OFFSETS) {
             const z = baseZ + zOff;
             // The track has to be able to leave both ends of the station at this height.
             if (
@@ -151,6 +157,7 @@ function findStationCandidates(
             ) {
               continue;
             }
+            if (!stationTiles.every(t => trackDeckFits(grid, t, z, spec))) continue;
             huts = hutPairAt(grid, ground, z);
             if (huts) break;
           }
@@ -169,7 +176,7 @@ function findStationCandidates(
             stationPieces: stationPiecesAt(origin, segmentsByType)!,
             hutOptions: [huts],
             nearestPathDist,
-            trafficScore: (heatScores.get(cellKey) ?? 0) - nearestPathDist * 2,
+            trafficScore: (heatScores.get(cellKey) ?? 0) - nearestPathDist * 2 + (waterLoop ? 10 : 0),
           });
           break;
         }
@@ -379,7 +386,7 @@ export function planTransportRouteAt(
   stations: readonly [TransportStationCandidate, TransportStationCandidate],
 ): TransportRouteProposal | null {
   const [s1, s2] = stations;
-  if (!stationStillFits(grid, s1) || !stationStillFits(grid, s2)) return null;
+  if (!stationStillFits(grid, { ...s1, spec }) || !stationStillFits(grid, { ...s2, spec })) return null;
   return routeTransportLoop(grid, rideItem, spec, segmentsByType, pathStyle, s1, s2);
 }
 
@@ -399,7 +406,7 @@ export function planTransportRideRoutes(
   const maxProposals = opts.maxProposals ?? 4;
   const minStationDist = opts.minStationDist ?? 10;
 
-  const stations = findStationCandidates(grid, segmentsByType, ctx);
+  const stations = findStationCandidates(grid, spec, segmentsByType, ctx);
   if (stations.length < 2) return [];
 
   // Rank station pairs connecting distinct park zones cleanly

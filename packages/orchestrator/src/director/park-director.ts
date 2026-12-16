@@ -1,5 +1,11 @@
-import { ActionQueue, MOTOR_READY } from "./action-queue.ts";
+import { AgentClock } from "./clock.ts";
+import { ActionTimings, markAction, type ActionTiming } from "./action-timing.ts";
+import { Maintenance } from "./maintenance.ts";
+import { coveringMechanics, mechanicHint } from "../solver/ride-operations.ts";
+import { ActionQueue, MOTOR_READY, writeGroup } from "./action-queue.ts";
 import { DirectorMenus } from "./menus.ts";
+import { LITTER_WARNING, litterBrief } from "./sanitation.ts";
+import { briefState, type BriefState } from "./brief.ts";
 import { ledger, pace } from "./scenario.ts";
 import { presentDraft, presentCoasterMessage } from "../coaster/guidance.ts";
 import type { RideDraftView } from "./live/ride-draft.ts";
@@ -31,8 +37,9 @@ import {
   requiredRating,
 } from "./presenter.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
-import { getStableActions, type DirectorMode } from "./schemas.ts";
-import { validateArgs } from "./validate.ts";
+import { catalogFor, registeredActions } from "./action-catalog.ts";
+import type { DirectorMode } from "./schemas.ts";
+import { normalizeAction, validateArgs } from "./validate.ts";
 
 export interface ActivityEntry {
   ts: number;
@@ -55,8 +62,8 @@ export interface ParkDirectorOptions {
   /** Accepted actions that may be waiting or running at once before new ones are refused. */
   maxPendingActions?: number;
   motor?: { readonly busy: boolean; whenIdle(): Promise<void> };
-  /** Game days between silent park-brief refreshes while idle (`0` disables periodic refreshes). */
-  briefRefreshDays?: number;
+  /** Estimated new SDK history tokens between silent park briefs (`0` disables periodic refreshes). */
+  briefRefreshTokens?: number;
   onLog?: (msg: string) => void;
 }
 
@@ -73,6 +80,28 @@ const ACTIVITY_LIMIT = 100;
 
 /** Park rating below which the "low rating" event fires. */
 const LOW_RATING_THRESHOLD = 450;
+
+function ratingAtRisk(snapshot: ParkSnapshot) {
+  const o = snapshot.scenario;
+  const minimum = requiredRating(o.objectiveType);
+  // A fresh guestsBy park can open at 500. Avoid emergency hiring during setup.
+  const openingMonth = snapshot.date.year === 1 && snapshot.date.month === 0;
+  const atRisk = minimum !== undefined && snapshot.rating < minimum &&
+    (!openingMonth || o.objectiveType === "guestsAndRating" ||
+      snapshot.guests >= o.objectiveGuests || snapshot.date.year >= o.objectiveYear);
+  return snapshot.parkOpen && snapshot.scenario.status === "inProgress" &&
+    (atRisk || snapshot.rating < LOW_RATING_THRESHOLD);
+}
+
+function needsPatrolHelp({ sanitation }: DirectorWorldView) {
+  return !!sanitation && sanitation.persistent > LITTER_WARNING && sanitation.unassigned > 0;
+}
+
+function canRaiseUmbrellas(world: DirectorWorldView) {
+  return !world.snapshot.attendance?.noMoney &&
+    [...kioskPrices(world.rides).values()].some(price => price < RAIN_UMBRELLA_PRICE);
+}
+
 /** Cash below which the "low cash" event fires (tenths of a dollar). */
 const LOW_CASH_THRESHOLD = 2000;
 /** Loan headroom the "low cash" event needs to offer borrowing (tenths of a dollar). */
@@ -96,7 +125,7 @@ export class ParkDirector {
   private readonly crisisTimeoutMs: number;
   private readonly crisisCooldownMs: number;
   private readonly maxPendingActions: number;
-  private readonly briefRefreshDays: number;
+  private readonly briefRefreshTokens: number;
   private readonly log: (msg: string) => void;
   private readonly handlers = new Map<string, ActionHandler>(ACTION_HANDLERS.map((h) => [h.def.name, h]));
   private registeredDefs = new Map<string, NeuroActionDef>();
@@ -104,15 +133,23 @@ export class ParkDirector {
 
   private readonly menus: DirectorMenus;
   private readonly queue: ActionQueue;
+  private readonly maintenance: Maintenance;
+  private readonly clock: AgentClock;
+  private readonly timings = new ActionTimings();
+
+  getActionTimings() { return this.timings.snapshot(); }
+  private readonly motor: ParkDirectorOptions["motor"];
   private drainId = 0;
   private building = false;
   private world: DirectorWorldView | null = null;
   private nextEventId = 1;
-  private daysSinceBrief = 0;
-  private lastBrief?: Pick<ParkSnapshot, "rating" | "guests">;
+  private briefBaseline?: number;
+  private briefCheck?: NodeJS.Immediate;
+  private lastBrief?: BriefState;
   private lastPersistentLitter = 0;
   private lastObjective?: ParkSnapshot;
   private readonly previousUmbrellaPrices = new Map<string, number>();
+  private lastReadyAt = -Infinity;
   private crisisCooldowns = new Map<string, number>();
   private recentExternalEditNotes = new Map<string, number>();
   private ownedRideIds = new Set<number>();
@@ -129,14 +166,16 @@ export class ParkDirector {
 
   constructor(neuro: NeuroClient, engine: DirectorEngine, options: ParkDirectorOptions = {}) {
     this.neuro = neuro;
+    this.motor = options.motor;
     this.queue = new ActionQueue(() => {
-      void this.notifyReady(++this.drainId, options.motor);
+      void this.notifyReady(++this.drainId);
     });
     this.engine = engine;
     if (engine.work) engine.work.notify = message => {
       if (this.stopped) return;
       this.emitActivity("engine", message);
-      this.neuro.sendContext(message, true);
+      // Reconnect sends the latest checkpoint. Don't replay obsolete progress.
+      if (this.neuro.isConnected() || !engine.work?.status) this.neuro.sendContext(message, true);
     };
     this.settings = options.settings ?? new SettingsStore();
     if (engine.work) engine.work.slow = () => this.settings.get().slowMaintenance;
@@ -146,9 +185,14 @@ export class ParkDirector {
     this.crisisTimeoutMs = options.crisisTimeoutMs ?? 15_000;
     this.crisisCooldownMs = options.crisisCooldownMs ?? 60_000;
     this.maxPendingActions = options.maxPendingActions ?? 4;
-    this.briefRefreshDays = options.briefRefreshDays ?? 14;
+    this.briefRefreshTokens = options.briefRefreshTokens ?? 4_000;
     this.log = options.onLog ?? (() => {});
+    this.clock = new AgentClock(engine, () => this.refreshWorldSafe(), this.settings);
     this.menus = new DirectorMenus({
+      onModeChanged: (previous, next) => {
+        if (next !== "PARK_DIRECTOR") this.clock.reminders.observe(false, false);
+        if (catalogFor(previous) !== catalogFor(next)) this.registerActions();
+      },
       isStopped: () => this.stopped,
       neuro, engine, settings: this.settings,
       world: () => this.world,
@@ -158,8 +202,16 @@ export class ParkDirector {
       syncHud: (status, message) => this.syncHud(status, message),
     });
 
+    this.maintenance = new Maintenance(engine, this.queue, () => this.world,
+      () => this.decisionPending() || !this.neuro.isConnected(),
+      message => {
+        this.emitActivity("engine", message);
+        this.neuro.sendContext(message, true);
+      });
+
     this.ops = {
       engine,
+      setSpeed: speed => this.clock.setSpeed(speed),
       allowParkOpening: () => this.settings.get().allowParkOpening,
       chaosEnabled: () => this.settings.get().chaosEnabled,
       world: async () => this.world ?? (await this.refreshWorldSafe()),
@@ -172,11 +224,17 @@ export class ParkDirector {
       },
       crisis: () => this.menus.crisis,
       note: (summary) => this.emitActivity("neuro_out", summary),
-      tell: (message) => this.neuro.sendContext(message, true),
-      report: (feedback) => this.report(feedback.message),
+      tell: (message) => {
+        this.neuro.sendContext(message, true);
+        markAction("reported");
+      },
+      report: (feedback) => {
+        if (feedback.ok) markAction("confirmed");
+        return this.report(feedback.message);
+      },
       applyCoasterResult: (feedback, kind) => this.applyCoasterResult(feedback, kind),
       toast: (message, title) => this.showToast(message, title),
-      openMenu: (category, itemName, proposals) => this.menus.openMenu(category, itemName, proposals),
+      openMenu: (...args) => this.menus.openMenu(...args),
       beginCancel: (menu) => this.beginCancel(menu, `Cancelled ${menu.itemName}`, "engine"),
       beginBuild: (menu, proposal, opts) => {
         const build = this.beginBuild(menu, proposal, opts, "engine");
@@ -248,15 +306,19 @@ export class ParkDirector {
     this.stopped = false;
     this.abort = new AbortController();
     this.world = await this.engine.refreshWorld();
+    this.maintenance.start();
+    this.observeClock(this.world.snapshot);
     this.lastBrief = undefined;
+    this.briefBaseline = undefined;
     this.lastObjective = undefined;
     this.watchObjective(this.world);
     this.subscriptions.push(
+      this.neuro.tokens.onHistory(() => this.scheduleBrief()),
       this.neuro.onAction((call) => this.handleActionCall(call)),
       this.neuro.onReconnect(() => {
         void this.onNeuroReconnected();
       }),
-      this.settings.subscribe((_next, changed) => this.onSettingsChanged(changed)),
+      this.settings.subscribe((_next, changed, source) => source === "speed_override" ? undefined : this.onSettingsChanged(changed)),
     );
     this.registerActions();
 
@@ -282,6 +344,9 @@ export class ParkDirector {
   /** Stops accepting work and aborts a build in progress (it is rolled back). */
   stop(): void {
     this.stopped = true;
+    clearImmediate(this.briefCheck);
+    this.briefCheck = undefined;
+    this.maintenance.stop();
     this.engine.work?.stop();
     this.menus.stop();
     this.abort.abort(new Error("Director stopped"));
@@ -296,27 +361,79 @@ export class ParkDirector {
   }
 
   /** A menu already prompts the next decision. Never replay stale readiness on reconnect. */
-  private async notifyReady(id: number, motor: ParkDirectorOptions["motor"]): Promise<void> {
-    while (motor?.busy) await motor.whenIdle();
+  private async notifyReady(id: number): Promise<void> {
+    while (this.motor?.busy) await this.motor.whenIdle();
     if (id !== this.drainId || this.stopped || this.building || this.queue.busy || this.queue.reporting ||
-        this.menus.mode !== "PARK_DIRECTOR" || this.menus.crisis || !this.neuro.isConnected()) return;
-    this.neuro.sendContext(MOTOR_READY, false);
+        this.menus.crisis || !this.neuro.isConnected()) return;
+    this.timings.drained();
+    if (this.menus.mode === "PLACEMENT_MODE") return this.menus.promptPlacement();
+    if (this.menus.mode === "COASTER_BUILDER") return this.menus.promptCoaster();
+    if (this.menus.mode !== "PARK_DIRECTOR") return;
+    const repair = !this.neuro.hasActiveForce() && this.engine.repairPrompt?.();
+    if (repair) {
+      this.timings.prompted();
+      this.neuro.forceActions({
+        actionNames: ["manage_paths"], state: repair,
+        query: "Reconnect the disconnected guest paths using the repair ID.",
+        ephemeralContext: true, priority: "high",
+      });
+      return;
+    }
+    this.refreshBriefIfDue();
+    this.lastReadyAt = Date.now();
+    this.neuro.sendContext(MOTOR_READY + this.maintenance.decisionNote(), false);
+    this.timings.prompted();
+    this.maintenance.afterDecision();
+  }
+
+  getTokenUsage() {
+    return {
+      ...this.neuro.tokens.snapshot(),
+      sinceBrief: this.briefBaseline === undefined ? 0 : this.neuro.tokens.historyTokens - this.briefBaseline,
+      briefRefreshTokens: this.briefRefreshTokens,
+    };
+  }
+
+  private briefDue(): boolean {
+    return !this.stopped && this.briefRefreshTokens > 0 && this.briefBaseline !== undefined &&
+      this.neuro.tokens.historyTokens - this.briefBaseline >= this.briefRefreshTokens;
+  }
+
+  // Defer until the originating SDK frame, acknowledgement or menu transition is complete.
+  private scheduleBrief(): void {
+    if (!this.briefDue() || this.briefCheck) return;
+    this.briefCheck = setImmediate(() => {
+      this.briefCheck = undefined;
+      this.refreshBriefIfDue();
+    });
+  }
+
+  private refreshBriefIfDue(): void {
+    if (!this.briefDue() || !this.world || !this.neuro.isConnected() || this.decisionPending()) return;
+    this.sendParkBrief(this.world, true, "Periodic brief sent");
   }
 
   private sendParkBrief(world: DirectorWorldView, silent: boolean, reason: string): void {
-    this.daysSinceBrief = 0;
+    this.briefBaseline = undefined;
     this.emitActivity("neuro_out", `${reason} (${world.snapshot.parkName})`);
-    this.neuro.sendContext(formatParkBrief(world, this.lastBrief), silent);
-    this.lastBrief = { rating: world.snapshot.rating, guests: world.snapshot.guests };
+    const current = briefState(world);
+    this.neuro.sendContext(formatParkBrief(world, this.lastBrief, current), silent);
+    this.briefBaseline = this.neuro.tokens.historyTokens;
+    this.lastBrief = current;
   }
 
   private async onNeuroReconnected(): Promise<void> {
+    this.briefBaseline = undefined;
     if (this.stopped) return;
     try {
       const world = await this.refreshWorldSafe();
       if (this.stopped) return;
-      const silent = this.menus.mode !== "PARK_DIRECTOR" || this.neuro.hasActiveForce();
+      const silent = this.decisionPending();
+      this.lastBrief = undefined;
       this.sendParkBrief(world, silent, "Reconnected brief sent");
+      if (this.queue.inMaintenance) this.queue.requestDecision();
+      else this.engine.work?.onReconnect();
+      if (!silent) this.maintenance.afterDecision();
       await this.syncHud();
     } catch (err) {
       this.log(`Reconnect brief failed: ${errorText(err)}`);
@@ -324,7 +441,7 @@ export class ParkDirector {
   }
 
   private registerActions(): void {
-    const actions = getStableActions({
+    const actions = registeredActions(this.menus.mode, {
       rules: this.world?.snapshot.rules,
       chaosEnabled: this.settings.get().chaosEnabled,
       sceneryStyles: this.world?.availableSceneryStyles,
@@ -361,17 +478,22 @@ export class ParkDirector {
 
   /** Resolves when the action has been answered and, if accepted, fully carried out. */
   handleActionCall(call: NeuroActionCall): Promise<void> {
+    const timing = this.timings.begin(call);
     if (this.building && call.name !== "inspect_park" && call.name !== "stop_work") {
       this.emitActivity("neuro_in", `${call.name}(${JSON.stringify(call.rawArgs)})`);
       this.neuro.sendActionResult(call.id, false, BUILD_IN_PROGRESS_MESSAGE);
+      timing.acknowledged = Date.now();
+      timing.accepted = false;
       return Promise.resolve();
     }
-    return this.queue.accept(() => this.acknowledge(call));
+    return this.queue.accept(() => this.acknowledge(call, timing));
   }
 
-  private async acknowledge(call: NeuroActionCall): Promise<{ done?: Promise<void> }> {
+  private async acknowledge(call: NeuroActionCall, timing: ActionTiming): Promise<{ done?: Promise<void> }> {
     const reject = (message: string): { done?: Promise<void> } => {
       this.neuro.sendActionResult(call.id, false, message);
+      timing.acknowledged = Date.now();
+      timing.accepted = false;
       return {};
     };
 
@@ -384,20 +506,26 @@ export class ParkDirector {
     if (this.building && !immediate) return reject(BUILD_IN_PROGRESS_MESSAGE);
     if (!handler.modes.includes(this.menus.mode)) return reject(this.menus.wrongModeMessage(handler));
     if (call.name === "inspect_park" && this.queue.reporting >= 4) return reject("Wait for the pending reports.");
-    // An event can cross a staff or finance command already in flight. Accept
-    // its answer behind independent work, then reserve the lane exclusively
-    // because resolving it can open a placement menu.
+    const schema = this.registeredDefs.get(call.name)?.schema ?? handler.def.schema;
+    const valid = validateArgs(schema, normalizeAction(call.name, call.rawArgs));
+    const group = writeGroup(handler.queueGroup, valid.ok ? valid.args.action : undefined);
+    // One reserved reply can follow even an exclusive edit or a full queue.
+    // Preparation validates the event and consumes it synchronously, cancelling
+    // its default. Execution still takes the exclusive lane in arrival order.
     const answeringEvent = call.name === "resolve_event" && this.menus.crisis;
-    const admissionGroup = answeringEvent ? "event" : handler.queueGroup;
-    if (!immediate && (this.queue.pending >= this.maxPendingActions || !this.queue.canSchedule(admissionGroup))) {
+    // One urgent staff operation may take over at a maintenance checkpoint.
+    // Keep the current writer until its tool and any held peep are released.
+    const urgent = call.name === "manage_staff" && valid.ok &&
+      ["clean_litter", "hire_cleanup", "dispatch_mechanic"].includes(String(valid.args.action)) &&
+      this.engine.work?.status && !this.engine.work.yieldRequested && this.queue.pending === 1;
+    if (!immediate && !answeringEvent && !urgent &&
+        (this.queue.pending >= this.maxPendingActions || !this.queue.canSchedule(group))) {
       return reject(BUSY_MESSAGE);
     }
 
-    const schema = this.registeredDefs.get(call.name)?.schema ?? handler.def.schema;
-    const valid = validateArgs(schema, call.rawArgs);
     if (!valid.ok) return reject(valid.message);
 
-    const recheck = handler.queueGroup && this.queue.pending > 0;
+    const recheck = group && this.queue.pending > 0;
     let prepared: PreparedAction;
     try {
       prepared = await handler.prepare(this.ops, valid.args);
@@ -413,14 +541,23 @@ export class ParkDirector {
         "demolish_ride", "manage_land"].includes(call.name));
     const receipt = track ? ` Queued (${this.queue.pending + 1}/${this.maxPendingActions}). Wait for done #${call.id} before sending more.` : "";
     this.neuro.sendActionResult(call.id, prepared.ok, prepared.message + receipt);
+    timing.acknowledged = Date.now();
+    timing.accepted = prepared.ok;
+    if (urgent && prepared.ok && prepared.run) this.engine.work?.stop();
+    if (call.name === "stop_work" && prepared.ok && this.queue.inMaintenance) this.queue.requestDecision();
     if (!prepared.ok) {
       if (prepared.context) this.neuro.sendContext(prepared.context, true);
       return {};
     }
-    if (!prepared.run) return {};
+    if (!prepared.run) {
+      timing.reported = timing.completed = timing.acknowledged;
+      return {};
+    }
 
-    const run = prepared.run;
-    const execute = async () => {
+    const run = (work: () => Promise<void>) => !immediate && this.getActiveCoasterDraft()
+      ? this.menus.runDraftWork(work) : work();
+    const accepted = prepared.run;
+    const execute = () => this.timings.run(timing, async () => {
       try {
         if (recheck) {
           // An earlier writer may have refreshed the world or the operator may
@@ -429,9 +566,9 @@ export class ParkDirector {
           const current = await handler.prepare(this.ops, valid.args);
           if (!current.ok) return await this.report(`Skipped ${call.name}: ${current.message}`);
           if (!current.run) return await this.report(current.message);
-          return await current.run();
+          return await run(current.run);
         }
-        await run();
+        await run(accepted);
       } catch (err) {
         const message = `Failed to complete ${call.name}: ${errorText(err)}`;
         this.log(message);
@@ -439,9 +576,9 @@ export class ParkDirector {
         if (immediate) this.neuro.sendContext(message, true);
         else await this.report(message);
       }
-    };
+    });
     if (!immediate) {
-      const done = this.queue.enqueue(execute, handler.queueGroup, () => {
+      const done = this.queue.enqueue(execute, group, () => {
         if (track && !this.stopped) {
           this.neuro.sendContext(`${call.name} done #${call.id}. ${this.queue.pending} queued or executing. Check the outcome above.`, true);
         }
@@ -482,12 +619,14 @@ export class ParkDirector {
     return async () => {
       try {
         await this.menus.afterMenuClosed();
+        await this.clock.resumeForBuild();
         await this.syncHud(
           `Building: ${menu.itemName}`,
           `Building ${menu.itemName} at Site #${proposal.choice}...`,
         );
         const res = await this.engine.commitSite(menu, proposal, { ...opts, signal: this.abort.signal });
         this.building = false;
+        if (res.ok) markAction("confirmed");
         if (res.ok && res.rideId !== undefined) {
           this.ownedRideIds.add(res.rideId);
         }
@@ -531,6 +670,7 @@ export class ParkDirector {
           await this.menus.releaseModalPause();
           const result = await this.engine.editRideDraft!(stepId, piece, name);
           this.building = false;
+          if (result.ok) markAction("confirmed");
           if (result.rideDraft) return await this.menus.showRideDraft(result.rideDraft, result.message);
           this.menus.close();
           if (result.rideId !== undefined) this.ownedRideIds.add(result.rideId);
@@ -546,6 +686,7 @@ export class ParkDirector {
     feedback: CoasterDraftFeedback,
     kind: "update" | "finish",
   ): Promise<void> {
+    if (feedback.ok) markAction("confirmed");
     const message = () => presentCoasterMessage(feedback.message, this.settings.get().coasterMode);
     if (kind === "finish" && feedback.ok && !feedback.draft && feedback.rideId !== undefined) {
       this.ownedRideIds.add(feedback.rideId);
@@ -564,14 +705,16 @@ export class ParkDirector {
     const draftName = this.getActiveCoasterDraft()?.rideName ?? "Coaster Draft";
     this.menus.close();
     return async () => {
-      const res = await this.engine.scrapCoaster();
       await this.menus.releaseModalPause();
+      const res = await this.engine.scrapCoaster();
+      if (res.ok) markAction("confirmed");
       await this.refreshWorldSafe();
       const msg = res.message || `Scrapped ${draftName}.`;
       this.pushFeed(msg);
       this.emitActivity(source, msg);
       if (tellNeuro || source === "engine") {
         this.neuro.sendContext(msg, true);
+        markAction("reported");
       }
       await this.syncHud(msg, msg);
     };
@@ -581,11 +724,13 @@ export class ParkDirector {
 
   /** Reports an outcome everywhere it is shown: feed, activity log, Neuro, HUD. */
   private async report(outcome: string | (() => string)): Promise<void> {
-    await this.refreshWorldSafe();
     const message = typeof outcome === "string" ? outcome : outcome();
     this.pushFeed(message);
     this.emitActivity("engine", message);
     this.neuro.sendContext(outcome, true);
+    markAction("reported");
+    // A follow-up read must never turn a confirmed edit into a reported failure.
+    await this.refreshWorldSafe().catch(err => this.log("Post-action refresh failed: " + errorText(err)));
     await this.syncHud(message, message);
   }
 
@@ -640,6 +785,7 @@ export class ParkDirector {
       .then((w) => {
         const previousStyles = this.world?.availableSceneryStyles?.join(",");
         this.world = w;
+        this.observeClock(w.snapshot);
         if (this.registeredDefs.size && previousStyles !== w.availableSceneryStyles?.join(",")) {
           this.registerActions();
         }
@@ -660,6 +806,27 @@ export class ParkDirector {
         this.pendingRefresh = null;
       });
     return this.pendingRefresh;
+  }
+
+  private observeClock(snapshot: ParkSnapshot) {
+    const reminder = this.clock.observe(snapshot, this.menus.mode === "PARK_DIRECTOR" && !this.building,
+      !this.stopped && this.neuro.isConnected() && !this.decisionPending());
+    if (reminder) {
+      this.neuro.sendContext(reminder.message, reminder.silent);
+      this.emitActivity("neuro_out", reminder.message);
+    }
+  }
+
+  operatorPause(paused?: boolean) {
+    return this.runOperatorAction(paused === false ? "Resume" : "Pause", async engine => {
+      const target = paused ?? !(await this.refreshWorldSafe()).snapshot.paused;
+      const result = await engine.setPaused(target);
+      if (result.ok) {
+        this.clock.relinquish();
+        this.menus.operatorClockChanged();
+      }
+      return result;
+    });
   }
 
   // ---- Operator --------------------------------------------------------
@@ -736,10 +903,12 @@ export class ParkDirector {
     switch (evt.event) {
       case "ride_breakdown": {
         const { rideId } = evt.payload;
+        const ride = this.world?.rides.find(r => r.id === rideId);
+        const coverage = ride && this.world ? coveringMechanics(ride, this.world.staff) : [];
         this.triggerCrisis({
           kind: "ride_breakdown",
           cooldownKey: `breakdown:${rideId}`,
-          summary: `Ride #${rideId} broke down!`,
+          summary: `Ride #${rideId} broke down!` + (coverage.length ? " " + mechanicHint(coverage) + "." : ""),
           rideId,
           options: [
             { choice: 1, label: "Use existing mechanic coverage or hire if uncovered, and focus camera" },
@@ -770,20 +939,7 @@ export class ParkDirector {
         return;
       }
       case "day_changed":
-        this.daysSinceBrief++;
         await this.checkWorldTriggers();
-        if (
-          this.briefRefreshDays > 0 &&
-          this.daysSinceBrief >= this.briefRefreshDays &&
-          this.menus.mode === "PARK_DIRECTOR" &&
-          !this.building &&
-          !this.menus.crisis &&
-          !this.neuro.hasActiveForce() &&
-          !this.queue.busy &&
-          this.world
-        ) {
-          this.sendParkBrief(this.world, true, "Periodic brief sent");
-        }
         await this.syncHud();
         return;
       case "map_dirty": {
@@ -804,7 +960,13 @@ export class ParkDirector {
     }
   }
 
-  /** Send changes even while the motor is busy, without replacing a pending choice. */
+  /** Busy alerts inform the next decision. Only the drain or the current
+   * menu should invite a response while a command is in flight. */
+  private decisionPending(): boolean {
+    return this.building || this.queue.busy || this.queue.reporting > 0 || !!this.motor?.busy ||
+      this.menus.mode !== "PARK_DIRECTOR" || !!this.menus.crisis || this.neuro.hasActiveForce();
+  }
+
   private watchObjective(world: DirectorWorldView): void {
     const { snapshot: s } = world;
     const old = this.lastObjective;
@@ -826,8 +988,8 @@ export class ParkDirector {
       }
       if (o.objectiveType.startsWith("10Rollercoasters") && old.rating >= 700 && s.rating < 700)
         notices.push("Park rating fell below 700. " + ratingAdvice(world));
-      if (previousLitter <= 40 && this.lastPersistentLitter > 40) {
-        notices.push("Persistent litter exceeded 40 items. Inspect staff for cleanup targets.");
+      if (previousLitter <= LITTER_WARNING && this.lastPersistentLitter > LITTER_WARNING) {
+        notices.push(`Persistent litter exceeded ${LITTER_WARNING} items. ${litterBrief(world)} Inspect staff for cleanup targets.`);
       }
       if (o.objectiveType === "guestsAndRating" && s.rules && old.rules) {
         const days = s.rules.warningDays;
@@ -858,7 +1020,7 @@ export class ParkDirector {
     if (!notices.length) return;
     const message = [formatDate(s.date), ...notices, objectiveProgress(s),
       ...(o.status === "inProgress" && minimum !== undefined && s.rating < minimum + 150 ? [ratingAdvice(world)] : [])].join(" ");
-    this.neuro.sendContext(message, false);
+    this.neuro.sendContext(message, this.decisionPending());
     this.emitActivity("neuro_out", message);
   }
 
@@ -868,22 +1030,18 @@ export class ParkDirector {
     const world = await this.refreshWorldSafe();
     if (this.stopped) return;
     this.watchObjective(world);
+    this.maintenance.observe(world, ratingAtRisk(world.snapshot) ? "rating" :
+      (world.sanitation?.persistent ?? 0) > LITTER_WARNING ? "litter" : undefined);
     if (this.menus.crisis || world.snapshot.scenario.status !== "inProgress") return;
     const { snapshot, guests, rides, research, analysis } = world;
-    const o = snapshot.scenario;
-    const minimum = requiredRating(o.objectiveType);
-    // A fresh guestsBy park can open at 500. Avoid emergency hiring during setup.
-    const openingMonth = snapshot.date.year === 1 && snapshot.date.month === 0;
-    const atRisk = minimum !== undefined && snapshot.rating < minimum &&
-      (!openingMonth || o.objectiveType === "guestsAndRating" ||
-        snapshot.guests >= o.objectiveGuests || snapshot.date.year >= o.objectiveYear);
+    const minimum = requiredRating(snapshot.scenario.objectiveType);
     const weather = snapshot.weather.current;
     const options = (first: string, second: string): CrisisOption[] => [
       { choice: 1, label: first },
       { choice: 2, label: second },
     ];
 
-    const wet = !snapshot.attendance?.noMoney && isRaining(weather);
+    const wet = isRaining(weather);
     this.crisisCooldowns.delete(wet ? "rain_ended" : "rain");
     const previous = this.previousUmbrellaPrices;
     if (!wet && previous.size) {
@@ -892,17 +1050,20 @@ export class ParkDirector {
         if (current.get(key) !== RAIN_UMBRELLA_PRICE) previous.delete(key);
       }
     }
-    if (snapshot.parkOpen && (atRisk || snapshot.rating < LOW_RATING_THRESHOLD) &&
+    if (ratingAtRisk(snapshot) &&
       Date.now() - (this.crisisCooldowns.get("low_rating") ?? -Infinity) >= this.crisisCooldownMs) {
+      const offerHandyman = needsPatrolHelp(world);
       const goal = minimum === undefined ? "" : ` The objective requires at least ${minimum}.`;
       this.triggerCrisis({
         kind: "low_rating",
         cooldownKey: "low_rating",
         summary: `Park rating is ${snapshot.rating}.${goal} ${ratingAdvice(world)}`,
-        options: options("Hire an extra handyman", "Inspect guest complaints first"),
+        offerHandyman,
+        options: options(offerHandyman ? "Hire a handyman for gaps in sweeping patrols" : "Continue without inspection",
+          "Inspect guest complaints"),
         defaultChoice: 2,
       });
-    } else if (!wet && previous.size) {
+    } else if (!wet && previous.size && !snapshot.attendance?.noMoney) {
       const prices = [...new Set(previous.values())].map(formatDollars).join(", ");
       this.triggerCrisis({
         kind: "rain_ended",
@@ -915,12 +1076,12 @@ export class ParkDirector {
         previousUmbrellaPrices: new Map(previous),
         defaultChoice: 1,
       });
-    } else if (wet && !previous.size) {
+    } else if (wet && !previous.size && canRaiseUmbrellas(world)) {
       this.triggerCrisis({
         kind: "rain",
         cooldownKey: "rain",
-        summary: `It started raining (${weather})! Guests want umbrellas.`,
-        options: options("Jack up umbrella prices to $20 at Information Kiosks", "Keep current prices"),
+        summary: `It is raining (${weather}). Umbrellas are available below $20.`,
+        options: options("Raise umbrella prices to $20 at Information Kiosks", "Keep current prices"),
         defaultChoice: 1,
       });
     } else if (
@@ -940,11 +1101,14 @@ export class ParkDirector {
       );
       const hasTransportAvailable = transportTypes.size > 0;
       const hasBuiltTransport = rides.some((r) => transportTypes.has(r.type));
-      if (hasTransportAvailable && !hasBuiltTransport && snapshot.parkOpen) {
+      // Optional advice gets one interruption per park. Let the actor answer
+      // a fresh ready signal before competing for its next decision.
+      if (hasTransportAvailable && !hasBuiltTransport && snapshot.parkOpen &&
+          !this.crisisCooldowns.has("transport_opportunity") && Date.now() - this.lastReadyAt >= 15_000) {
         const manyTired = guests.totalInPark >= 20 && guests.tiredCount / guests.totalInPark >= 0.25;
         const primaryZone = analysis.zones[0];
         const farQuietZone =
-          rides.length >= 2 && primaryZone && analysis.zones.length >= 2
+          rides.length >= 2 && primaryZone && primaryZone.trafficScore > 0 && analysis.zones.length >= 2
             ? analysis.zones
                 .slice(1)
                 .find(
@@ -952,13 +1116,12 @@ export class ParkDirector {
                     manhattan({ x: primaryZone.centerX, y: primaryZone.centerY }, { x: z.centerX, y: z.centerY }) >=
                       18 &&
                     z.trafficScore <= Math.floor(primaryZone.trafficScore * 0.25) &&
-                    (z.rideIds.length > 0 || z.buildableTiles >= 12),
+                    z.rideIds.some(id => rides.some(ride => ride.id === id && ride.status === "open")),
                 )
             : undefined;
-        if (manyTired || farQuietZone) {
-          const reason = manyTired
-            ? `${guests.tiredCount}/${guests.totalInPark} guests have low energy.`
-            : `${farQuietZone!.name} is far from ${primaryZone!.name} with low foot traffic (${farQuietZone!.trafficScore} vs ${primaryZone!.trafficScore}).`;
+        if (farQuietZone) {
+          const reason = `${farQuietZone.name} is far from ${primaryZone.name} with low foot traffic` +
+            (manyTired ? `. ${guests.tiredCount}/${guests.totalInPark} guests have low energy.` : ".");
           this.triggerCrisis({
             kind: "transport_opportunity",
             cooldownKey: "transport_opportunity",
@@ -973,15 +1136,9 @@ export class ParkDirector {
 
   private triggerCrisis(input: CrisisTrigger): void {
     // Events only interrupt a quiet park: not a menu, a build, or work still queued.
-    if (
-      this.menus.crisis ||
-      this.building ||
-      this.menus.mode !== "PARK_DIRECTOR" ||
-      this.queue.busy ||
-      this.neuro.hasActiveForce()
-    ) {
+    if (this.decisionPending()) {
       if (input.kind === "ride_breakdown" || input.kind === "vehicle_crash") {
-        this.neuro.sendContext(input.summary + " Inspect rides when free.", false);
+        this.neuro.sendContext(input.summary + " Check current ride status when free.", true);
       }
       return;
     }
@@ -1002,18 +1159,31 @@ export class ParkDirector {
   private beginCrisisResolution(crisis: CrisisEvent, choice: number, timedOut: boolean): () => Promise<void> {
     this.menus.dismissCrisis();
     return async () => {
+      if (this.stopped) return;
+      if (this.menus.mode !== "PARK_DIRECTOR") {
+        await this.report(`Skipped event #${crisis.eventId} because ${this.menus.mode} opened first.`);
+        return;
+      }
       const weatherEvent = crisis.kind === "rain" || crisis.kind === "rain_ended";
       const world = weatherEvent || crisis.kind === "low_rating" || !this.world
         ? await this.refreshWorldSafe() : this.world;
       if (crisis.kind === "low_rating" && choice === 1) {
-        const { scenario, rating } = world.snapshot;
-        if (scenario.status !== "inProgress" || rating >= (requiredRating(scenario.objectiveType) ?? LOW_RATING_THRESHOLD)) {
-          await this.report(`Rating alert cleared (rating ${rating}, scenario ${scenario.status}). No hire needed.`);
+        if (!crisis.offerHandyman) {
+          await this.report("Continued without inspecting guests.");
+          return;
+        }
+        if (!ratingAtRisk(world.snapshot) || !needsPatrolHelp(world)) {
+          await this.report("Rating or patrol conditions changed. No handyman hired.");
           return;
         }
       }
-      if (weatherEvent && isRaining(world.snapshot.weather.current) !== (crisis.kind === "rain")) {
-        await this.report("Weather changed while waiting for a decision. Left umbrella prices alone.");
+      if (crisis.kind === "rain" && choice === 1 && !canRaiseUmbrellas(world)) {
+        await this.report("No eligible kiosks remain. Left umbrella prices alone.");
+        return;
+      }
+      if (weatherEvent && (world.snapshot.attendance?.noMoney || world.snapshot.scenario.status !== "inProgress" ||
+          isRaining(world.snapshot.weather.current) !== (crisis.kind === "rain"))) {
+        await this.report("Park or weather conditions changed while waiting. Left umbrella prices alone.");
         return;
       }
       if (crisis.kind === "transport_opportunity" && choice === 1) {
@@ -1030,6 +1200,7 @@ export class ParkDirector {
       }
       const before = crisis.kind === "rain" && choice === 1 ? kioskPrices(world.rides) : undefined;
       const feedback = await this.engine.resolveCrisis(crisis, choice, world);
+      if (feedback.ok) markAction("confirmed");
       const prefix = timedOut ? `[Event #${crisis.eventId} timed out -> default #${choice}] ` : "";
       const after = await this.refreshWorldSafe();
       if (before) {
@@ -1046,6 +1217,7 @@ export class ParkDirector {
       this.pushFeed(`${prefix}${feedback.message}`);
       this.emitActivity("engine", `${prefix}${feedback.message}`);
       this.neuro.sendContext(`${prefix}${feedback.message}`, true);
+      markAction("reported");
       await this.syncHud(feedback.message, feedback.message);
     };
   }

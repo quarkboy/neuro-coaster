@@ -1,3 +1,4 @@
+import { GAME_MULTIPLIERS } from "./clock.ts";
 import { formatDollars } from "./presenter.ts";
 
 /**
@@ -74,7 +75,7 @@ export const crisisMessages = {
 };
 
 export const clockMessages = {
-  speedSet: (speed: number) => `Game speed set to ${speed}.`,
+  speedSet: (speed: number) => `Game speed set to ${GAME_MULTIPLIERS[speed - 1]}×.`,
   speedFailed: (why: string) => `Failed to set game speed: ${why}`,
   alreadyPaused: (paused: boolean) => `Game already ${paused ? "paused" : "running"}.`,
   pauseSet: (paused: boolean) => (paused ? "Game paused." : "Game unpaused."),
@@ -117,16 +118,16 @@ export const buildMessages = {
 export const siteMessages = {
   flatRide: (s: { x: number; y: number; pathDist: number; pathTiles?: number; elevatedZ?: number; score: number }) =>
     `Tile (${s.x},${s.y}), ${s.pathTiles === undefined ? `${s.pathDist} tiles from path` : `${s.pathTiles} new path tiles`}${s.elevatedZ !== undefined ? ` (elevated Z=${s.elevatedZ})` : ""} (site fit points=${Math.round(s.score)})`,
-  design: (s: { x: number; y: number; rotation: number; pathTiles: number; pathCost: number; baseZ: number; elevated: boolean }) =>
-    `Near (${s.x},${s.y}) rot=${s.rotation}, ${s.pathTiles} new path tiles (paths only ${formatDollars(s.pathCost)}), Z=${s.baseZ}${s.elevated ? " (elevated)" : ""}`,
+  design: (s: { x: number; y: number; rotation: number; pathTiles: number; pathCost: number; trackCost?: number; baseZ: number; elevated: boolean }) =>
+    `Near (${s.x},${s.y}) rot=${s.rotation}, ${s.pathTiles} new path tiles (${s.trackCost === undefined ? "paths only " + formatDollars(s.pathCost) : "track + paths ~" + formatDollars(s.trackCost + s.pathCost)}), Z=${s.baseZ}${s.elevated ? " (elevated)" : ""}`,
   pathExtension: (s: { tiles: number; from: { x: number; y: number }; toward: { x: number; y: number }; costTenths: number }) =>
     `Extend ${s.tiles} path tiles from (${s.from.x},${s.from.y}) toward (${s.toward.x},${s.toward.y}) (${formatDollars(s.costTenths)})`,
   parallelTo: (partnerName: string, site: string) => `Parallel to "${partnerName}" — ${site}`,
 
   designOption: (d: { name: string; rideName: string; sizeX: number; sizeY: number; excitement: number }) =>
-    `${d.name} (${d.rideName}, ${d.sizeX}x${d.sizeY}, E=${hundredths(d.excitement, 1)})`,
-  coasterOption: (c: { rideName: string; maxHeightFt: number; loops: boolean }) =>
-    `${c.rideName} (max ${c.maxHeightFt}ft${c.loops ? ", loops" : ""})`,
+    `${d.name} (${d.rideName}, ${d.sizeX}x${d.sizeY}, saved E=${hundredths(d.excitement, 1)})`,
+  coasterOption: (c: { rideName: string; maxHeightFt: number; loops: boolean; traits?: string[] }) =>
+    `${c.rideName} (max ${c.maxHeightFt}ft${c.loops ? ", loops" : ""}${c.traits?.length ? ", " + c.traits.join(", ") : ""})`,
   transportOption: (rideName: string, pointToPoint = false) =>
     `${rideName} (${pointToPoint ? "2-station point-to-point transport" : "2-station transport loop"})`,
   pathOption: () => "Extend park footpath network",

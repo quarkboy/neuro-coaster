@@ -126,6 +126,14 @@ test("pinned OpenRCT2 delivers each day and refreshes the SDK brief", async () =
     const off = session.ipc.onEvent(e => { if (e.event === "day_changed") days.push(e.payload.day); });
     try {
       await srv.waitForFrame(f => String(f.data?.message).includes("rating 500/600") || String(f.data?.message).includes("/1500"));
+      // Refreshes follow sent history. Advancing the calendar alone cannot trigger one.
+      const before = srv.frames.length;
+      const { briefRefreshTokens, sinceBrief } = session.director.getTokenUsage();
+      assert.ok(briefRefreshTokens > sinceBrief);
+      session.neuro.sendContext("test".repeat(briefRefreshTokens - sinceBrief), true);
+      const brief = await srv.waitForFrame(f => f.command === "context" && f.data?.silent === true &&
+        String(f.data.message).includes("Since last brief"), before);
+      assert.doesNotMatch(String(brief.data?.message), /Controls:|Park ops:/);
       await session.engine.setPaused(false);
       await session.engine.setGameSpeed(4);
       const deadline = Date.now() + 55000;
@@ -141,8 +149,6 @@ test("pinned OpenRCT2 delivers each day and refreshes the SDK brief", async () =
       assert.ok(days.length >= 15, "expected at least 15 day events");
       assert.deepEqual(days.slice(0, 15), Array.from({length: 15}, (_, i) => days[0] + i));
       assert.ok(!session.launcher.getRecentLogs().some(l => l.includes("Hook type not available")));
-      await srv.waitForFrame(f => f.command === "context" && f.data?.silent === true &&
-        String(f.data.message).includes("Since last brief"));
       const snapshot = await session.ipc.getSnapshot();
       assert.ok(snapshot.attendance && snapshot.attendance.weeks.length >= 1);
       assert.ok(Array.isArray(snapshot.attendance.campaigns), "marketing patch missing");

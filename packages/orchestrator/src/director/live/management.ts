@@ -1,9 +1,13 @@
+import { staffCountError, type DirectorEngine } from "../engine.ts";
+import { foodVouchers } from "../../world/food-vouchers.ts";
+import { mechanicLandings, coveringMechanics, coversExit, mechanicHint } from "../../solver/ride-operations.ts";
+import { rebalanceSummary } from "../sanitation.ts";
 import { cleanLitter } from "./cleanup.ts";
-import { moveStaff, paint, rectangle, rebalanceStaffPatrolZones } from "./patrols.ts";
+import { markAction } from "../action-timing.ts";
+import { moveStaff, paint, rectangle, rebalanceStaffPatrolZones, requestPatrols } from "./patrols.ts";
 export { rebalanceStaffPatrolZones };
 import { planHandymen, cleaningCoverage, cleaningGraph, zonePaths, connect, key } from "../../world/handyman.ts";
 import {
-  DIR_DELTAS, LAND_STEP_Z, worldToTile,
   AdCampaignType,
   ENTERTAINER_COSTUMES,
   ParkParameter,
@@ -31,7 +35,6 @@ import type {
   CrisisEvent,
   GuestActionKind,
   RideStatusChange,
-  StaffAction,
 } from "../engine.ts";
 import {
   clockMessages,
@@ -113,21 +116,26 @@ export async function demolishRide(ctx: LiveContext, rideId: number): Promise<Ac
     ctx.scenes.act([{ action: "ridedemolish", args: { ride: rideId, modifyType: RideModifyType.DEMOLISH } }]),
   );
   return res.results[0]?.ok
-    ? { ok: true, message: rideMessages.demolished(rideId) + (await rebalanceStaffPatrolZones(ctx)) }
+    ? { ok: true, message: rideMessages.demolished(rideId) + (await requestPatrols(ctx)) }
     : { ok: false, message: rideMessages.demolishFailed(rideId, describeEngineError(res.results)) };
 }
 
+type StaffRequest = Parameters<DirectorEngine["manageStaff"]>[0];
+
 export function manageStaff(
   ctx: LiveContext,
-  opts: { action: StaffAction; staffId?: number; rideId?: number; zoneId?: number; world?: DirectorWorldView },
+  opts: StaffRequest,
 ): Promise<ActionExecutionFeedback> {
   return ctx.scenes.scene("staff", () => changeStaff(ctx, opts));
 }
 
 async function changeStaff(
   ctx: LiveContext,
-  opts: { action: StaffAction; staffId?: number; rideId?: number; zoneId?: number; world?: DirectorWorldView },
+  opts: StaffRequest,
 ): Promise<ActionExecutionFeedback> {
+  const count = opts.count ?? 1;
+  const error = staffCountError(opts.action, count, opts.zoneId);
+  if (error) return { ok: false, message: error };
   const before = opts.action === "hire_cleanup" || opts.zoneId !== undefined || !opts.action.startsWith("hire_") ? await ctx.client.getStaff() : [];
   const member = before.find((s) => s.id === opts.staffId);
   if (member?.staffType === "mechanic" && (opts.action === "clear_patrol" || opts.action === "auto_patrol")) {
@@ -139,28 +147,36 @@ async function changeStaff(
     return { ok: true, message: "Restored automatic mechanic patrol." + await rebalanceStaffPatrolZones(ctx, "mechanic") };
   }
   if (opts.action === "dispatch_mechanic") {
-    if (member?.staffType !== "mechanic" || !(member.orders & 2) || member.x < 0)
-      return { ok: false, message: "Select a placed mechanic with repair orders." };
     const ride = (await ctx.client.getRides()).find(r => r.id === opts.rideId);
     if (!ride?.brokenDown) return { ok: false, message: "No confirmed breakdown for this ride." };
     const grid = await ctx.world.getGrid();
-    for (const st of ride.stations) {
-      if (!st.exit) continue;
-      const ex = worldToTile(st.exit.x), ey = worldToTile(st.exit.y);
-      if (member.patrol?.length && !member.patrol.some(p => p.x === ex && p.y === ey)) continue;
-      for (const { dx, dy, dir } of DIR_DELTAS) {
-        const x = ex - dx, y = ey - dy;
-        const tile = grid.get(x, y);
-        if (!tile?.hasPath) continue;
-        for (const layer of [tile, ...(tile.upperPaths ?? [])]) {
-          if (layer.pathIsQueue || !(layer.pathEdges & (1 << dir))) continue;
-          if (layer.pathZ + (layer.pathSlopeDir === dir ? LAND_STEP_Z : 0) !== st.z) continue;
-          if (await moveStaff(ctx, member, { x, y, z: layer.pathZ }))
-            return { ok: true, message: `Placed mechanic #${member.id} by ${ride.name} exit. Check rides for repair progress.` };
-        }
+    const eligible = coveringMechanics(ride, before, grid);
+    if (opts.staffId === undefined && eligible.length !== 1) {
+      return { ok: false, message: "Ride #" + ride.id + ": " + mechanicHint(eligible) + "." };
+    }
+    const mechanic = opts.staffId === undefined ? eligible[0] : member;
+    if (mechanic?.staffType !== "mechanic" || !(mechanic.orders & 2) || mechanic.x < 0)
+      return { ok: false, message: "Select a placed mechanic with repair orders. " + mechanicHint(eligible) + "." };
+    let covered = false;
+    let attempted = false;
+    for (const { exit } of ride.stations) {
+      if (!exit) continue;
+      if (!coversExit(mechanic, exit)) continue;
+      covered = true;
+      for (const [index, dest] of mechanicLandings(grid, exit).entries()) {
+        if (index && mechanic.patrol?.length && !mechanic.patrol.some(p => p.x === dest.x && p.y === dest.y)) continue;
+        // A failed placement cancels pickup. Re-read the worker before picking up again.
+        const worker = attempted ? (await ctx.client.getStaff()).find(s => s.id === mechanic.id) : mechanic;
+        if (!worker || !coversExit(worker, exit)) break;
+        attempted = true;
+        if (await moveStaff(ctx, worker, dest))
+          return { ok: true, message: `Placed mechanic #${mechanic.id} by ${ride.name} exit. Check rides for repair progress.` };
       }
     }
-    return { ok: false, message: "No usable exit path in coverage. Check patrol or clear_patrol." };
+    if (attempted) return { ok: false, message: "Exit path found, but mechanic placement failed. Check staff and retry." };
+    if (!covered && ride.stations.some(s => s.exit))
+      return { ok: false, message: "Exit outside patrol. Select a covering mechanic or use clear_patrol." };
+    return { ok: false, message: "No connected exit path. Inspect station access with service_ride." };
   }
   if (opts.action === "fire") {
     if (opts.staffId === undefined) {
@@ -196,7 +212,8 @@ async function changeStaff(
     if (!before.some(s => s.staffType === "handyman" && (!s.patrolMode || s.patrolMode === "auto")))
       return { ok: false, message: "No automatic handymen. Use auto_patrol with staff_id first." };
     const warning = await rebalanceStaffPatrolZones(ctx, "handyman");
-    return { ok: !warning, message: warning || "Automatic cleaning patrols balanced. Manual and roaming assignments preserved." };
+    const summary = rebalanceSummary(before, await ctx.client.getStaff());
+    return { ok: !warning, message: summary + warning };
   }
   const graph =
     targetZone && (opts.action === "hire_handyman" || opts.action.endsWith("_patrol"))
@@ -215,7 +232,7 @@ async function changeStaff(
       const prev = before.find(s => s.id === id)?.patrol?.length ?? 0;
       return `#${id} from ${prev} to ${route.length} tiles`;
     });
-    return { ok: true, message: `Preview only. Pin #${member.id} to ${paths.length} tiles. ${coverage.total - coverage.covered} uncovered, ${coverage.overlap} shared. ` + changes.join(", ") };
+    return { ok: true, message: `Preview only. Pin #${member.id} to ${paths.length} tiles. ${coverage.covered}/${coverage.total} covered${coverage.overlap ? `, ${coverage.overlap} shared` : ""}. ` + changes.join(", ") };
   }
   if (
     opts.action === "assign_patrol" ||
@@ -238,6 +255,11 @@ async function changeStaff(
         await ctx.client.setStaffPatrolMode(member.id, mode);
       } else await paint(ctx, member, paths, mode);
       const warning = await rebalanceStaffPatrolZones(ctx, "handyman");
+      if (mode === "auto") {
+        const automatic: typeof before = before.map(s => s.id === member.id ? { ...s, patrolMode: mode } : s);
+        const summary = rebalanceSummary(automatic, await ctx.client.getStaff());
+        return { ok: !warning, message: `Handyman #${member.id} patrol auto. ${summary}` + warning };
+      }
       return {
         ok: !warning,
         message:
@@ -272,14 +294,24 @@ async function changeStaff(
     costumeIndex = ENTERTAINER_COSTUMES[available];
   }
 
-  const res = await ctx.scenes.act([
-    {
-      action: "staffhire",
-      args: { autoPosition: true, staffType: spec.type, costumeIndex, staffOrders: spec.orders },
-    },
-  ]);
+  // Each call still goes through the staff window. Delay the expensive
+  // patrol update until the roster is final, including after a partial hire.
+  const res = await ctx.scenes.act(Array.from({ length: count }, () => ({
+    action: "staffhire",
+    args: { autoPosition: true, staffType: spec.type, costumeIndex, staffOrders: spec.orders },
+  })), true);
   if (!res.results[0]?.ok) {
     return { ok: false, message: staffMessages.hireFailed(spec.label, describeEngineError(res.results)) };
+  }
+
+  if (res.completedCount === count) markAction("confirmed");
+  if (count > 1) {
+    const hired = res.completedCount;
+    const warning = await rebalanceStaffPatrolZones(ctx, "handyman");
+    const complete = hired === count;
+    const message = complete ? `Hired ${hired} handymen.` :
+      `Hired ${hired} of ${count} handymen. Stopped: ${describeEngineError(res.results)}.`;
+    return { ok: complete, message: message + (warning || " Automatic patrols updated.") };
   }
 
   const role = opts.action.replace("hire_", "") as StaffSummary["staffType"];
@@ -343,11 +375,22 @@ export async function manageFinances(
     });
   }
   if (opts.adCampaign) {
+    let item = 0;
+    if (opts.adCampaign === "food_voucher") {
+      const { stalls } = foodVouchers(await ctx.client.getRides(), (await ctx.client.getObjects("ride")).objects);
+      const product = opts.rideId === undefined ? undefined : stalls.get(opts.rideId);
+      if (product === undefined)
+        return { ok: false, message: "For food_voucher use ride_id of an open food or drink stall. Inspect rides." };
+      item = product;
+    } else if (opts.adCampaign === "ride_voucher" || opts.adCampaign === "ride_ads") {
+      if (opts.rideId === undefined) return { ok: false, message: "Choose a ride for this campaign." };
+      item = opts.rideId;
+    }
     calls.push({
       action: "parkmarketing",
       args: {
         type: AdCampaignType[opts.adCampaign],
-        item: opts.adCampaign === "ride_voucher" || opts.adCampaign === "ride_ads" ? (opts.rideId ?? 0) : 0,
+        item,
         duration: opts.campaignWeeks ?? AD_CAMPAIGN_WEEKS,
       },
     });
@@ -486,10 +529,9 @@ export async function resolveCrisis(
       const ride = world.rides.find(r => r.id === crisis.rideId);
       // Timeouts can fire long after the breakdown. Never hire repeatedly
       // when the game can already dispatch someone to the exit.
-      const mechanic = world.staff.find(s => s.staffType === "mechanic" && (s.orders & 2) && s.x >= 0 &&
-        (!s.patrol?.length || ride?.stations.some(st => st.exit && s.patrol?.some(p =>
-          p.x === worldToTile(st.exit!.x) && p.y === worldToTile(st.exit!.y)))));
+      const mechanic = ride && coveringMechanics(ride, world.staff)[0];
       const hired = !ride?.brokenDown ? {ok:true,message:"No active breakdown. No hire."}
+        : !ride.stations.some(s => s.exit) ? {ok:true,message:"Check station exit access before hiring."}
         : mechanic ? {ok:true,message:"Existing repair coverage from mechanic #"+mechanic.id+". Check progress in rides."}
         : await manageStaff(ctx, { action: "hire_mechanic" });
       let focusedMessage: string | undefined;
@@ -550,7 +592,7 @@ export async function resolveCrisis(
   if (crisis.kind === "low_rating" && choice === 2) {
     return { ok: true, message: formatInspectReport("guests", world) };
   }
-  if (crisis.kind === "low_rating" && choice === 1) {
+  if (crisis.kind === "low_rating" && choice === 1 && crisis.offerHandyman) {
     return manageStaff(ctx, { action: "hire_handyman" });
   }
   if (crisis.kind === "low_cash" && choice === 1) {
@@ -566,15 +608,15 @@ export async function setGameSpeed(ctx: LiveContext, speed: GameSpeed): Promise<
     : { ok: false, message: clockMessages.speedFailed(describeEngineError(res.results)) };
 }
 
-export async function setPaused(ctx: LiveContext, paused: boolean): Promise<ActionExecutionFeedback> {
+export async function setPaused(ctx: LiveContext, paused: boolean): Promise<ActionExecutionFeedback & { changed: boolean }> {
   const snap = await ctx.client.getSnapshot();
   if (snap.paused === paused) {
-    return { ok: true, message: clockMessages.alreadyPaused(paused) };
+    return { ok: true, changed: false, message: clockMessages.alreadyPaused(paused) };
   }
   const res = await ctx.client.executeBatch([{ action: "pausetoggle", args: {} }]);
   return res.results[0]?.ok
-    ? { ok: true, message: clockMessages.pauseSet(paused) }
-    : { ok: false, message: clockMessages.pauseFailed(describeEngineError(res.results)) };
+    ? { ok: true, changed: true, message: clockMessages.pauseSet(paused) }
+    : { ok: false, changed: false, message: clockMessages.pauseFailed(describeEngineError(res.results)) };
 }
 
 export async function setParkOpen(ctx: LiveContext, open: boolean): Promise<ActionExecutionFeedback> {

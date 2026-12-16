@@ -1,10 +1,11 @@
 import {
-  StaffOrders, StaffType, describeEngineError, worldToTile,
+  PERSISTENT_LITTER_TICKS, StaffOrders, StaffType, describeEngineError, worldToTile,
   type LitterSummary, type StaffSummary, type ZoneSummary,
 } from "@neuro-coaster/protocol";
-import { cleaningGraph, key, sameSector } from "../../world/handyman.ts";
+import { cleaningGraph, key, litterLayer, sameSector } from "../../world/handyman.ts";
 import type { ActionExecutionFeedback } from "../engine.ts";
 import type { LiveContext } from "./context.ts";
+import { composition } from "../sanitation.ts";
 import { moveStaff } from "./patrols.ts";
 
 const identity = (p: LitterSummary) => p.observationId!;
@@ -18,7 +19,7 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
   const fail = (message: string) => ({ ok: false, message });
   if (hire && staffId !== undefined) return fail("Use clean_litter to reuse a handyman.");
   const workers = staff.filter(s => sweeper(s) && (staffId === undefined || s.id === staffId));
-  if (!hire && !workers.length) return fail("Choose a sweeping handyman or use hire_cleanup.");
+  if (!hire && !workers.length) return fail("No sweeping handyman matches this request.");
   if ((await ctx.client.getSnapshot()).paused) return fail("Resume the game before cleaning. Sweeping needs game time.");
 
   const grid = await ctx.world.getGrid();
@@ -32,8 +33,7 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
     const t = grid.get(p.x, p.y);
     if (!t?.hasPath || (!t.owned && !t.hasRights)) return [];
     // Peep placement needs the path's base Z, even on slopes and elevated paths.
-    const z = p.z;
-    const path = [t, ...(t.upperPaths ?? [])].find(l => z >= l.pathZ && z < l.pathZ + (l.pathSlopeDir === null ? 8 : 16));
+    const path = litterLayer(grid, p);
     if (!path) return [];
     const isolated = !graph.get(key(p))?.layers?.has(path);
     if (isolated && (!t.owned || !returns.length)) return [];
@@ -58,7 +58,7 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
     worker = added.find(s => s.id === id) ?? (added.length === 1 ? added[0] : undefined);
     if (!worker) return { ok: true, message: "Hired a handyman but could not identify them. Inspect staff before retrying." };
   }
-  if (!worker) return fail("No litter inside that patrol. Choose another handyman or hire_cleanup.");
+  if (!worker) return fail("No eligible litter within the selected patrols.");
   const id = worker.id;
   const initial = worker.litterSwept ?? 0;
   let drops = 0, attempts = 0, sweeps = 0;
@@ -114,9 +114,37 @@ export async function cleanLitter(ctx: LiveContext, staff: StaffSummary[], hire:
       note += " Return interrupted. Check worker location. " + String(err);
     }
   }
+  const vomit = targets.filter(t => cleared.has(identity(t)) && t.vomit).length;
   return { ok: hire || drops > 0, message: [
     (hire ? "Hired roaming handyman #" : "Handyman #") + id + ".",
     `${drops} drops, ${cleared.size} targeted items gone, ${sweeps} sweeps recorded.`,
-    note, `Repeat clean_litter with staff_id ${id} if needed.`,
+    cleared.size ? "Cleared targets: " + composition(cleared.size, vomit) + "." : "",
+    note,
   ].filter(Boolean).join(" ") };
+}
+
+/** One connected drop. No new hires, patrol changes, or persistent reservation
+ * of the roaming worker. Recheck the backlog after waiting for the motor. */
+export async function assistHotspot(ctx: LiveContext, workerId: number, zone: ZoneSummary): Promise<string> {
+  const grid = await ctx.world.getGrid();
+  const graph = cleaningGraph(grid, []);
+  const [snapshot, staff, guests] = await Promise.all([
+    ctx.client.getSnapshot(), ctx.client.getStaff(), ctx.client.getGuestsSummary(),
+  ]);
+  if (snapshot.paused || snapshot.scenario.status !== "inProgress") return "";
+  const member = staff.find(s => s.id === workerId && sweeper(s) && s.patrolMode === "roam" &&
+    !s.patrol?.length && s.x >= 0);
+  if (!member || sameSector({ x: worldToTile(member.x), y: worldToTile(member.y) }, zone)) return "";
+  const old = (guests.litter ?? []).filter(p => sameSector(p, zone) &&
+    (p.observedTicks ?? 0) >= PERSISTENT_LITTER_TICKS);
+  if (old.length < 6) return "";
+  for (const p of old.sort((a,b) => b.observedTicks! - a.observedTicks!)) {
+    const layer = litterLayer(grid, p);
+    if (!layer || !graph.get(key(p))?.layers?.has(layer)) continue;
+    if (await moveStaff(ctx, member, { x: p.x, y: p.y, z: layer.pathZ })) {
+      return "Roaming handyman #" + member.id + " dropped at old litter in zone #" + zone.id + ".";
+    }
+    break;
+  }
+  return "";
 }

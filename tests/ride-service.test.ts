@@ -3,7 +3,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { existsSync } from "node:fs";
-import type { RideSummary } from "@neuro-coaster/protocol";
+import { RideType, type EngineActionCall, type RideSummary } from "@neuro-coaster/protocol";
+import type { LiveContext } from "../packages/orchestrator/src/director/live/context.ts";
+import { manageStaff } from "../packages/orchestrator/src/director/live/management.ts";
+import { serviceRide } from "../packages/orchestrator/src/director/live/service.ts";
+import { analyzePark } from "../packages/orchestrator/src/world/analyzer.ts";
 import { RideWatch, rideAccess } from "../packages/orchestrator/src/solver/ride-operations.ts";
 import { planAccess } from "../packages/orchestrator/src/solver/ride-access.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
@@ -81,7 +85,10 @@ test("separate loading and unloading platforms can share one working pair of doo
     { ...unloading, stationIndex: 1, hasEntrance: false },
   ];
   assert.doesNotMatch(watch.report(grid, [ride], snapshot).join(" "), /missing|unreachable|no return/);
+  const flagged = () => analyzePark(snapshot, [ride], makeStubWorld().guests, grid).bottlenecks.some(b => b.kind === "unconnected_ride");
+  assert.equal(flagged(), false);
   ride.stations.pop();
+  assert.equal(flagged(), true);
   assert.match(watch.report(grid, [ride], snapshot).join(" "), /missing exit building/);
 });
 
@@ -218,6 +225,9 @@ test("Magic Mountain extends an inherited queue and keeps the exit connected", a
     async ({ session }) => {
       const { engine, world, ipc } = session;
       const req = { ride_id: 72, action: "extend_queue", max_cost_dollars: 500 } as const;
+      const preview = await engine.serviceRide({ ride_id: 72, action: "extend_queue" });
+      assert.ok(preview.ok, preview.message);
+      assert.match(preview.message, /quoted at.*Close/);
       assert.equal((await engine.serviceRide(req)).ok, false);
       assert.ok((await engine.updateRide({ rideId: 72, status: "close" })).ok);
       const st = (await ipc.getRides()).find((r) => r.id === 72)!.stations[0]!;
@@ -249,4 +259,71 @@ test("a single mesh fence can restore a disconnected station, without bypassing 
   grid.applyTiles([{...grid.get(5,3)!,pathHasAddition:false,pathEdges:7},
     {...grid.get(4,3)!,pathEdges:5, features:[{x:4,y:3,type:"banner",noEntry:true,...wall,z:128}]}]);
   assert.equal(inspect().length,0);
+});
+
+test("dispatch uses the actual exit elevation and retries only a connected landing after a blocked drop", async () => {
+  const { grid, ride, station } = fixture();
+  ride.brokenDown = true;
+  station.exit.z = 176;
+  const upper = { pathZ: 176, pathSlopeDir: null, pathEdges: 3, pathIsQueue: false };
+  Object.assign(grid.get(6, 3)!, { upperPaths: [upper] });
+  Object.assign(grid.get(5, 3)!, { upperPaths: [{ ...upper, pathZ: 160, pathSlopeDir: 2, pathEdges: 5 }] });
+  const mechanic = { id: 42, x: 64, orders: 3, staffType: "mechanic", patrol: [] as {x:number; y:number}[] };
+  const moves: unknown[] = [];
+  let blocked = true;
+  const ctx = {
+    world: { getGrid: async () => grid },
+    client: {
+      getRides: async () => [ride],
+      getStaff: async () => [mechanic],
+      executeBatch: async () => ({ results: [{ ok: true }] }),
+    },
+    scenes: {
+      scene: (_label: string, run: () => unknown) => run(),
+      act: async (calls: EngineActionCall[]) => {
+        const { x, y, z } = calls[1]!.args;
+        moves.push([x, y, z]);
+        return { results: [{ ok: true }, { ok: !blocked && moves.length === 2 }] };
+      },
+    },
+  } as unknown as LiveContext;
+  const dispatch = (staffId?: number) => manageStaff(ctx, { action: "dispatch_mechanic", rideId: ride.id, staffId });
+  const staff = await ctx.client.getStaff();
+  ctx.client.getStaff = async () => staff;
+  staff.push({ ...staff[0]!, id: 43 });
+  assert.match((await dispatch()).message, /staff_id.*#42, #43/);
+  assert.match(new RideWatch().report(grid, [ride], makeStubWorld().snapshot, staff).join(" "), /#42, #43/);
+  staff[1]!.orders = 1; // inspections only
+  assert.equal(moves.length, 0);
+  mechanic.patrol = [{ x: 2, y: 1 }];
+  assert.match((await dispatch(42)).message, /outside patrol/);
+  assert.match((await dispatch()).message, /coverage/);
+  assert.equal(moves.length, 0);
+  mechanic.patrol = [];
+  assert.match((await dispatch()).message, /placement failed/);
+  assert.deepEqual(moves, [[192, 96, 176], [160, 96, 160]]);
+  moves.length = 0;
+  blocked = false;
+  assert.ok((await dispatch()).ok);
+  upper.pathEdges = 1;
+  assert.match((await dispatch(42)).message, /No connected exit/);
+  assert.equal(moves.length, 2);
+});
+
+test("mini golf reports station access without offering hidden operations or issuing direct edits", async () => {
+  const { grid, ride } = fixture();
+  ride.type = RideType.MINI_GOLF;
+  ride.maintenance = { inspectionInterval: 2, reliability: 100, empty: true, departFlags: 0, minWait: 5, maxWait: 15 };
+  const ctx = {
+    client: { getRides: async () => [ride] },
+    world: { getGrid: async () => grid },
+  } as unknown as LiveContext;
+  const report = await serviceRide(ctx, { ride_id: ride.id, action: "inspect" });
+  assert.match(report.message, /exit connected/);
+  assert.doesNotMatch(report.message, /min wait|active trains|inspections 30/);
+  for (const action of ["inspection", "trains", "dispatch"] as const) {
+    const outcome = await serviceRide(ctx, { ride_id: ride.id, action });
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.message, /Mini golf/);
+  }
 });

@@ -1,5 +1,5 @@
 import { CleaningHistory } from "../packages/orchestrator/src/world/cleaning-history.ts";
-import { cleanLitter } from "../packages/orchestrator/src/director/live/cleanup.ts";
+import { assistHotspot, cleanLitter } from "../packages/orchestrator/src/director/live/cleanup.ts";
 import { PERSISTENT_LITTER_TICKS, type LitterSummary } from "@neuro-coaster/protocol";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -13,7 +13,9 @@ import {
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import {
   cleaningGraph,
+  extendPatrols,
   cleaningCoverage,
+  litterAccess,
   connect,
   key,
   patrolBoxes,
@@ -78,6 +80,10 @@ test("patrol graph follows reciprocal slopes, upper paths and queues but exclude
   assert.equal(graph.get("5,10")?.z, 128);
   assert.equal(graph.has("5,11"), false);
   assert.equal(graph.size, 51);
+  const access = (z: number) => litterAccess(grid, { litter: [{ x: 5, y: 10, z }] } as GuestsSummary, []);
+  assert.equal(access(128), "");
+  assert.match(access(80), /1 on isolated paths/);
+  assert.match(access(96), /without matching path height/);
 });
 
 test("a busy food court with bins, litter and a high nausea exit gets a shorter route", () => {
@@ -191,7 +197,7 @@ function emergency(items: LitterSummary[], paused = false) {
   const ctx = {
     world: { getGrid: () => grid },
     client: {
-      getSnapshot: () => ({ paused }),
+      getSnapshot: () => ({ paused, scenario: { status: "inProgress" } }),
       getGuestsSummary: () => ({ litter: items }),
       getStaff: () => staff,
       setStaffPatrolMode: (id: number, mode: "roam") => { staff.find(s => s.id === id)!.patrolMode = mode; },
@@ -220,6 +226,7 @@ test("emergency hire reuses a single worker, longest observed first, bounded and
   const { ctx, staff, drops } = emergency(Array.from({length: 7}, (_,i) => rubbish(5+i, PERSISTENT_LITTER_TICKS+i)));
   const first = await cleanLitter(ctx, [...staff], true);
   assert.match(first.message, /6 drops, 6 targeted items gone, 0 sweeps recorded/);
+  assert.doesNotMatch(first.message, /Repeat clean_litter/);
   assert.deepEqual(drops, [11,10,9,8,7,6]);
   assert.equal(staff[0].patrolMode, "roam");
   assert.ok((await cleanLitter(ctx, staff, false, 77)).ok);
@@ -276,4 +283,75 @@ test("emergency cleanup can reach an isolated path then returns the handyman to 
   const result = await cleanLitter(ctx, staff,false,77);
   assert.match(result.message,/Returned to connected/);
   assert.deepEqual(drops,[20,2]);
+});
+
+test("a recurring sector needs new observations and a patrol change resets worker comparisons", () => {
+  const history = new CleaningHistory();
+  const guests = { litter: [rubbish(1), rubbish(2), rubbish(3)] } as GuestsSummary;
+  const zones = [{ id: 1, centerX: 8, centerY: 8 }] as ZoneSummary[];
+  const sample = (tick: number, x = 1) => history.report("Castle", tick, guests,
+    [{ ...worker(1), patrol: [rubbish(x)] }], zones);
+  for (let t = 0; t <= 4096; t += 256) assert.ok(!sample(t).hotspots[0].recurring);
+  guests.litter = [rubbish(1), rubbish(2), { ...rubbish(4, 1), vomit: true }];
+  const report = sample(4200);
+  assert.equal(report.hotspots[0].recurring, true);
+  assert.equal(report.hotspots[0].vomit, 1);
+  assert.equal(report.previousPersistent, 3);
+  assert.equal(report.workers.get(1)?.previousBacklog, 1);
+  assert.equal(sample(4500, 2).workers.get(1)?.previousBacklog, undefined);
+  assert.equal(sample(1).previousPersistent, undefined);
+});
+
+test("automatic growth keeps old territories and ignores roamers", () => {
+  const graph = cleaningGraph(midway(), []);
+  const left = [...graph.values()].filter(p => p.x < 20);
+  const right = [...graph.values()].filter(p => p.x > 22);
+  const plans = extendPatrols(graph, [{ ...worker(1), patrol: left }, { ...worker(2), patrol: right },
+    { ...worker(3), patrolMode: "roam" }])!;
+  assert.equal(plans.size, 2);
+  assert.equal(plans.get(1)!.length + plans.get(2)!.length, graph.size);
+  assert.ok(left.every(p => plans.get(1)!.includes(p)));
+  assert.ok(right.every(p => plans.get(2)!.includes(p)));
+});
+
+test("sector observations survive repainting, relief uses one roaming drop and checks fresh litter", async () => {
+  const zone = { id: 1, centerX: 8, centerY: 8 } as ZoneSummary;
+  const items = [4,5,6,7,8,9].map(x => rubbish(x));
+  const { staff, ctx, drops } = emergency(items);
+  const history = new CleaningHistory();
+  const sample = (tick: number, x: number) => history.report("Lake", tick, { litter: items } as GuestsSummary,
+    [{ ...worker(4), patrol: [rubbish(x)] }], [zone]);
+  sample(0, 5);
+  items[0] = rubbish(10);
+  const report = sample(PERSISTENT_LITTER_TICKS, 7);
+  assert.equal(report.hotspots[0].gone, 1);
+  assert.equal(report.hotspots[0].recurring, true);
+  staff.push({ ...worker(77), patrolMode: "roam", x: 32 * 25 });
+  await assistHotspot(ctx, 77, zone);
+  await assistHotspot(ctx, 77, zone);
+  assert.equal(drops.length, 1);
+  assert.equal(staff.length, 1);
+  assert.equal(staff[0].patrolMode, "roam");
+  assert.equal(staff[0].patrol, undefined);
+});
+
+test("small extensions keep balanced patrols and only paint the new tiles", () => {
+  const graph = cleaningGraph(midway(), []);
+  const left = [...graph.values()].filter(p => p.x <= 22);
+  const right = [...graph.values()].filter(p => p.x >= 24);
+  const staff = [{ ...worker(1), patrol: left }, { ...worker(2), patrol: right }];
+  const plans = planHandymen(graph, staff);
+  for (const s of staff) assert.ok(s.patrol.every(p => plans.get(s.id)!.includes(p)));
+  assert.equal([...plans.values()].flat().length, graph.size);
+  assert.equal([...plans.values()].flat().filter(p => p.x === 23).length, 1);
+});
+
+test("adding one worker can split a single busy patrol without repainting neighbours", () => {
+  const graph = cleaningGraph(midway(), []);
+  const crew = [1, 2, 3, 4].map(id => ({ ...worker(id),
+    patrol: [...graph.values()].filter(p => Math.min(4, Math.floor((p.x - 2) / 10) + 1) === id) }));
+  const plans = planHandymen(graph, [...crew, worker(5)]);
+  for (const s of crew.slice(0, 3)) assert.deepEqual(plans.get(s.id)?.map(key), s.patrol.map(key));
+  assert.equal(new Set([...plans.values()].flat()).size, graph.size);
+  assert.ok(plans.get(5)!.length >= 9);
 });

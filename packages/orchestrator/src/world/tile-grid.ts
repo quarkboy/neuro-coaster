@@ -187,7 +187,13 @@ export class TileGrid {
 
   isClearForBuilding(tx: number, ty: number, allowScenery = true): boolean {
     const t = this.get(tx, ty);
-    if (!t || !t.owned || t.waterHeight > 0) return false;
+    return !!t && !t.waterHeight && this.isClearForDeck(tx, ty, allowScenery);
+  }
+
+  /** Elevated buildings still need ownership and clear space. Callers check deck height and supports. */
+  isClearForDeck(tx: number, ty: number, allowScenery = true): boolean {
+    const t = this.get(tx, ty);
+    if (!t?.owned || t.isParkEntrance) return false;
     if (t.hasPath || t.hasTrack || t.hasEntrance) return false;
     if (!allowScenery && t.hasScenery) return false;
     return true;
@@ -416,6 +422,17 @@ export class TileGrid {
       }
     }
     return false;
+  }
+
+  withoutPaths(remove: TileSummary[]): TileGrid {
+    const tiles = this.tiles.slice();
+    for (const t of remove) {
+      tiles[t.y * this.width + t.x] = {
+        ...t, hasPath: false, pathEdges: 0, pathSlopeDir: null,
+        spans: t.spans?.filter(s => s.kind !== "path"),
+      };
+    }
+    return new TileGrid(this.width, this.height, tiles, undefined, this.construction);
   }
 
   /**

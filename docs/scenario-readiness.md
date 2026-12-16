@@ -268,10 +268,12 @@ No installed file uses the finish-five, build-the-best or sandbox objective. Edi
 * **Five terrain locks** affect Over the Edge, Great Wall of China, Ayers Adventure, Canyon Calamities and Rainforest Romp. Route around slopes and avoid illegal grading. No installed park sets the separate tree-removal ban. A wooded theme alone is not a ban.
 * **Two height caps** affect Rainbow Summit and Okinawa Coast. OpenRCT2 checks clearance above local terrain, so the same track can pass over a hill and fail over a dip. A limit on lift height alone is insufficient. **Two marketing bans** affect Rainbow Summit and Great Wall of China.
 * **Harder guest generation** affects Alpine Adventures and Rocky Rambles. **Harder rating** affects From the Ashes and Lost City Founder. **Higher intensity preference** affects Extreme Heights and Wacky Waikiki. Compare attendance, refusals and exit trends and adjust the ride mix. Treat preferences as demand signals, not construction bans.
-* **22 parks sell land, four sell construction rights, 15 already hold some rights.** These sets overlap. The four selling rights are Dusty Greens, Canyon Calamities, Okinawa Coast and Schneider Shores. Lost City Founder starts with 5,931 rights tiles and 3,223 fully owned tiles. Lucky Lake has water on about 84% of fully owned tiles. Owned land alone overstates dry station space.
+* **22 parks sell land, four sell construction rights, 15 already hold some rights.** These sets overlap. The four selling rights are Dusty Greens, Canyon Calamities, Okinawa Coast and Schneider Shores. Lost City Founder starts with 5,931 rights tiles and 3,223 fully owned tiles. Lucky Lake has water on about 84% of fully owned tiles. Station capacity over water depends on support limits and access to shore.
 * **32 parks include existing rides or businesses.** Keep separate counts for rides, shops and staff. Prebuilt paths can remain even on empty maps. When an exit lies in a mechanic patrol, also verify the walk can stay in range. The Crazy Castle replay exposed this distinction.
 
 ## What the menus actually cover
+
+The following counts predate the launch tower and Heartline layouts. All three previously excluded families now have custom builders. The 57 opening catalogs have not been recounted.
 
 Across 57 opening catalogs there were **2,840 park/object pairs**. A vehicle appearing in two parks contributes two observations. Of 680 entries researched in the rollercoaster category, 649 appeared in the custom menu. Of the 31 absent, 25 had a matching saved-design menu entry. The remaining six were Heartline Twister cars. A match does not prove a design will place, run or qualify.
 
@@ -300,7 +302,7 @@ The gate column is the initial open state. Prices indicate the revenue model. Cu
 | Dusty Greens | 5,000 monthly ride revenue | Open | Tickets | 13 / 13 | — | Buy adjoining tiles if the small footprint blocks capacity. Track ticket income per operating hour. |
 | Bumbly Bazaar | 1,000 monthly shop/food net | Open | Tickets | 9 / 9 | — | Count stock costs and separate prebuilt market sales from any gains after adding attractions. |
 | Infernal Views | 10 distinct ≥6.00 | Open | Tickets | 12 / 12 | — | Check the starting wooden coaster for credit and design the remaining distinct entries around terrain. |
-| Lucky Lake | 2,100 guests + 700 rating | Open | No money | 13 / 13 | — | Keep scarce dry station sites available and route elevated connections across the lake. |
+| Lucky Lake | 2,100 guests + 700 rating | Open | No money | 13 / 13 | — | Verified a custom Mouse Cars station, both huts and connected paths over the lake. |
 | Botany Breakers | 10,000 monthly ride revenue | Closed | Tickets | 11 / 11 | — | Build short, high-throughput circuits on sloping islands. Watch ride receipts after each month. |
 | Alpine Adventures | 7,000 monthly ride revenue | Open | Tickets | 19 / 19 | Harder arrivals | Use longer anchor rides and measure paid throughput on steep terrain with harder guest generation. |
 | Gravity Gardens | 500,000 value + zero debt | Open | Admission | 19 / 21 | — | Use coaster-only attractions and shops. Protect operating cash while retiring the loan. |
@@ -359,7 +361,7 @@ The gate column is the initial open state. Prices indicate the revenue model. Cu
 | --- | --- | --- | --- | ---: | --- | --- |
 | Sherwood Forest | 1,000 monthly ride revenue | Open | Tickets | 10 / 10 | — | Won with the five inherited rides. Check monthly receipts after repricing. |
 | Crater Carnage | 100,000 value Y2 | Closed | Admission | 10 / 10 | — | Won with three custom coasters. Track value across month boundaries and test the ramp at the gate. |
-| Alcatraz | 10 distinct ≥6.00 | Open | No money | 22 / 22 | — | Route ten distinct qualifying coasters around the water. Keep stations on viable dry sites. |
+| Alcatraz | 10 distinct ≥6.00 | Open | No money | 22 / 22 | — | Route ten distinct qualifying coasters around the water. Consider supported stations where the lakebed is shallow enough. |
 | Extraterrestrial Extravaganza | 240,000 value + zero debt | Closed | Admission | 6 / 8 | — | Recover revenue from the inherited park before borrowing for high-value additions. |
 | Schneider Shores | 150,000 value Y3 | Closed | Admission | 6 / 7 | — | Price land and construction rights separately. Preserve cash under a 5,000 loan cap. |
 | Rocky Rambles | 250,000 value + zero debt | Closed | Tickets | 12 / 12 | Harder arrivals | Protect cash under difficult guest generation and a 12,000 loan ceiling. Track debt separately. |

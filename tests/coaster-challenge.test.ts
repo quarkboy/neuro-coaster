@@ -1,3 +1,5 @@
+import { briefState } from "../packages/orchestrator/src/director/brief.ts";
+import { formatParkBrief } from "../packages/orchestrator/src/director/presenter.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { makeStubWorld, makeStubCoasterDraft } from "./helpers/stub-engine.ts";
@@ -57,4 +59,87 @@ test("Long unrated tests use game time and reset after a retest or a rating", ()
   assert.equal(siteRecovery(w), "");
   ride.excitement = -1;
   assert.deepEqual(watch.observe(w), []);
+});
+
+test("saved coaster numbers survive interleaving research, removals and relisting", async () => {
+  const { EngineCatalog } = await import("../packages/orchestrator/src/director/live/catalog.ts");
+  const { listBuildCatalog } = await import("../packages/orchestrator/src/director/live/proposals.ts");
+  const catalog = new EngineCatalog({} as never, "");
+  const design = (rideType: number, name: string) => ({
+    rideType, name, vehicleObjectId: "", trackElements: [{}], excitement: 610, spaceRequiredX: 8, spaceRequiredY: 6,
+  });
+  catalog.load = async () => ({ td6Designs: [
+    design(2, "New"), design(1, "Cobra"), design(3, "Roadworks"), design(1, "Other"),
+  ] } as never);
+  const w = park();
+  const original = w.research.inventedRides[0]!;
+  w.research.inventedRides.push({ ...original, category: "gentle", rideType: 3, objectIndex: 8 });
+  const list = async () => (await listBuildCatalog({ catalog } as never, "prebuilt_coaster", w))
+    .map(o => [o.number, o.td6Name]);
+  assert.deepEqual(await list(), [[1, "Cobra"], [2, "Other"]]);
+  w.research.inventedRides.unshift({ ...original, rideType: 2, objectIndex: 9 });
+  assert.deepEqual(await list(), [[1, "Cobra"], [2, "Other"], [3, "New"]]);
+  w.research.inventedRides.splice(1, 1);
+  assert.deepEqual(await list(), [[3, "New"]]);
+});
+
+test("support heights and prices include each sequence, including a low valley under a continuation", async () => {
+  const { makeOfflineSpec, makeParkGrid } = await import("./helpers/offline-world.ts");
+  const { quoteDesign } = await import("../packages/orchestrator/src/solver/design-quote.ts");
+  const grid = makeParkGrid();
+  const spec = { ...makeOfflineSpec(), maxHeight: 4, construction: { 1: [225, 24, 32] }, supportPrice: 20 };
+  const pieces = [{ x: 96, y: 96, z: 144, direction: 0, tiles: [
+    { x: 3, y: 3, lowZ: 144, highZ: 176 }, { x: 4, y: 3, lowZ: 144, highZ: 176 },
+  ] }];
+  assert.equal(quoteDesign(grid, pieces, [{ type: 1 }], spec), 305);
+  grid.applyTiles([{ ...grid.get(4, 3)!, surfaceZ: 96 }]);
+  assert.equal(quoteDesign(grid, pieces, [{ type: 1 }], spec), null);
+});
+
+test("periodic progress deduplicates qualifying entries, tracks changes and respects designated tracks", () => {
+  const w = park();
+  w.snapshot.date.ticksElapsed = 0;
+  const start = briefState(w);
+  w.rides[0].excitement = 710;
+  w.rides.push({ ...w.rides[0], id: 62 });
+  assert.match(formatParkBrief(w,start), /1\/10 qualifying entries.*\nSince last brief, qualifying entries 0 → 1/);
+  const before = briefState(w);
+  assert.doesNotMatch(formatParkBrief(w,before), /no net gain/);
+  w.snapshot.date.ticksElapsed += 4096;
+  assert.match(formatParkBrief(w,before), /no net gain/);
+  Object.assign(w.snapshot.scenario, { objectiveType: "finish5Rollercoasters", objectiveExcitement: 700 });
+  w.rides[0].indestructibleTrack = true;
+  assert.match(formatParkBrief(w), /1\/5 qualifying/);
+  w.rides[0].status = "closed";
+  assert.match(formatInspectReport("scenario",w), /0\/5 designated/);
+});
+
+test("custom discovery describes supported sections and keeps the first-page tutorial brief", async () => {
+  const { makeOfflineSegments, makeOfflineSpec } = await import("./helpers/offline-world.ts");
+  const { designTraits } = await import("../packages/orchestrator/src/director/coaster-discovery.ts");
+  const { formatBuildCatalog } = await import("../packages/orchestrator/src/director/presenter.ts");
+  const spec = makeOfflineSpec();
+  spec.flags.verticalLoop = true;
+  const details = designTraits(spec, makeOfflineSegments());
+  assert.equal(details.loops, false);
+  assert.ok(details.traits.some(t => t.includes("narrow plots")));
+  assert.deepEqual(designTraits(spec, new Map()).traits, []);
+  const world = park();
+  assert.match(formatParkBrief(world), /suggests sections, simulates runs, offers fixes/);
+  assert.doesNotMatch(formatParkBrief(world, briefState(world)), /suggests sections/);
+  const options = Array.from({ length: 25 }, (_, i) => ({number:i+1,label:"Junior"}));
+  assert.match(formatBuildCatalog("custom_coaster", options), /shoreline/);
+  assert.doesNotMatch(formatBuildCatalog("custom_coaster", options, 2), /shoreline/);
+  assert.doesNotMatch(formatBuildCatalog("prebuilt_coaster", options), /shoreline/);
+});
+
+test("saved layout hints wait for repeat misses and reset on success, funds or reload", async () => {
+  const { SavedDesignMisses } = await import("../packages/orchestrator/src/director/coaster-discovery.ts");
+  const tracker = new SavedDesignMisses();
+  const miss = (tick:number) => tracker.observe("Lake",tick,true);
+  assert.deepEqual([1,2,3,4,5,6,7].map(miss), [false,true,false,false,false,false,true]);
+  assert.equal(tracker.observe("Lake",8,false),false);
+  assert.equal(miss(9),false);
+  assert.equal(miss(1),false);
+  assert.equal(tracker.observe("Castle",2,true),false);
 });

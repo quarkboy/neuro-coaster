@@ -1,3 +1,5 @@
+import { markAction } from "../action-timing.ts";
+import { divertPaths } from "./diversions.ts";
 import { boundsOfTiles, type TileRect, type TileXY } from "@neuro-coaster/protocol";
 import { replanCustomCoasterStationSite, type CustomCoasterStationSite } from "../../coaster/index.ts";
 import { planBounds, withRideOptions, type BuildPlan, type BuildPlanKind } from "../../solver/build-plan.ts";
@@ -5,7 +7,7 @@ import { executeBuildPlan, type BuildResult } from "../build-executor.ts";
 import type { CommitSiteFeedback, CommitSiteOptions, PlacementMenu, SiteProposal } from "../engine.ts";
 import { buildMessages, type BuiltKind } from "../messages.ts";
 import type { LiveContext } from "./context.ts";
-import { rebalanceStaffPatrolZones } from "./management.ts";
+import { requestPatrols } from "./patrols.ts";
 import type { BuildPlanPayload, CoasterStationPayload } from "./proposals.ts";
 
 /**
@@ -65,16 +67,39 @@ export async function commitBuildPlan(
     }
 
     const build = async (p: BuildPlan): Promise<BuildResult> => {
-      const { cash, attendance } = await ctx.client.getSnapshot();
-      return executeBuildPlan(ctx.client, withRideOptions(p, opts), ctx.stage, {
+      const { cash, attendance, rules } = await ctx.client.getSnapshot();
+      const configured = withRideOptions(p, opts);
+      // Plans include a default ticket price even when the income controls are locked.
+      const free = attendance?.noMoney || (rules?.ridePrices === false && p.kind !== "stall");
+      const priced = free
+        ? { ...configured, steps: configured.steps.filter(s => s.call.action !== "ridesetprice") }
+        : configured;
+      return executeBuildPlan(ctx.client, priced, ctx.stage, {
         availableCash: attendance?.noMoney ? undefined : cash,
         signal: opts.signal,
         onRideCreated: opts.onRideCreated,
       });
     };
 
-    let result = await build(plan);
-    if (!result.ok && result.failure === "stale") {
+    if (JSON.stringify(plan.diversion) !== JSON.stringify(payload.plan.diversion))
+      return {ok:false,message:"Path diversion changed. Choose a fresh site."};
+    const diversion = plan.diversion ? await divertPaths(ctx, plan.diversion, opts.signal) : undefined;
+    let result: BuildResult;
+    try {
+      result = await build(plan);
+    } catch (error) {
+      if (!diversion) throw error;
+      const issue = await diversion.verify();
+      return {ok:false,message:String(error) + " " + (issue ??
+        "Detour retained, access verified." + await requestPatrols(ctx))};
+    }
+    if (diversion) {
+      result.cost += diversion.cost;
+      const issue = await diversion.verify(result.ok ? result.rideId : undefined);
+      if (issue) return {ok:result.ok, rideId:result.rideId, message:
+        (result.ok ? "Built " + menu.itemName + ". " : "Build failed. ") + issue};
+    }
+    if (!diversion && !result.ok && result.failure === "stale") {
       // The engine disagreed with the plan: re-read the map and try this same site once more.
       const current = payload.replan(await ctx.world.getGrid());
       if (current && !samePlan(current, plan)) {
@@ -83,18 +108,20 @@ export async function commitBuildPlan(
     }
 
     if (!result.ok) {
+      const retained = diversion ? " Detour retained, access verified." + await requestPatrols(ctx) : "";
       return {
         ok: false,
         message:
           result.failure === "cancelled"
-            ? buildMessages.cancelled(menu.itemName)
-            : buildMessages.failed(menu.itemName, proposal.choice, result.error),
+            ? buildMessages.cancelled(menu.itemName) + retained
+            : buildMessages.failed(menu.itemName, proposal.choice, result.error) + retained,
       };
     }
 
-    // Its own scene, so the staff list it may show the new zones in is closed again before the view moves on.
-    const warning = await ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(ctx));
-    await ctx.stage.focus(proposal.focus);
+    markAction("confirmed");
+    let warning = await requestPatrols(ctx);
+    try { await ctx.stage.focus(proposal.focus); }
+    catch { warning += " Camera refocus failed."; }
     if (plan.kind === "path") {
       return { ok: true, message: buildMessages.pathExtended(plan.steps.length) + warning };
     }
@@ -104,13 +131,16 @@ export async function commitBuildPlan(
       message: buildMessages.built({
         kind: BUILT_KINDS[plan.kind] ?? "attraction",
         name: plan.kind === "custom_ride"
-          ? (await ctx.client.getRides()).find(r => r.id === result.rideId)?.name ?? result.name
+          ? (await ctx.client.getRides().catch(() => [])).find(r => r.id === result.rideId)?.name ?? result.name
           : result.name,
         rideId: result.rideId,
         costTenths: result.cost,
         colorTheme: plan.ride ? opts.colorTheme : undefined,
-      }) + warning,
+      }) + (diversion ? " Detour access verified." : "") + warning,
     };
+  } catch (e) {
+    if (!payload.plan.diversion) throw e;
+    return {ok:false,message:String(e)};
   } finally {
     if (reservedBuild && typeof ctx.client.releaseSite === "function") {
       await ctx.client.releaseSite(buildReservationId).catch(() => {});

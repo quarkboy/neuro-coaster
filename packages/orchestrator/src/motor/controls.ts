@@ -145,8 +145,8 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     title: "Top toolbar",
     opens: "Always on screen.",
     controls: [
-      c("pause", "toggle", "setting", "Pause", { action: "pausetoggle", note: "Streamer console only." }),
-      c("fastforward", "dropdown", "setting", "Game speed", { action: "gamesetspeed", note: "Streamer console only." }),
+      c("pause", "toggle", "setting", "Pause", { action: "pausetoggle", note: "Console, SDK clock and draft auto-pause." }),
+      c("fastforward", "dropdown", "setting", "Game speed", { action: "gamesetspeed", note: "Console, SDK clock and temporary maintenance slowdown." }),
       c("file_menu", "dropdown", "nav", "File menu (load, save, options, quit)"),
       c("mute", "toggle", "view", "Mute"),
       c("zoom_out", "button", "view", "Zoom out"),
@@ -350,7 +350,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
         page: 0,
         action: "staffsetpatrolarea",
         sdk: "manage_staff.action=assign_patrol, expand_patrol, clear_patrol, auto_patrol",
-        auto: "Paints and erases with square brushes and narrow connecting strokes.",
+        auto: "Paints and erases with square brushes and connecting strokes. Clears a whole patrol from the staff dropdown.",
       }),
       c("rename", "button", "setting", "Rename", { page: 0, action: "staffsetname" }),
       c("locate", "button", "view", "Locate", { page: 0 }),
@@ -408,7 +408,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
     opens: "A campaign button on the Marketing page of Finances.",
     controls: [
       close,
-      ...dropdown("ride_dropdown", "Which ride or which item the campaign is for", { action: "parkmarketing", sdk: "manage_finances.ad_campaign=ride_voucher or ride_ads (ride_id)" }, "ride"),
+      ...dropdown("ride_dropdown", "Which ride or which item the campaign is for", { action: "parkmarketing", sdk: "manage_finances.ad_campaign=ride_voucher, ride_ads or food_voucher (ride_id)" }, "ride"),
       ...spinner("weeks", "Length in weeks (2 to 12)", { action: "parkmarketing", sdk: "manage_finances.campaign_weeks (2 to 6)" }, {
         up: "weeks_increase",
         down: "weeks_decrease",

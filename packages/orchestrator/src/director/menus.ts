@@ -1,3 +1,4 @@
+import { markAction } from "./action-timing.ts";
 import { presentDraft, presentCoasterMessage } from "../coaster/guidance.ts";
 import type { RideDraftView } from "./live/ride-draft.ts";
 import type { CoasterBuilderView } from "../coaster/session.ts";
@@ -29,6 +30,7 @@ const CRISIS_PRIORITY: Record<CrisisEvent["kind"], NeuroForcePriority> = {
 };
 
 interface MenuHost {
+  onModeChanged(previous: ModeState["mode"], next: ModeState["mode"]): void;
   isStopped(): boolean;
   neuro: Pick<NeuroClient, "forceActions" | "clearForce" | "hasActiveForce" | "sendContext">;
   engine: Pick<DirectorEngine, "endPlacement" | "setPaused">;
@@ -48,6 +50,7 @@ export class DirectorMenus {
   private activeCrisis: CrisisEvent | null = null;
   private nextMenuId = 1;
   private pausedByModal = false;
+  private pauseCoaster = false;
 
   constructor(host: MenuHost) {
     this.host = host;
@@ -77,7 +80,7 @@ export class DirectorMenus {
     }
     if (this.state.mode === "COASTER_BUILDER") {
       const { draft } = this.state;
-      return `Coaster builder is active for "${draft.rideName}" (step_id=${draft.stepId}). Call add_element, undo_elements, tune_coaster, apply_fix, finish_coaster, or scrap_coaster.`;
+      return `Coaster builder is active for "${draft.rideName}" (step_id=${draft.stepId}). Use the current builder choices.`;
     }
     if (handler.modes.includes("PLACEMENT_MODE")) return NO_MENU_MESSAGE;
     if (handler.modes.includes("COASTER_BUILDER")) return NO_COASTER_MESSAGE;
@@ -95,16 +98,18 @@ export class DirectorMenus {
       this.activeCrisis = null;
     }
     if (prev.mode !== "PARK_DIRECTOR" && prev.mode !== next.mode) this.host.neuro.clearForce();
+    if (prev.mode !== next.mode) this.host.onModeChanged(prev.mode, next.mode);
   }
 
   close(): void {
     this.transition({ mode: "PARK_DIRECTOR" });
   }
 
-  async openMenu(category: BuildCategory, itemName: string, proposals: SiteProposal[]): Promise<void> {
+  async openMenu(category: BuildCategory, itemName: string, proposals: SiteProposal[], keepRunning = false): Promise<void> {
+    this.pauseCoaster = category === "custom_coaster" && !keepRunning;
     const menu: PlacementMenu = { menuId: this.nextMenuId++, category, itemName, proposals };
     this.transition({ mode: "PLACEMENT_MODE", menu });
-    await this.enterModalPause();
+    await this.enterModalPause(category === "custom_coaster" ? this.pauseCoaster : undefined);
     // Finish asynchronous setup before inviting the next action. A fast reply
     // must not race the previous write while the HUD is still updating.
     if (this.getActiveMenu() !== menu) return;
@@ -113,10 +118,24 @@ export class DirectorMenus {
     this.host.pushFeed(`Placing ${itemName} (${proposals.length} sites)`);
     await this.host.syncHud(`Choosing site: ${itemName}`, `Previewing ${itemName} (${proposals.length} sites)`);
     if (this.host.isStopped() || this.getActiveMenu() !== menu) return;
+    this.forcePlacement(menu);
+  }
+
+  // An accepted preview consumes the SDK force but leaves this same menu open.
+  promptPlacement(): void {
+    const menu = this.getActiveMenu();
+    if (!menu || this.host.isStopped() || this.host.neuro.hasActiveForce()) return;
+    this.forcePlacement(menu);
+  }
+
+  private forcePlacement(menu: PlacementMenu): void {
+    const { itemName, proposals } = menu;
+    markAction("reported");
+    markAction("prompted");
     this.host.neuro.forceActions({
       actionNames: ["choose_site", "preview_site", "cancel_build"],
       state: formatPlacementMenu(menu.menuId, itemName, proposals),
-      query: `Choose a site for ${itemName} (menu_id=${menu.menuId}), preview one, or cancel.`,
+      query: "Choose a site by number, preview one, or cancel.",
       ephemeralContext: true,
       priority: "medium",
     });
@@ -131,23 +150,44 @@ export class DirectorMenus {
     }
   }
 
-  async releaseModalPause(): Promise<void> {
+  async releaseModalPause(refresh = true): Promise<void> {
     if (this.pausedByModal) {
+      const result = await this.host.engine.setPaused(false);
+      if (!result.ok) throw new Error(result.message);
       this.pausedByModal = false;
-      await this.host.engine.setPaused(false);
-      await this.host.refreshWorld();
+      if (refresh) await this.host.refreshWorld();
     }
   }
 
-  private async enterModalPause(): Promise<void> {
-    if (!this.host.settings.get().autoPauseOnModal || this.pausedByModal || this.host.world()?.snapshot.paused) {
+  operatorClockChanged() {
+    this.pausedByModal = false;
+    this.pauseCoaster = false;
+  }
+
+  /** Track edits and sweeping require ticks. Pause again before the next choice,
+   * including when the engine throws without replacing the draft. */
+  async runDraftWork(run: () => Promise<void>): Promise<void> {
+    const draft = this.getActiveCoasterDraft();
+    if (!draft || !this.pausedByModal) return run();
+    try {
+      await this.releaseModalPause(false);
+      await run();
+    } finally {
+      if (!this.host.isStopped() && this.getActiveCoasterDraft() === draft) await this.enterModalPause(this.pauseCoaster);
+    }
+  }
+
+  private async enterModalPause(enabled = this.host.settings.get().autoPauseOnModal): Promise<void> {
+    if (!enabled || this.pausedByModal) return;
+    // Use the live toggle result for ownership. The cached world may predate
+    // an operator pause or the temporary release for a construction edit.
+    const res = await this.host.engine.setPaused(true);
+    if (!res.ok) {
+      this.host.neuro.sendContext(res.message, true);
       return;
     }
-    const res = await this.host.engine.setPaused(true);
-    if (res.ok) {
-      this.pausedByModal = true;
-      await this.host.refreshWorld();
-    }
+    this.pausedByModal = res.changed;
+    await this.host.refreshWorld();
   }
 
   async showRideDraft(draft: RideDraftView, message: string): Promise<void> {
@@ -156,9 +196,11 @@ export class DirectorMenus {
     if (this.getActiveRideDraft() !== draft) return;
     this.host.pushFeed(message);
     this.host.emitActivity("engine", message);
-    this.host.neuro.sendContext(message, true);
+    // The replayable force below carries the outcome with the new choices.
     await this.host.syncHud(`Ride Builder: ${draft.name}`, message);
     if (this.host.isStopped() || this.getActiveRideDraft() !== draft) return;
+    markAction("reported");
+    markAction("prompted");
     this.host.neuro.forceActions({
       actionNames: ["edit_ride"],
       state: [
@@ -167,7 +209,7 @@ export class DirectorMenus {
         `Recent pieces: ${draft.history.slice(-16).join(" ") || "(start)"}`,
         `Choices: ${draft.choices.join(" ")}`,
       ].join("\n"),
-      query: `Call edit_ride(step_id=${draft.stepId}, piece=one choice). auto attempts a return and opens the ride. scrap removes the draft.`,
+      query: `Choose a piece with edit_ride.${draft.choices.includes("auto") ? " auto attempts a return and opens the ride." : ""} scrap removes the draft.`,
       ephemeralContext: true,
       priority: "medium",
     });
@@ -178,12 +220,12 @@ export class DirectorMenus {
     message: string,
     source: ActivityEntry["source"],
   ): Promise<void> {
-    const entering = this.mode !== "COASTER_BUILDER";
     this.transition({ mode: "COASTER_BUILDER", draft });
-    if (entering) await this.enterModalPause();
+    await this.enterModalPause(this.pauseCoaster);
     if (this.getActiveCoasterDraft() !== draft) return;
     this.host.pushFeed(message);
     this.host.emitActivity(source, message);
+    markAction("reported");
     this.host.neuro.sendContext(() => presentCoasterMessage(message, this.host.settings.get().coasterMode));
     await this.host.syncHud(`Coaster Builder: ${draft.rideName}`, message);
     if (this.host.isStopped() || this.getActiveCoasterDraft() !== draft) return;
@@ -195,7 +237,15 @@ export class DirectorMenus {
     if (draft && this.host.neuro.hasActiveForce()) this.forceCoasterChoice(draft);
   }
 
+  // Staffing consumes the force but leaves the track and step ID unchanged.
+  promptCoaster(): void {
+    const draft = this.getActiveCoasterDraft();
+    if (draft && !this.host.isStopped() && !this.host.neuro.hasActiveForce()) this.forceCoasterChoice(draft);
+  }
+
   private forceCoasterChoice(draft: CoasterBuilderView): void {
+    markAction("reported");
+    markAction("prompted");
     this.host.neuro.forceActions({
       actionNames: [
         "add_element",
@@ -204,11 +254,11 @@ export class DirectorMenus {
         "apply_fix",
         "finish_coaster",
         "scrap_coaster",
+        "manage_staff",
       ],
       state: formatCoasterBuilderState(draft, this.host.settings.get().coasterMode, this.host.world() ?? undefined),
-      query: draft.isClosed
-        ? `${draft.isShuttle ? "Shuttle complete" : "Circuit closed"} for "${draft.rideName}" (step_id=${draft.stepId}). Tune/fix or call finish_coaster.`
-        : `Add next element to "${draft.rideName}" (step_id=${draft.stepId}, sections=${draft.sectionCount}).`,
+      query: draft.isClosed ? "Finish or revise the design?" :
+        draft.options.length ? "Choose the next element." : "Undo or scrap?",
       ephemeralContext: true,
       priority: "medium",
     });
@@ -217,10 +267,12 @@ export class DirectorMenus {
   showCrisis(crisis: CrisisEvent, timeoutMs: number, resolve: () => Promise<void>): void {
     this.activeCrisis = crisis;
     this.host.emitActivity("neuro_out", `Crisis force #${crisis.eventId}: ${crisis.summary}`);
+    markAction("reported");
+    markAction("prompted");
     this.host.neuro.forceActions({
       actionNames: ["resolve_event"],
       state: formatCrisisPrompt(crisis),
-      query: `Respond to event #${crisis.eventId} by calling resolve_event.`,
+      query: "Respond with resolve_event(event_id, choice).",
       ephemeralContext: true,
       priority: CRISIS_PRIORITY[crisis.kind],
       timeoutMs,

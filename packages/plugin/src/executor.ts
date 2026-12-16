@@ -54,7 +54,7 @@ function invokeAction(
   }
   // OpenRCT2 throws synchronously if action names or arg shapes are invalid;
   // wrap in try/catch so IPC calls never hang waiting for a callback.
-  const token = mode === "execute" && actor ? pushPendingExecution(call.action, actor) : null;
+  const token = mode === "execute" && actor ? pushPendingExecution(call.action, actor, call.args.ride) : null;
   try {
     const fn = mode === "query" ? context.queryAction : context.executeAction;
     fn(

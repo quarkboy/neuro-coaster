@@ -48,6 +48,7 @@ export const DEFAULT_SETTINGS: SessionSettings = {
 export type SettingsListener = (
   next: Readonly<SessionSettings>,
   changed: ReadonlySet<keyof SessionSettings>,
+  source: "settings" | "speed_override",
 ) => void | Promise<void>;
 
 /**
@@ -78,7 +79,7 @@ export class SettingsStore {
    * Applies the fields of `patch` that differ and resolves once every listener
    * has finished reacting. Returns the set of fields that changed.
    */
-  async update(patch: Partial<SessionSettings>): Promise<ReadonlySet<keyof SessionSettings>> {
+  async update(patch: Partial<SessionSettings>, source: "settings" | "speed_override" = "settings"): Promise<ReadonlySet<keyof SessionSettings>> {
     const changed = new Set<keyof SessionSettings>();
     const next = { ...this.current };
     for (const key of Object.keys(patch) as Array<keyof SessionSettings>) {
@@ -90,7 +91,7 @@ export class SettingsStore {
     }
     if (changed.size === 0) return changed;
     this.current = next;
-    await Promise.all([...this.listeners].map((l) => l(next, changed)));
+    await Promise.all([...this.listeners].map((l) => l(next, changed, source)));
     return changed;
   }
 }

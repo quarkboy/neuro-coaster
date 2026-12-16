@@ -16,9 +16,13 @@ export function ruleBrief(s: ParkSnapshot) {
   return [model, ...r.restrictions.map(k => restrictions[k] ?? k)].join(", ");
 }
 
+export function monthlyNet(m: NonNullable<ParkSnapshot["ledger"]>[number]) {
+  return m.shopSales + m.shopStock + m.foodSales + m.foodStock;
+}
+
 export function ledger(s: ParkSnapshot) {
   return (s.ledger ?? []).map((m, i) => {
-    const net = m.shopSales + m.shopStock + m.foodSales + m.foodStock;
+    const net = monthlyNet(m);
     const goal = s.scenario.objectiveMonthlyIncome;
     const income = s.scenario.objectiveType === "monthlyRideIncome" ? m.tickets : net;
     const gap = goal ? " | " + money(Math.max(0,goal - income)) + " short of monthly target" : "";

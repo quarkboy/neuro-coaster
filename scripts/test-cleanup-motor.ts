@@ -14,7 +14,15 @@ await withMotorSession(
     userDir: "run/test-cleanup-motor",
     save,
   },
-  async ({ client, engine, motor }) => {
+  async ({ client, engine, motor, stage }) => {
+    const planned: unknown[][] = [];
+    const perform = stage.performActions.bind(stage);
+    stage.performActions = (calls, ...rest) => {
+      for (const { action, args } of calls) {
+        if (action === "peeppickup" && args.type === PeepPickupType.PLACE) planned.push([args.x, args.y, args.z]);
+      }
+      return perform(calls, ...rest);
+    };
     const view = await engine.refreshWorld();
     client.executeBatch = async (calls) => assert.fail("Direct fallback: " + JSON.stringify(calls[0]));
     // Supply a recovery save with several reachable litter items.
@@ -38,5 +46,10 @@ await withMotorSession(
       assert.equal(entry.args.type, index % 2 === 0 ? PeepPickupType.PICKUP : PeepPickupType.PLACE);
     }
     assert.match(result.message, /[1-9] targeted items gone/);
+    assert.doesNotMatch(result.message, /interrupted|blocked/i);
+    assert.deepEqual(moves.filter(e => e.args.type === PeepPickupType.PLACE)
+      .map(({ args }) => [args.x, args.y, args.z]), planned);
+    await stage.settle();
+    assert.equal((await motor.uiState())?.tool, null);
   },
 );

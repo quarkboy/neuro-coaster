@@ -53,10 +53,17 @@ export function guardPathEdit(call: EngineActionCall, executing: boolean, agent?
   if (
     !pathRemoval ||
     call.action !== "footpathremove" ||
-    !pathRemoval.signs.length ||
+    (pathRemoval.diversion ? pathRemoval.area.length !== 1 : !pathRemoval.signs.length) ||
     !pathRemoval.area.some((t) => t.x === x && t.y === y && t.z === args.z)
   )
     return "Invalid path removal.";
+  // The director verified connectivity after building the bypass. Reject
+  // stale edges even when an occupant caused the removal to be retried.
+  for (const t of pathRemoval.diversion ?? []) {
+    const deck = map.getTile(t.x, t.y).elements.find(e => !e.isGhost && e.type === "footpath" && e.baseZ === t.z);
+    if (deck?.type !== "footpath" || deck.isQueue || deck.edges !== t.edges || deck.slopeDirection !== t.slope)
+      return "Replacement path changed.";
+  }
   for (const s of pathRemoval.signs) {
     const el = map
       .getTile(s.x, s.y)
@@ -97,7 +104,8 @@ export function guardPathEdit(call: EngineActionCall, executing: boolean, agent?
       return "Path layout changed during removal.";
   }
   const area = new Set(pathRemoval.area.map((t) => t.x + "," + t.y));
-  if (listReservations(-1).reservations.some((r) => r.tiles.some((t) => area.has(t.x + "," + t.y))))
+  if (listReservations(-1).reservations.some((r) =>
+    !(pathRemoval.diversion && agent && r.agentId === agent && r.reservationId.startsWith("build:")) && r.tiles.some((t) => area.has(t.x + "," + t.y))))
     return "Build site reserved.";
   const inside = (person: { x: number; y: number }) =>
     area.has(worldToTile(person.x) + "," + worldToTile(person.y));

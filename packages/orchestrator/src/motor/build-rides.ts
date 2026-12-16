@@ -1,7 +1,6 @@
 import {
   type EngineActionCall,
   type EngineActionResult,
-  dirDelta,
   type MotorUiState,
   type MotorWindowKind,
   type WorldXYZ,
@@ -11,7 +10,7 @@ import { clickItem, hoverItem } from "./ui-gestures.ts";
 import { num, UiFlowError } from "./ui-operator.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
 
-import { PLACE_MS, need, okResult, sameSpot, tileCentre, type BuildTools } from "./build-tools.ts";
+import { PLACE_MS, hutTarget, need, okResult, sameSpot, tileCentre, type BuildTools } from "./build-tools.ts";
 
 /** A whole track design is one action, but a long one. */
 const DESIGN_PLACE_MS = 5000;
@@ -136,9 +135,11 @@ export function ridePlacement({ engine, choreographer, worldSight }: BuildTools,
     const first = plan.steps[firstIndex];
     const x = num(first?.call.args.x);
     const y = num(first?.call.args.y);
-    const z = num(first?.call.args.z);
+    // The design tool starts at the track head. A descending first
+    // piece has its base below that head (e.g. a reverse-incline shuttle).
+    const z = plan.baseZ;
     const direction = num(first?.call.args.direction);
-    if (!design || !first || x === undefined || y === undefined || z === undefined || direction === undefined) {
+    if (!design || !first || x === undefined || y === undefined || direction === undefined) {
       throw new UiFlowError("plan has no track to anchor the design on");
     }
 
@@ -186,7 +187,7 @@ export function ridePlacement({ engine, choreographer, worldSight }: BuildTools,
     // anywhere else is taken back and built from the plan instead.
     const built = (action: string, call: EngineActionCall, keys: readonly string[]): boolean =>
       entries.some((e) => e.ok && e.action === action && sameSpot(e, call, keys));
-    const where = sameSpot(placed, first.call, ["x", "y", "z", "direction"]);
+    const where = placed.args.z === z && sameSpot(placed, first.call, ["x", "y", "direction"]);
     const huts = plan.steps.filter((s) => s.kind === "entrance" || s.kind === "exit");
     const nestedLogged = entries.some((e) => e.action === "rideentranceexitplace");
     const hutsMatch = !nestedLogged || huts.every((s) => built("rideentranceexitplace", s.call, ["x", "y", "isExit"]));
@@ -260,15 +261,7 @@ export function ridePlacement({ engine, choreographer, worldSight }: BuildTools,
       await need(engine, async () => (await engine.uiState())?.construction?.hut === kind, `${kind} tool`, signal);
     }
 
-    // The tool looks for the station from the side of the tile the cursor is
-    // on, so aim a little towards the ride.
-    const towards = dirDelta(direction);
-    const centre = tileCentre(x, y, step.z ?? plan.baseZ);
-    const point = {
-      x: centre.x + towards.dx * 8,
-      y: centre.y + towards.dy * 8,
-      z: centre.z,
-    };
+    const point = hutTarget(x, y, step.z ?? plan.baseZ, direction);
     await hoverWorld(point, signal);
     await engine.wait(MOTOR_TIMING.readPauseMs / 3, signal);
 

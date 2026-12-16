@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { RideType, worldToTile } from "@neuro-coaster/protocol";
+import { RideMode, RideType, worldToTile } from "@neuro-coaster/protocol";
 import { withMotorSession } from "../tests/helpers/motor-session.ts";
 import { formatDollars } from "../packages/orchestrator/src/director/currency.ts";
 import { freshGrid, released, requireNative } from "../tests/helpers/motor-checks.ts";
@@ -10,7 +10,10 @@ for (const [name, scenario, type] of [
   ["golf", "Ghost Town", RideType.MINI_GOLF],
   ["dock", "Alpine Adventures", RideType.BOAT_HIRE],
   ["td6", "Crazy Castle", null],
+  ["shuttle", "Infernal Views", null],
+  ["mouse", "Build your own Six Flags Park", null],
 ] as const) {
+  if (process.argv.includes("--designs-only") && type !== null) continue;
   await withMotorSession(
     {
       agentId: name,
@@ -28,7 +31,7 @@ for (const [name, scenario, type] of [
 
       const item =
         type === null
-          ? list.find((l) => l.td6Name === "Jungle Racers")
+          ? list.find((l) => l.td6Name === (name === "mouse" ? "Mutant Mouse" : name === "shuttle" ? "Cobra" : "Cheesy Mice"))
           : list.find((l) => l.rideItem?.rideType === type && l.layoutName);
       assert.ok(item);
       const menu = await engine.proposeSites(category, item, view);
@@ -45,8 +48,14 @@ for (const [name, scenario, type] of [
       console.log(name, result.message);
       assert.ok(result.ok && result.rideId !== undefined, result.message);
       const ride = (await client.getRides()).find((r) => r.id === result.rideId);
-      assert.ok(ride?.status === "open" && ride.stations[0]?.hasEntrance && ride.stations[0].hasExit);
+      assert.ok(ride?.status === "open");
+      if (name === "mouse") {
+        assert.ok(ride.stations[0]?.exit && ride.stations[1]?.entrance);
+        assert.equal(ride.stations[1].z - ride.stations[0].z, 32);
+        assert.equal(ride.operation?.objectIndex, item.rideItem?.objectIndex);
+      } else assert.ok(ride.stations[0]?.hasEntrance && ride.stations[0].hasExit);
       const entries = (await motor.actionsSince(mark)).filter((e) => e.ok);
+      if (view.snapshot.rules?.ridePrices === false) assert.ok(!entries.some(e => e.action === "ridesetprice"));
       const design = entries.findIndex((e) => e.action === "trackdesign");
       assert.equal(design >= 0, type === null);
       // A TD6 receipt already charges its nested track and hut actions.
@@ -56,7 +65,12 @@ for (const [name, scenario, type] of [
       const first = track[0]!.call;
       const receipt = type === null ? entries[design] : entries.find((e) => e.action === first.action);
       assert.ok(receipt);
-      for (const key of ["x", "y", "z", "direction"]) assert.equal(receipt.args[key], first.args[key], key);
+      for (const key of ["x", "y", "direction"]) assert.equal(receipt.args[key], first.args[key], key);
+      assert.equal(receipt.args.z, type === null ? payload.plan.baseZ : first.args.z);
+      if (name === "shuttle") {
+        assert.notEqual(receipt.args.z, first.args.z);
+        assert.equal(ride.operation?.mode, RideMode.REVERSE_INCLINE_LAUNCHED_SHUTTLE);
+      }
       if (type !== null) {
         const pieces = entries.filter((e) => e.action === first.action);
         assert.equal(pieces.length, track.length);

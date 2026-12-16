@@ -88,34 +88,38 @@ await withMotorSession(
   },
 );
 
-await withMotorSession(
-  {
-    agentId: "voucher",
-    agentName: "Voucher",
-    ipcPort: 21727,
-    hostPort: 11727,
-    userDir: "run/test-voucher",
-    scenario: "Infernal Views.SC6",
-  },
-  async (session) => {
-    const { motor, engine, client } = session;
-    const ride = (await client.getRides()).find((r) => r.status === "open" && r.classification === "ride");
-    assert.ok(ride);
-    requireNative(session);
-    const args = { type: AdCampaignType.ride_voucher, item: ride.id, duration: 2 };
-    const [quote] = (await client.queryBatch([{ action: "parkmarketing", args }])).results;
-    assert.ok(quote?.ok && quote.cost > 0);
-    const mark = await motor.actionMark();
-    const result = await engine.manageFinances({ adCampaign: "ride_voucher", rideId: ride.id, campaignWeeks: 2 });
-    await released(session);
-    assert.ok(result.ok, result.message);
-    const actions = await motor.actionsSince(mark);
-    console.log(actions);
-    assert.equal(actions.length, 1);
-    const [ad] = actions;
-    assert.ok(ad?.ok && ad.action === "parkmarketing");
-    assert.equal(ad.cost, quote.cost);
-    for (const [key, value] of Object.entries(args)) assert.equal(ad.args[key], value);
-    assert.equal(await motor.inspectWindow("new_campaign"), null);
-  },
-);
+for (const food of [false, true]) {
+  await withMotorSession(
+    {
+      agentId: "voucher",
+      agentName: "Voucher",
+      ipcPort: 21727,
+      hostPort: 11727,
+      userDir: "run/test-voucher",
+      scenario: food ? "Bumbly Bazaar.SC6" : "Infernal Views.SC6",
+    },
+    async (session) => {
+      const { motor, engine, client } = session;
+      // Bumbly Bazaar's stall #7 sells star fruit drink, product 44, last in its menu.
+      const ride = (await client.getRides()).find(r => r.status === "open" && (food ? r.id === 7 : r.classification === "ride"));
+      assert.ok(ride);
+      requireNative(session);
+      const adCampaign = food ? "food_voucher" : "ride_voucher";
+      const args = { type: AdCampaignType[adCampaign], item: food ? 44 : ride.id, duration: food ? 4 : 2 };
+      const [quote] = (await client.queryBatch([{ action: "parkmarketing", args }])).results;
+      assert.ok(quote?.ok && quote.cost > 0);
+      const mark = await motor.actionMark();
+      const result = await engine.manageFinances({ adCampaign, rideId: ride.id, campaignWeeks: args.duration });
+      await released(session);
+      assert.ok(result.ok, result.message);
+      const actions = await motor.actionsSince(mark);
+      console.log(actions);
+      assert.equal(actions.length, 1);
+      const [ad] = actions;
+      assert.ok(ad?.ok && ad.action === "parkmarketing");
+      assert.equal(ad.cost, quote.cost);
+      for (const [key, value] of Object.entries(args)) assert.equal(ad.args[key], value);
+      assert.equal(await motor.inspectWindow("new_campaign"), null);
+    },
+  );
+}

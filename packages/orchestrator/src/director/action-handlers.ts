@@ -1,6 +1,8 @@
+import { speedLevel } from "./clock.ts";
+import { staffCountError } from "./engine.ts";
 import { siteRecovery } from "./scenario.ts";
 import { COMPOSITIONS } from "../solver/scenery.ts";
-import type { AdCampaign, ResearchFocus } from "@neuro-coaster/protocol";
+import type { GameSpeed, AdCampaign, ResearchFocus } from "@neuro-coaster/protocol";
 import type {
   CoasterBuilderView,
   CoasterModeName,
@@ -48,7 +50,7 @@ import {
   ACTION_FURNISH_AREA,
   ACTION_GUEST_ACTION,
   ACTION_INSPECT_PARK, ACTION_STOP_WORK, ACTION_MANAGE_PATHS,
-  ACTION_OPEN_PARK, ACTION_MANAGE_LAND, ACTION_MANAGE_FINANCES,
+  ACTION_SET_GAME_SPEED, ACTION_OPEN_PARK, ACTION_MANAGE_LAND, ACTION_MANAGE_FINANCES,
   ACTION_MANAGE_STAFF,
   ACTION_PREVIEW_SITE,
   ACTION_RESOLVE_EVENT,
@@ -78,6 +80,7 @@ export type PreparedAction =
 /** The director services a handler may use. Implemented by `ParkDirector`. */
 export interface DirectorOps {
   readonly engine: DirectorEngine;
+  setSpeed(speed: GameSpeed | 0): Promise<ActionExecutionFeedback>;
   allowParkOpening(): boolean;
   chaosEnabled(): boolean;
   /** Last known world, refreshed only if there is none yet. */
@@ -95,7 +98,7 @@ export interface DirectorOps {
   report(feedback: ActionExecutionFeedback): Promise<void>;
   applyCoasterResult(feedback: CoasterDraftFeedback, kind: "update" | "finish"): Promise<void>;
   toast(message: string, title?: string): Promise<void>;
-  openMenu(category: BuildCategory, itemName: string, proposals: SiteProposal[]): Promise<void>;
+  openMenu(category: BuildCategory, itemName: string, proposals: SiteProposal[], keepRunning?: boolean): Promise<void>;
   /** Each `begin*` claims its target immediately and returns the work to run later. */
   beginCancel(menu: PlacementMenu): () => Promise<void>;
   beginBuild(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): () => Promise<void>;
@@ -110,7 +113,7 @@ export interface ActionHandler {
   /** Opt in only for stable targets with repeatable, side-effect-free preparation.
    * Menus, drafts, quotes and
    * changes that can invalidate another target require an empty queue. */
-  queueGroup?: "staff" | "rides" | "finances" | "guests" | "camera" | "gate";
+  queueGroup?: "clock" | "staff" | "rides" | "finances" | "guests" | "camera" | "gate";
   /**
    * Checks everything that can be checked up front. Arguments have already
    * been validated against `def.schema`, so they have the declared types.
@@ -272,7 +275,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
 
       return {
         ok: true,
-        message: `Scanning candidate sites for ${option?.label ?? "path expansion"}.`,
+        message: `Scanning candidate sites for ${option?.label ?? "path expansion"}. Wait for the site menu or scan result before another build.`,
         run: async () => {
           if (ops.menu()) {
             ops.tell("Skipped start_build: a placement menu is already open.");
@@ -291,7 +294,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
             await ops.report({ ok: false, message: `No valid build sites found for ${itemName}. Try a compact layout or manage_land survey for nearby options.` + (category.endsWith("_coaster") ? siteRecovery(latestWorld) : "") });
             return;
           }
-          await ops.openMenu(category, itemName, proposals);
+          await ops.openMenu(category, itemName, proposals, args.keep_running === true);
         },
       };
     },
@@ -373,7 +376,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
           ok: false,
           message: draft.isShuttle
             ? "Shuttle already complete. Call finish_coaster, tune_coaster, or undo_elements."
-            : "Circuit is already closed. Call finish_coaster, tune_coaster, apply_fix, or undo_elements.",
+            : "Circuit is already closed. Call finish_coaster, tune_coaster, or undo_elements.",
         };
       }
       const choice = args.choice as number;
@@ -606,15 +609,18 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   {
     def: ACTION_MANAGE_STAFF,
     queueGroup: "staff",
-    modes: MANAGE,
+    modes: [...MANAGE, ...COASTER],
     prepare(ops, args) {
       const action = args.action as StaffAction;
+      const count = args.count as number | undefined;
       const staffId = args.staff_id as number | undefined;
       const zoneId = args.zone_id as number | undefined;
+      const countError = staffCountError(action, count, zoneId);
+      if (countError) return { ok: false, message: countError };
       const rideId = args.ride_id as number | undefined;
       if (action === "dispatch_mechanic") {
-        if (rideId === undefined || staffId === undefined || zoneId !== undefined)
-          return { ok: false, message: "Supply ride_id and staff_id only for dispatch_mechanic." };
+        if (rideId === undefined || zoneId !== undefined)
+          return { ok: false, message: "Supply ride_id for dispatch_mechanic. Omit zone_id. Use staff_id to choose among mechanics." };
       } else if (rideId !== undefined) return { ok: false, message: "Only dispatch_mechanic takes ride_id." };
       if (action === "hire_cleanup" && staffId !== undefined) {
         return { ok: false, message: "Use clean_litter with staff_id to reuse a handyman." };
@@ -630,8 +636,9 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       if (action === "fire" && zoneId !== undefined) {
         return { ok: false, message: "zone_id can only be used when hiring staff." };
       }
-      return engineAction(ops, `Executing staff action ${action}.`, async () =>
-        ops.engine.manageStaff({ action, staffId, zoneId, ...(rideId !== undefined ? { rideId } : {}), world: await ops.world() }),
+      const message = count && count > 1 ? `Hiring ${count} handymen, then assigning routes.` : `Executing staff action ${action}.`;
+      return engineAction(ops, message, async () =>
+        ops.engine.manageStaff({ action, count, staffId, zoneId, ...(rideId !== undefined ? { rideId } : {}), world: await ops.world() }),
       );
     },
   },
@@ -652,6 +659,18 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         return { ok: false, message: "Use a valid zone_id with survey only." };
       const near = zone && { x: zone.centerX, y: zone.centerY };
       return engineAction(ops, "Land " + action + ".", () => ops.engine.manageLand!({ action, quote, cap, near }));
+    },
+  },
+
+  {
+    def: ACTION_SET_GAME_SPEED,
+    queueGroup: "clock",
+    modes: MANAGE,
+    prepare(ops, args) {
+      if (args.multiplier === 0) return engineAction(ops, "Pausing game.", () => ops.setSpeed(0));
+      const speed = speedLevel(args.multiplier as number);
+      if (!speed) return { ok: false, message: "Choose 1×, 2×, 4× or 8×." };
+      return engineAction(ops, "Changing game speed.", () => ops.setSpeed(speed));
     },
   },
 
@@ -679,14 +698,16 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     async prepare(ops, args) {
       const adCampaign = args.ad_campaign as AdCampaign | undefined;
       const rideId = args.ride_id as number | undefined;
-      const targeted = adCampaign === "ride_voucher" || adCampaign === "ride_ads";
+      const targeted = adCampaign === "ride_voucher" || adCampaign === "ride_ads" || adCampaign === "food_voucher";
       if (args.campaign_weeks !== undefined && !adCampaign)
-        return { ok: false, message: "Specify ad_campaign with campaign_weeks." };
+        return { ok: false, message: `Specify ad_campaign with campaign_weeks, e.g. {"ad_campaign":"park_ads","campaign_weeks":${args.campaign_weeks}}.` };
       if (targeted && rideId === undefined) {
-        return { ok: false, message: 'ride_id is required for ride_voucher or ride_ads.' };
+        return { ok: false, message: adCampaign === "food_voucher"
+          ? "Supply ride_id of an open food or drink stall. Inspect rides for IDs."
+          : `Supply ride_id for ${adCampaign}. Inspect rides for IDs.` };
       }
       if (rideId !== undefined && !targeted) {
-        return { ok: false, message: 'ride_id can only be used with ride_voucher or ride_ads.' };
+        return { ok: false, message: 'ride_id can only be used with ride_voucher, ride_ads or food_voucher.' };
       }
       if (targeted && rideId !== undefined) {
         const world = await ops.world();

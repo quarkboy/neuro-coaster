@@ -121,7 +121,7 @@ test("color themes resolve valid palettes, build appearance calls, and inject be
   assert.equal(themed.steps[2]?.call.args.value, RctColour.BRIGHT_PURPLE);
 });
 
-test("ParkDirector forwards color_theme on choose_site and finish_coaster without action churn", async () => {
+test("ParkDirector forwards color_theme on choose_site and finish_coaster with one round trip between catalogs", async () => {
   const srv = await MockNeuroServer.start();
   const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 50 });
   const engine = new StubDirectorEngine();
@@ -194,7 +194,10 @@ test("ParkDirector forwards color_theme on choose_site and finish_coaster withou
     const churn = srv.frames
       .slice(regIdx)
       .filter((f) => f.command === "actions/register" || f.command === "actions/unregister");
-    assert.deepEqual(churn, []);
+    assert.deepEqual(churn.map(f => f.command), ["actions/unregister", "actions/register", "actions/unregister", "actions/register"]);
+    const restored = (churn[3]!.data?.actions as { name: string }[]).map(a => a.name);
+    assert.ok(restored.includes("start_build") && restored.includes("choose_site"));
+    assert.ok(!restored.includes("inspect_park"));
   } finally {
     director.stop();
     neuro.close();
@@ -229,6 +232,24 @@ const simOk = (pieceCount: number): CoasterSimResult => ({
 const makeMockIpc = (): { client: IpcClient; executedActions: EngineActionCall[] } => {
   const executedActions: EngineActionCall[] = [];
   const client = {
+    getRideTracks: async () => ({
+      pieces: executedActions.filter(c => c.action === "trackplace").map(({ args }) => ({
+        ...args, rideId: args.ride, type: args.trackType, station: 0,
+      })),
+    }),
+    getRides: async () => {
+      const z = executedActions.find(c => c.action === "trackplace")?.args.z;
+      if (z === undefined) return [];
+      const station: Record<string, unknown> = { stationIndex: 0 };
+      for (const { action, args } of executedActions) {
+        const kind = args.isExit ? "exit" : "entrance";
+        if (action === "rideentranceexitremove") delete station[kind];
+        if (action === "rideentranceexitplace") {
+          station[kind] = { x: args.x, y: args.y, z, direction: args.direction };
+        }
+      }
+      return [{ id: 77, name: "Test coaster", stations: [station] }];
+    },
     coasterCapabilities: async () => ({ available: true, version: 1 }),
     coasterSimulate: async (req: { pieces: unknown[] }) => simOk(req.pieces.length),
     coasterExportTd6: async () => ({ ok: false, error: "disabled" }),
@@ -894,4 +915,21 @@ test("a failed automatic closure rolls back its prefix and can finish on retry",
   const retried = await start.session.finish(finish);
   assert.ok(retried.ok, retried.message);
   assert.equal(retried.rideId, 77);
+});
+
+test("missing station track blocks finishing before any doorway or status action", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  const start = await CoasterDraftSession.start(deps, site);
+  assert.ok(start.ok);
+  const added = await start.session.addElement(start.view.options[0]!.choice);
+  assert.ok(added.ok && added.draft?.canCloseNow);
+  const tracks = deps.client.getRideTracks.bind(deps.client);
+  deps.client.getRideTracks = async () => ({ pieces: (await tracks()).pieces.slice(1) });
+  const mark = executedActions.length;
+  const result = await start.session.finish({ name: "Incomplete", openImmediately: true });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /Station track is missing/);
+  assert.ok(result.draft);
+  assert.ok(!executedActions.slice(mark).some(c =>
+    ["rideentranceexitplace", "footpathplace", "ridesetstatus"].includes(c.action)));
 });

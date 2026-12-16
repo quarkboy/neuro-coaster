@@ -1,3 +1,7 @@
+import { SavedDesignMisses } from "./coaster-discovery.ts";
+import { repairPrompt } from "./live/diversions.ts";
+import { COST_MARGIN } from "./build-executor.ts";
+import { formatDollars } from "./currency.ts";
 import { clearForBuild, clearingLabel } from "./live/vegetation.ts";
 import { countZoneBuildableTiles } from "../solver/terraform.ts";
 import { CoasterTestWatch } from "./scenario.ts";
@@ -6,11 +10,13 @@ import { serviceRide, type ServiceRequest } from "./live/service.ts";
 import { LandDesk, type LandRequest } from "./live/land.ts";
 
 import { pathWarning, listPaths, managePaths, type PathHistory } from "./live/paths.ts";
+import { requestPatrols } from "./live/patrols.ts";
+import { assistHotspot } from "./live/cleanup.ts";
 import { ParkWork } from "./live/work.ts";
 import { CleaningHistory } from "../world/cleaning-history.ts";
 import { cleaningGraph, cleaningCoverage, litterAccess } from "../world/handyman.ts";
 import { RideDraft } from "./live/ride-draft.ts";
-import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
+import type { GameSpeed, HudStateParams, ZoneSummary } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { CoasterTuneOptions } from "../coaster/index.ts";
 import type { Stage } from "../stage/stage.ts";
@@ -69,6 +75,7 @@ export interface LiveDirectorEngineOptions {
  */
 export class LiveDirectorEngine implements DirectorEngine {
   readonly work = new ParkWork();
+  private readonly savedDesignMisses = new SavedDesignMisses();
   private readonly cleaningHistory = new CleaningHistory();
   private readonly ctx: LiveContext;
   private rideDraft?: RideDraft;
@@ -99,6 +106,14 @@ export class LiveDirectorEngine implements DirectorEngine {
     this.coaster = new CoasterDrafts(this.ctx, options.savedTracksDir);
   }
 
+  maintainPatrols() {
+    return this.ctx.scenes.scene("patrol zones", () => management.rebalanceStaffPatrolZones(this.ctx));
+  }
+
+  assistHotspot(workerId: number, zone: ZoneSummary) {
+    return this.ctx.scenes.scene("temporary cleanup", () => assistHotspot(this.ctx, workerId, zone));
+  }
+
   async refreshWorld(): Promise<DirectorWorldView> {
     const { client, world, catalog } = this.ctx;
     const atStart = this.constructionRideId;
@@ -127,7 +142,7 @@ export class LiveDirectorEngine implements DirectorEngine {
       research,
       analysis,
       constructionRideId,
-      operations: this.rideWatch.report(grid, rides.filter(r => r.id !== constructionRideId), snapshot),
+      operations: this.rideWatch.report(grid, rides.filter(r => r.id !== constructionRideId), snapshot, staff),
       pathWarning: pathWarning(this.pathHistory, grid, snapshot.parkName, snapshot.date.ticksElapsed, guests),
       sanitation: this.cleaningHistory.report(snapshot.parkName, snapshot.date.ticksElapsed, guests, staff, analysis.zones),
       litterAccess: litterAccess(grid, guests, analysis.zones),
@@ -151,6 +166,15 @@ export class LiveDirectorEngine implements DirectorEngine {
     opts?: { syncWithRideId?: number; preferTunnels?: boolean },
   ): Promise<{ itemName: string; proposals: SiteProposal[]; feedback?: string }> {
     const result = await proposeSites(this.ctx, category, option, world, opts);
+    if (category === "prebuilt_coaster" && this.savedDesignMisses.observe(
+      world.snapshot.parkName, world.snapshot.date.ticksElapsed, !!result.noFit,
+    )) {
+      const options = await this.listBuildCatalog("custom_coaster", world);
+      if (options.length) {
+        result.feedback = (result.feedback ?? `No valid build sites found for ${result.itemName}.`) +
+          ' Another option is start_build(category="custom_coaster"). Pick a station and route suggested sections around obstacles.';
+      }
+    }
     if (result.proposals.length > 0) {
       this.releasePlacementHold ??= this.ctx.stage.hold("placement menu", "waiting");
       if (typeof this.ctx.client.reserveSite === "function") {
@@ -201,6 +225,12 @@ export class LiveDirectorEngine implements DirectorEngine {
 
   private async buildSite(menu: PlacementMenu, proposal: SiteProposal, opts: CommitSiteOptions): Promise<CommitSiteFeedback> {
     const payload = payloadOf(proposal);
+    if (menu.category === "prebuilt_coaster" && proposal.cost > 0) {
+      const { cash, attendance } = await this.ctx.client.getSnapshot();
+      if (!attendance?.noMoney && proposal.cost + COST_MARGIN > cash) {
+        return { ok: false, message: `Need ~${formatDollars(proposal.cost + COST_MARGIN)} with margin for ${menu.itemName}, have ${formatDollars(cash)}.` };
+      }
+    }
     if (payload.clearance) {
       const reason = await clearForBuild(this.ctx,payload.clearance,payload.revision,proposal.tiles);
       if (reason) return {ok:false,message:reason};
@@ -223,7 +253,7 @@ export class LiveDirectorEngine implements DirectorEngine {
   async editRideDraft(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback> {
     if (!this.rideDraft) return {ok:false,message:"No active ride draft."};
     const feedback = await this.rideDraft.edit(stepId,move,name);
-    if (feedback.ok && feedback.rideId !== undefined) feedback.message += await management.rebalanceStaffPatrolZones(this.ctx);
+    if (feedback.ok && feedback.rideId !== undefined) feedback.message += await requestPatrols(this.ctx);
     if (!feedback.rideDraft) this.rideDraft = undefined;
     return feedback;
   }
@@ -270,6 +300,8 @@ export class LiveDirectorEngine implements DirectorEngine {
     return listPaths(this.ctx, this.pathHistory);
   }
 
+  repairPrompt() { return repairPrompt(this.ctx); }
+
   managePaths(action: "close" | "reopen" | "remove" | "reconnect", id: string) {
     return this.ctx.scenes.scene("paths", () => managePaths(this.ctx, action, id, this.pathHistory));
   }
@@ -294,7 +326,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     return management.setGameSpeed(this.ctx, speed);
   }
 
-  setPaused(paused: boolean): Promise<ActionExecutionFeedback> {
+  setPaused(paused: boolean): Promise<ActionExecutionFeedback & { changed: boolean }> {
     return management.setPaused(this.ctx, paused);
   }
 

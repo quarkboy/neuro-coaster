@@ -140,8 +140,8 @@ Opened by: Always on screen.
 
 | Key | Control | Page | Widget | Role | Game action | Neuro | Used by us | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `pause` | Pause |  | toggle | setting | `pausetoggle` |  |  | Streamer console only. |
-| `fastforward` | Game speed |  | dropdown | setting | `gamesetspeed` |  |  | Streamer console only. |
+| `pause` | Pause |  | toggle | setting | `pausetoggle` |  |  | Console, SDK clock and draft auto-pause. |
+| `fastforward` | Game speed |  | dropdown | setting | `gamesetspeed` |  |  | Console, SDK clock and temporary maintenance slowdown. |
 | `file_menu` | File menu (load, save, options, quit) |  | dropdown | nav |  |  |  |  |
 | `mute` | Mute |  | toggle | view |  |  |  |  |
 | `zoom_out` | Zoom out |  | button | view |  |  |  |  |
@@ -355,7 +355,7 @@ Opened by: A row of the staff list, or a click on the person in the park. The ga
 | `tab_2` | Orders tab |  | tab | nav |  |  |  |  |
 | `tab_3` | Statistics tab |  | tab | nav |  |  |  |  |
 | `pickup` | Pick up and put down somewhere else | Overview | button | tool | `peeppickup` | manage_staff.action=clean_litter\|hire_cleanup |  |  |
-| `patrol` | Set or clear the patrol area | Overview | dropdown | tool | `staffsetpatrolarea` | manage_staff.action=assign_patrol, expand_patrol, clear_patrol, auto_patrol | Paints and erases with square brushes and narrow connecting strokes. |  |
+| `patrol` | Set or clear the patrol area | Overview | dropdown | tool | `staffsetpatrolarea` | manage_staff.action=assign_patrol, expand_patrol, clear_patrol, auto_patrol | Paints and erases with square brushes and connecting strokes. Clears a whole patrol from the staff dropdown. |  |
 | `rename` | Rename | Overview | button | setting | `staffsetname` |  |  |  |
 | `locate` | Locate | Overview | button | view |  |  |  |  |
 | `fire` | Fire | Overview | button | setting | `stafffire` | manage_staff.action=fire |  |  |
@@ -416,7 +416,7 @@ Opened by: A campaign button on the Marketing page of Finances.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `close` | Close box |  | button | nav |  |  |  |  |
 | `ride` | Which ride or which item the campaign is for (current choice) |  | dropdown | view |  |  |  |  |
-| `ride_dropdown` | Which ride or which item the campaign is for |  | dropdown | setting | `parkmarketing` | manage_finances.ad_campaign=ride_voucher or ride_ads (ride_id) |  |  |
+| `ride_dropdown` | Which ride or which item the campaign is for |  | dropdown | setting | `parkmarketing` | manage_finances.ad_campaign=ride_voucher, ride_ads or food_voucher (ride_id) |  |  |
 | `weeks` | Length in weeks (2 to 12) |  | spinner | setting | `parkmarketing` | manage_finances.campaign_weeks (2 to 6) |  |  |
 | `weeks_increase` | Length in weeks (2 to 12) + |  | button | setting | `parkmarketing` | manage_finances.campaign_weeks (2 to 6) |  |  |
 | `weeks_decrease` | Length in weeks (2 to 12) - |  | button | setting | `parkmarketing` | manage_finances.campaign_weeks (2 to 6) |  |  |

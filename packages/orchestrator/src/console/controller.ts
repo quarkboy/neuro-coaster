@@ -51,6 +51,8 @@ export interface AgentCrisisSnapshot {
 }
 
 export interface AgentConsoleState {
+  actionTimings: ReturnType<ParkDirector["getActionTimings"]>;
+  tokenUsage: ReturnType<ParkDirector["getTokenUsage"]>;
   id: string;
   name: string;
   accent: string;
@@ -407,6 +409,8 @@ export class SessionController implements ConsoleBackend {
         name: agent.name,
         accent: agent.accent,
         connected: agent.neuro.isConnected(),
+        actionTimings: agent.director.getActionTimings().slice(0, 16),
+        tokenUsage: agent.director.getTokenUsage(),
         mode: agent.director.getMode(),
         chaosEnabled: agentSettings.chaosEnabled,
         autoPauseOnModal: agentSettings.autoPauseOnModal,
@@ -605,17 +609,16 @@ export class SessionController implements ConsoleBackend {
       case "open_park":
         return director.runOperatorAction("Open park", (engine) => engine.setParkOpen(true));
       case "toggle_pause":
-        return director.runOperatorAction("Pause", (engine, world) => engine.setPaused(!world.snapshot.paused));
+        return director.operatorPause();
       case "set_paused":
-        return director.runOperatorAction(cmd.paused ? "Pause" : "Resume", (engine) =>
-          engine.setPaused(Boolean(cmd.paused)),
-        );
+        return director.operatorPause(Boolean(cmd.paused));
       case "set_speed": {
         if (!isGameSpeed(cmd.speed)) {
           return { ok: false, message: "Invalid game speed (expected 1..4)." };
         }
-        await this.settings.update({ gameSpeed: cmd.speed });
-        return director.runOperatorAction("Game speed", (engine) => engine.setGameSpeed(cmd.speed));
+        const result = await director.runOperatorAction("Game speed", engine => engine.setGameSpeed(cmd.speed));
+        if (result.ok) await this.settings.update({ gameSpeed: cmd.speed }, "speed_override");
+        return result;
       }
       default:
         return { ok: false, message: "Unknown override command." };

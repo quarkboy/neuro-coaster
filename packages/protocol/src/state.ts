@@ -162,6 +162,7 @@ export interface RideSummary {
     maxWait: number;
   };
   lengthMetres?: number;
+  indestructibleTrack?: boolean;
   brokenDown?: boolean;
   crashed?: boolean;
   owner?: EditActor;

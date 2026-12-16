@@ -1,5 +1,7 @@
 import type { CoasterRideSpec, LoadedObjectSummary, TrackSegmentInfo } from "@neuro-coaster/protocol";
 import { resolveFootpathStyle } from "./footpath-style.ts";
+import type { BuildMenuOption } from "../presenter.ts";
+import type { BuildCategory } from "../schemas.ts";
 import type { IpcClient } from "../../bridge/ipc-client.ts";
 import type { FootpathStyleConfig } from "../../solver/pathfinder.ts";
 import { scanTd6Directory, type ParsedTd6 } from "../../solver/td6.ts";
@@ -17,12 +19,26 @@ export interface StaticCatalog {
 export class EngineCatalog {
   private readonly client: IpcClient;
   private readonly tracksDir: string;
+  private readonly numbers = new Map<BuildCategory, Map<string, number>>();
   private loading: Promise<StaticCatalog> | null = null;
   private readonly coasterSpecs = new Map<string, CoasterRideSpec | null>();
 
   constructor(client: IpcClient, tracksDir: string) {
     this.client = client;
     this.tracksDir = tracksDir;
+  }
+
+  /** Refresh availability and labels on every query, but never recycle a number. */
+  numberOptions(category: BuildCategory, current: BuildMenuOption[]): BuildMenuOption[] {
+    const ids = this.numbers.get(category) ?? new Map<string, number>();
+    this.numbers.set(category, ids);
+    return current.map(option => {
+      const ride = option.rideItem;
+      const key = JSON.stringify([ride?.rideType, ride?.identifier, ride?.objectIndex, option.td6Name, option.layoutName]);
+      const number = ids.get(key) ?? ids.size + 1;
+      ids.set(key, number);
+      return { ...option, number };
+    }).sort((a, b) => a.number - b.number);
   }
 
   /** The game can unlock or restrict individual objects during play. */

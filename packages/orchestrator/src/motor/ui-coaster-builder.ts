@@ -10,6 +10,7 @@ import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { BuildStep } from "../solver/build-plan.ts";
 import type { BuildStepContext } from "../stage/stage.ts";
 import { slidePieces } from "../solver/ride-design.ts";
+import { hutTarget } from "./build-tools.ts";
 import { ConstructionView } from "./construction-view.ts";
 import { UiBuild } from "./ui-builder.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
@@ -35,6 +36,7 @@ type PieceControl =
 
 const NORMAL_PIECE_CONTROLS: Readonly<Record<number, { dirKey: string; slopeKey: string; bankKey: string }>> = {
   [TrackElemType.FLAT]: { dirKey: "straight", slopeKey: "level", bankKey: "bank_straight" },
+  [TrackElemType.REVERSE_FREEFALL_SLOPE]: { dirKey: "straight", slopeKey: "slope_up", bankKey: "bank_straight" },
   [TrackElemType.UP_90]: { dirKey: "straight", slopeKey: "slope_up_vertical", bankKey: "bank_straight" },
   [TrackElemType.UP_60_TO_UP_90]: { dirKey: "straight", slopeKey: "slope_up_vertical", bankKey: "bank_straight" },
   [TrackElemType.UP_90_TO_UP_60]: { dirKey: "straight", slopeKey: "slope_up_steep", bankKey: "bank_straight" },
@@ -664,11 +666,17 @@ export class UiCoasterBuilder {
     const y = num(args.y);
     const z = num(args.z);
     const trackType = num(args.trackType);
-    const rideId = num(args.ride) ?? this.activeRideId ?? (await op.engine.uiState())?.construction?.ride;
-    if (x === undefined || y === undefined || z === undefined || rideId === undefined || rideId < 0) return null;
+    const head = step.undoHead;
+    if (!head || x === undefined || y === undefined || z === undefined) return null;
 
-    await this.ensureOpen(rideId, signal);
+    await this.ensureOpen(head.rideId, signal);
     await view.ensure(signal);
+    // Reopening a closed loop can select a station piece. Demolish acts
+    // on that selection, regardless of which tile the camera is showing.
+    // Fall back to the exact trackremove call unless the head is verified.
+    const con = (await op.engine.uiState())?.construction;
+    if (con?.ride !== head.rideId || con.state !== "front" ||
+        !previewHeadMatches(con.preview, head.x, head.y, head.z, head.direction & 3)) return null;
     if (!(await op.clickable("ride_construction", undefined, "demolish"))) return null;
 
     await op.choreographer.frameWorld({ x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z }, signal);
@@ -694,8 +702,9 @@ export class UiCoasterBuilder {
     const x = num(args.x);
     const y = num(args.y);
     const z = step.z;
+    const direction = num(args.direction);
     const isExit = args.isExit === true;
-    if (rideId === undefined || rideId === null || x === undefined || y === undefined || z === undefined) return null;
+    if (direction === undefined || rideId === undefined || rideId === null || x === undefined || y === undefined || z === undefined) return null;
 
     await this.ensureOpen(rideId, signal);
     const key = isExit ? "exit" : "entrance";
@@ -713,17 +722,27 @@ export class UiCoasterBuilder {
 
     await op.engine.setPlacement(z);
     try {
-      const target = { x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z };
-      const sight = await op.sight.sight(target, signal, { strict: false, reach: 16 });
+      const target = hutTarget(x, y, z, direction);
+      // Offset searches can cross the station at low zoom and place a
+      // valid door on the opposite bank. Rotate instead of shifting the aim.
+      const sight = await op.sight.sight(target, signal);
       if (!sight.clear) return null;
       const mark = await op.engine.actionMark();
-      await op.clickAt(sight.at, signal);
+      await op.clickAt(sight.at, signal, async () => {
+        const ride = (await this.client.getRides()).find(r => r.id === rideId);
+        const station = ride?.stations.find(s => (s.stationIndex ?? 0) === args.station);
+        const preview = station?.[key];
+        return !!station && (!preview || (preview.x === x && preview.y === y && preview.z === z &&
+          preview.direction === direction));
+      });
       const entry = await op.awaitAction(
         mark,
         "rideentranceexitplace",
         signal,
         (e) =>
           num(e.args.ride) === rideId &&
+          num(e.args.station) === num(args.station) &&
+          num(e.args.direction) === direction &&
           num(e.args.x) === x &&
           num(e.args.y) === y &&
           (e.args.isExit === true) === isExit,

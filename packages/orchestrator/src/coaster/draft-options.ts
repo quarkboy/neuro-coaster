@@ -1,5 +1,7 @@
+import { specialLayouts, usesSpecialLayout } from "./special-layouts.ts";
 import {
   CLEARANCE_Z,
+  LAND_STEP_Z,
   dirDelta,
   worldToTile,
   type CoasterSimPieceInput,
@@ -8,7 +10,7 @@ import {
   type GuestHeatCell,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
-import { formatRatingsShort, optionMessages, simWarningLabel } from "./messages.ts";
+import { formatRatingsShort, optionMessages, returnAdvice, simWarningLabel } from "./messages.ts";
 import type { PieceTile, TrackHead } from "../solver/track-walker.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
 import {
@@ -20,8 +22,6 @@ import {
 import {
   addOccupiedSpans,
   getSupportedMacroElements,
-  IMPULSE_SPIKES,
-  isImpulseShuttle,
   isTrackFootprintClear,
   walkMacroElement,
   type MacroCategory,
@@ -32,7 +32,7 @@ import {
 } from "./catalog.ts";
 import { computePieceTimeline, findDuelingNearMisses, planTwinCoasterTrack, type TrackTimedPoint } from "./dueling.ts";
 import { tunnelCandidates, tunnelDescription } from "./tunnels.ts";
-import { rankMacroCandidates } from "./ranking.ts";
+import { rankMacroCandidates, returnScore } from "./ranking.ts";
 import { canCloseCircuit, findReturnToStationPath, type ReturnRouteResult } from "./router.ts";
 import type { CustomCoasterStationSite } from "./station-sites.ts";
 import { toMacroSpecs, type DraftHistory } from "./draft-history.ts";
@@ -82,7 +82,7 @@ const MIN_SECTIONS_TO_CLOSE = 2;
 const DUEL_STAR_SCORE = 80;
 /** World Z units to feet, as the game displays heights. */
 export function zToFeet(z: number): number {
-  return Math.round((z / 8) * 5);
+  return Math.round((z / 8) * 0.75 / 0.3048);
 }
 
 function projection(sim: CoasterSimResult) {
@@ -128,11 +128,11 @@ export class DraftOptions {
   private get pieces() { return this.ctx.history.pieces; }
   private get userSections() { return this.ctx.history.sections.length - 1; }
 
-  async menu(grid: TileGrid, headSpeedMph: number, closeRoute: ValidatedReturn | null) {
+  async menu(grid: TileGrid, current: CoasterSimResult, closeRoute: ValidatedReturn | null) {
     if (this.ctx.history.isClosed) return [];
-    const options = isImpulseShuttle(this.spec)
-      ? await this.buildShuttleOptions(grid)
-      : await this.buildMacroOptions(grid, headSpeedMph);
+    const options = usesSpecialLayout(this.spec)
+      ? await this.buildSpecialOptions(grid)
+      : await this.buildMacroOptions(grid, current);
     const close = closeRoute && this.buildCloseOption(closeRoute.route, closeRoute.sim, closeRoute.tunnel);
     if (close) options.push(close);
     return options.map((option, i) => ({ ...option, choice: i + 1 }));
@@ -142,16 +142,16 @@ export class DraftOptions {
     return { allowChainClimb: true, maxHeightAboveGroundZ: this.ctx.clearanceOpts.maxHeightAboveGroundZ };
   }
 
-  private async buildShuttleOptions(grid: TileGrid): Promise<CoasterElementOption[]> {
+  private async buildSpecialOptions(grid: TileGrid): Promise<CoasterElementOption[]> {
     const options: CoasterElementOption[] = [];
-    for (const macro of IMPULSE_SPIKES) {
+    for (const macro of specialLayouts(this.spec)) {
       const walk = walkMacroElement(this.head, macro, this.ctx.segmentsByType);
       if (!walk || !isTrackFootprintClear(grid, walk.tiles, this.ctx.occupiedSpans, this.ctx.clearanceOpts)) continue;
       const sim = await this.ctx.simulate([...this.pieces, ...walk.pieces]);
       // Reaching the open end means a launch over the top, not a successful test.
       if (!shuttleReturned(sim)) continue;
       options.push({
-        choice: 0, kind: "macro", category: "lift", macroId: macro.id, label: macro.label,
+        choice: 0, kind: "macro", category: macro.category, macroId: macro.id, label: macro.label,
         projected: projection(sim),
         preview: formatRatingsShort(sim.ratings) || "Returned to station",
         pieces: walk.pieces, macroSpecs: macro.pieces, nextHead: walk.next,
@@ -207,7 +207,8 @@ export class DraftOptions {
    * way back to the station, and has been simulated on the end of the track.
    * Starred ones lead, except straight out of the station, where a lift does.
    */
-  private async buildMacroOptions(grid: TileGrid, headSpeedMph: number): Promise<CoasterElementOption[]> {
+  private async buildMacroOptions(grid: TileGrid, current: CoasterSimResult): Promise<CoasterElementOption[]> {
+    const { headSpeedMph } = current;
     const around = await this.ctx.surroundings();
     const draftAsTrack: RideTrackPieceInfo[] = this.pieces.map((p, idx) => ({
       rideId: this.ctx.rideId,
@@ -235,12 +236,15 @@ export class DraftOptions {
       headHeightRelZ: this.head.z - this.origin.z,
     });
 
-    const found: Array<{ option: CoasterElementOption; starScore: number }> = [];
+    const found: Array<{ option: CoasterElementOption; starScore: number; homeward?: boolean; longDrop?: boolean; badge?: string }> = [];
     const seenSigs = new Set<string>();
     const last = this.pieces.at(-1)!;
     const inside = last.z < (grid.get(worldToTile(last.x), worldToTile(last.y))?.surfaceZ ?? 0);
-    const eligible = ranked.filter(m => this.spec.flags.poweredTrains || !m.minEntrySpeedMph ||
-      headSpeedMph >= m.minEntrySpeedMph);
+    const eligible = ranked.filter(m => {
+      // Avoid spending three extra route searches near ground level.
+      if (m.id.startsWith("drop_gentle_long_") && this.head.z - this.origin.z < (m.pieces.length - 1) * LAND_STEP_Z) return false;
+      return this.spec.flags.poweredTrains || !m.minEntrySpeedMph || headSpeedMph >= m.minEntrySpeedMph;
+    });
     const tunnels = this.userSections ? tunnelCandidates(
       grid, this.head, inside, eligible, this.ctx.segmentsByType, this.ctx.occupiedSpans, this.ctx.clearanceOpts,
     ) : [];
@@ -253,39 +257,67 @@ export class DraftOptions {
       tunnels.sort((a, b) => Number(b.macro.id === hint.crossingId) - Number(a.macro.id === hint.crossingId));
     }
     let featuredSignature: string | undefined;
+    // Try homeward elements before the simulator budget fills. Only one
+    // gets a reserved slot, and the normal menu remains available on failure.
+    const homeward = current.requirementsMet && current.reachedEnd && this.userSections > 0
+      ? eligible.flatMap(macro => {
+          const walk = walkMacroElement(this.head, macro, this.ctx.segmentsByType);
+          if (!walk) return [];
+          const score = returnScore(this.head, this.origin, walk);
+          return score > 0 ? [{ macro, walk, score }] : [];
+        }).sort((a, b) => b.score - a.score)
+      : [];
+    let offeredLongDrop = false;
+    let homeSignature: string | undefined;
+    const checkedHome = new Set<string>();
     const candidates = [
-      ...tunnels.map(walk => ({ macro: walk.macro, suggestion: walk })),
-      ...eligible.map(macro => ({ macro, suggestion: null })),
+      ...homeward.map(({ macro, walk }) => ({ macro, suggestion: null, homeWalk: walk })),
+      ...tunnels.map(walk => ({ macro: walk.macro, suggestion: walk, homeWalk: null })),
+      ...eligible.map(macro => ({ macro, suggestion: null, homeWalk: null })),
     ];
-    for (const { macro, suggestion } of candidates) {
+    for (const { macro, suggestion, homeWalk } of candidates) {
       if (found.length >= MAX_MACRO_OPTIONS) break;
+      const longDrop = macro.id.startsWith("drop_gentle_long_");
+      if (longDrop && offeredLongDrop) continue;
+      if (homeWalk && homeSignature) continue;
+      if (checkedHome.has(macro.id)) continue;
+      if (homeWalk) checkedHome.add(macro.id);
       if (suggestion && featuredSignature) continue;
       const sig = macro.pieces.map(p => p.type).join(",");
-      if (sig === featuredSignature) continue;
-      const walked = suggestion ?? walkMacroElement(this.head, macro, this.ctx.segmentsByType);
+      if (sig === featuredSignature || sig === homeSignature) continue;
+      const walked = homeWalk ?? suggestion ?? walkMacroElement(this.head, macro, this.ctx.segmentsByType);
       if (!walked || !this.fitsAndCanStillClose(grid, walked)) continue;
 
       const pieces = [...this.pieces, ...walked.pieces];
       const sim = await this.ctx.simulate(pieces);
       if (!sim.ok || sim.placementError) continue;
 
-      const star = this.starFor(walked, pieces, sim, attractors);
+      const star = sim.reachedEnd && !sim.stalled && !sim.crashed ? this.starFor(walked, pieces, sim, attractors) : null;
       const relHeightFt = zToFeet(walked.next.z - this.origin.z);
       const warning = simWarningLabel(sim);
       if (suggestion && warning) continue;
+      if (longDrop && (warning || !sim.reachedEnd)) continue;
+      if (homeWalk && (sim.stalled || sim.crashed || sim.stationOverspeed || sim.maxLateralG > 2.8 ||
+        (!sim.reachedEnd && !sim.completedCircuit))) continue;
       const tunnel = tunnelDescription(grid, walked.tiles, inside);
       const leadsToTunnel = !this.userSections && hint?.starterId === macro.id && !warning;
-      const label = leadsToTunnel ? `${macro.label} · toward tunnel`
-        : tunnel ? `${tunnel.label}${tunnel.crossing ? " " + tunnel.crossing : ""} — ${macro.label}` : macro.label;
+      const delta = zToFeet(walked.dZ);
+      const name = delta ? `${macro.label} (${delta > 0 ? "+" : ""}${delta}ft)` : macro.label;
+      const label = leadsToTunnel ? `${name} · toward tunnel`
+        : tunnel ? `${tunnel.label}${tunnel.crossing ? " " + tunnel.crossing : ""} — ${name}` : name;
+      if (longDrop) offeredLongDrop = true;
       if (suggestion) featuredSignature = sig;
       seenSigs.add(sig);
       found.push({
+        homeward: !!homeWalk,
+        longDrop,
+        badge: homeWalk ? undefined : star?.badge,
         starScore: Math.max(star?.score ?? 0, suggestion ? 60 : 0),
         option: {
           choice: 0,
           kind: "macro",
           macroId: macro.id,
-          label: star ? optionMessages.starred(star.badge, label) : suggestion ? `★ ${label}` : label,
+          label: homeWalk ? `Back toward station — ${label}` : suggestion && !star ? `★ ${label}` : label,
           category: macro.category,
           preview: optionMessages.macroPreview({
             exitSpeedMph: sim.headSpeedMph,
@@ -298,6 +330,7 @@ export class DraftOptions {
           nextHead: walked.next,
         },
       });
+      if (homeWalk) homeSignature = sig;
     }
 
     if (this.userSections >= 1) {
@@ -339,10 +372,18 @@ export class DraftOptions {
           },
         });
       }
-      found.sort((a, b) => b.starScore - a.starScore);
+      // Keep a viable long descent available even in scenery-rich parks.
+      found.sort((a, b) => Number(!!b.homeward) - Number(!!a.homeward) ||
+        Number(!!b.longDrop) - Number(!!a.longDrop) || b.starScore - a.starScore);
     }
 
-    const macroOpts = found.slice(0, MAX_MACRO_OPTIONS).map((f) => f.option);
+    const selected = found.slice(0, MAX_MACRO_OPTIONS);
+    // Repeated scenery bonuses carry no decision information.
+    const comparable = selected.filter(f => !f.option.warning && !f.homeward);
+    const common = comparable.length > 1 && comparable.every(f => f.badge === comparable[0].badge)
+      ? comparable[0].badge : undefined;
+    const macroOpts = selected.map(({ option, badge }) => badge && badge !== common
+      ? { ...option, label: optionMessages.starred(badge, option.label) } : option);
 
     const partner = this.ctx.syncPartner;
     if (this.userSections === 0 && partner?.pieces) {
@@ -433,7 +474,8 @@ export class DraftOptions {
     return {
       choice: 0,
       kind: "close_circuit",
-      label: optionMessages.closeCircuit(route.pieces.length, route.hasBrakeRun) + (tunnel ? " · tunnel" + (tunnel.crossing ? " " + tunnel.crossing : "") : ""),
+      label: optionMessages.closeCircuit(route.pieces.length, route.hasBrakeRun) + (tunnel ? " · tunnel" + (tunnel.crossing ? " " + tunnel.crossing : "") : "")
+        + returnAdvice(route.pieces, this.pieces.length),
       category: "close",
       preview:
         formatRatingsShort(sim.ratings) ||

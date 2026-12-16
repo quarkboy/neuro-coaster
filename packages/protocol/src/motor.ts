@@ -427,6 +427,8 @@ export interface MotorLocateResult {
 }
 
 export interface MotorPickParams extends ScreenXY {
+  /** Query the path/terrain under a pickup tool sample, 16px below the pointer. */
+  peepDrop?: boolean;
   /** Also report guests and staff. Off by default: the construction tools click through them. */
   entities?: boolean;
 }

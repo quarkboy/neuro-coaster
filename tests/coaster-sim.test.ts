@@ -63,7 +63,7 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
       ipcPort,
       hostPort,
     });
-    await client.connect();
+    await client.connect(160);
 
     // 1. Capabilities + ride spec
     const caps = await client.coasterCapabilities();
@@ -134,6 +134,42 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
     });
     assert.equal(partialRes.ok, true, partialRes.error);
     assert.equal(partialRes.completedCircuit, false);
+    assert.equal(partialRes.requirementsMet, false);
+    // Crazy Castle's Corkscrew has drop, speed and G requirements but no length minimum.
+    const corkscrew = specCandidates.find(c => c.spec.rideType === 19);
+    assert.ok(corkscrew);
+    const hill = (count: number) => [
+      { type: ELEM.FLAT_TO_UP_25, hasChain: true },
+      ...Array.from({ length: count }, () => ({ type: ELEM.UP_25, hasChain: true })),
+      { type: ELEM.UP_25_TO_FLAT, hasChain: true },
+      { type: ELEM.FLAT_TO_DOWN_25 },
+      ...Array.from({ length: count }, () => ({ type: ELEM.DOWN_25 })),
+      { type: ELEM.DOWN_25_TO_FLAT }, { type: ELEM.FLAT },
+    ];
+    for (const ready of [false, true]) {
+      const track = [...partialTrack.slice(0, 3), ...hill(9), ...(ready ? hill(2) : [])];
+      const run = await client.coasterSimulate({
+        rideType: corkscrew.spec.rideType, rideObject: corkscrew.obj.index,
+        pieces: buildPieces(track, segMap, { x: tileToWorld(30), y: tileToWorld(40), z: 224, direction: 2 }),
+        includeParkTerrain: false, ignoreClearance: true,
+      });
+      assert.ok(run.reachedEnd, run.error);
+      assert.equal(run.requirementsMet, ready, JSON.stringify({ ...run, pieceStats: undefined }));
+    }
+    // The second, deeper descent must register at the open end, without
+    // making the player spend another choice adding a flat.
+    const drops = [...partialTrack.slice(0, 3), ...hill(2), ...hill(7)];
+    const measure = (track: typeof drops) => client.coasterSimulate({
+      rideType: corkscrew.spec.rideType, rideObject: corkscrew.obj.index,
+      pieces: buildPieces(track, segMap, { x: tileToWorld(30), y: tileToWorld(40), z: 224, direction: 2 }),
+      includeParkTerrain: false, ignoreClearance: true,
+    });
+    const atBottom = await measure(drops.slice(0, -1));
+    const afterFlat = await measure(drops);
+    assert.ok(atBottom.reachedEnd && afterFlat.reachedEnd);
+    assert.equal(atBottom.highestDropMeters, afterFlat.highestDropMeters);
+    assert.ok(atBottom.highestDropMeters >= 9);
+    assert.equal(atBottom.requirementsMet, afterFlat.requirementsMet);
     assert.equal(partialRes.reachedEnd, true);
     assert.equal(partialRes.stalled, false);
     assert.equal(partialRes.crashed, false);
@@ -260,7 +296,9 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
     assert.ok(closedRes.ratings.intensity > 0, `Expected intensity > 0, got ${closedRes.ratings.intensity}`);
     assert.ok(closedRes.ratings.nausea >= 0);
     assert.ok(closedRes.maxSpeedMph > 15, `Expected maxSpeedMph > 15, got ${closedRes.maxSpeedMph}`);
-    assert.ok(closedRes.rideLengthMeters > 0);
+    // This 207m loop used to lose the departure through the platform. Allow
+    // tick-level variation between trains but catch a missing station length.
+    assert.ok(Math.abs(closedRes.rideLengthMeters - 207) < 2, `Measured ${closedRes.rideLengthMeters}m`);
     assert.ok(closedRes.drops >= 1);
 
     // 4. Zero live-state mutation invariant

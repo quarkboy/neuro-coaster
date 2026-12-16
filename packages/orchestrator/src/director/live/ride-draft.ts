@@ -214,7 +214,7 @@ export class RideDraft {
     const res = await runBuildPlan(this.ctx.client,this.plan,this.ctx.stage,this.opts,this.staged,this.rideId);
     if (!res.ok) return this.feedback(res.error ?? "Could not finish here. Undo or extend the draft.", false);
     await this.close();
-    return {ok:true,rideId:this.rideId,message:`Opened ${name ?? this.ride.name} #${this.rideId}.`};
+    return {ok:true,rideId:this.rideId,message:`Opened ${res.name ?? this.ride.name} #${this.rideId}.`};
   }
 
   async scrap(): Promise<CommitSiteFeedback> {

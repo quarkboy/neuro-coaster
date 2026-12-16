@@ -161,6 +161,7 @@ export function readRideSummaries(): RideSummary[] {
         departFlags: ride.departFlags, minWait: ride.minimumWaitingTime, maxWait: ride.maximumWaitingTime,
       },
       lengthMetres: ride.rideLength,
+      indestructibleTrack: (ride.flags & RideFlag.INDESTRUCTIBLE_TRACK) !== 0,
       brokenDown: (ride.flags & RideFlag.BROKEN_DOWN) !== 0,
       ...((ride.flags & RideFlag.CRASHED) !== 0 ? { crashed: true } : {}),
       ...(owner ? { owner } : {}),

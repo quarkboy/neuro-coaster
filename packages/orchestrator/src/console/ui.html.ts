@@ -161,6 +161,11 @@ export function renderConsoleHtml(): string {
       <h2 style="margin:0;">Prompt & Action Feed</h2>
       <select id="feed-filter" style="display:none;" onchange="if (currentState) render(currentState)"></select>
     </div>
+    <details class="hint" style="margin-bottom:8px">
+      <summary style="cursor:pointer">Estimated SDK tokens</summary>
+      <div id="token-usage"></div>
+      <div class="muted">Approx. 4 UTF-8 bytes per token. Provider billing and prompt caching may differ.</div>
+    </details>
     <ul id="feed" class="feed"></ul>
   </section>
 

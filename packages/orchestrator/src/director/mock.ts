@@ -1,3 +1,4 @@
+import { WORK_PROGRESS } from "./live/work.ts";
 import { MOTOR_READY } from "./action-queue.ts";
 import type net from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -259,7 +260,7 @@ export class MockDirector {
       const msg = String(frame.data?.message ?? "");
       // Maintenance progress and periodic briefs can arrive during another
       // action. A brief mentioning "prebuilt" is not a completed build.
-      if (msg.includes("Use stop_work to interrupt.") || msg.startsWith("Park: ") ||
+      if (msg.startsWith(WORK_PROGRESS) || msg.startsWith("Park: ") ||
           msg.endsWith("Inspect rides when free.")) return;
       if (msg === MOTOR_READY) this.awaitingOutcome = false;
       this.parseCatalogContext(msg);

@@ -4,6 +4,7 @@ import {
   RideSetVehicleType as Vehicle,
   RideDepartFlag as Flag,
   RideModifyType,
+  RideType,
   describeEngineError,
   type EngineActionCall,
   type RideSummary,
@@ -37,7 +38,8 @@ async function quote(ctx: LiveContext, calls: EngineActionCall[], request: Servi
   const snapshot = await ctx.client.getSnapshot();
   const cost = snapshot.attendance?.noMoney ? 0 : results.reduce((v, r) => v + Math.max(0, r.cost), 0);
   if (request.max_cost_dollars === undefined)
-    return done(job + " quoted at " + formatDollars(cost) + ". No change. Repeat with max_cost_dollars to proceed.");
+    return done(job + " quoted at " + formatDollars(cost) + ". No change. " +
+      (request.action === "extend_queue" ? "Close the ride first. " : "") + "Repeat with max_cost_dollars to proceed.");
   if (cost > Math.floor(request.max_cost_dollars * 10) || (cost > 0 && cost > snapshot.cash))
     return fail(job + " needs " + formatDollars(cost) + ". Check cash and spending cap.");
   return null;
@@ -46,7 +48,9 @@ async function quote(ctx: LiveContext, calls: EngineActionCall[], request: Servi
 async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRequest, job: AccessJob) {
   const st = ride.stations.find((s) => (s.stationIndex ?? 0) === (request.station ?? 0));
   if (!st) return fail("No such station. Inspect this ride for station numbers.");
-  if (job === "extend_queue" && (ride.status !== "closed" || !ride.maintenance?.empty)) return fail(needsClosure);
+  // Only new path tiles are added. Closing stops new arrivals. Riders can finish on board.
+  if (job === "extend_queue" && request.max_cost_dollars !== undefined && ride.status !== "closed")
+    return fail("Close the ride to extend its queue. No need to wait for riders to exit. Reopen after construction.");
   const grid = await ctx.world.getGrid();
   const revision = ctx.world.getRevision();
   const before = rideAccess(grid)(ride.id, st);
@@ -76,7 +80,7 @@ async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRe
     route.filter((p) => p.baseZ >= grid.get(p.x, p.y)!.surfaceZ),
   );
   const label =
-    job + " at #" + ride.id + " (" + steps.length + " tiles)" + (clearing ? " plus " + clearingLabel(clearing) : "");
+    job + " at #" + ride.id + " (" + steps.length + (steps.length === 1 ? " tile)" : " tiles)") + (clearing ? " plus " + clearingLabel(clearing) : "");
   if (clearing) {
     if (!Number.isFinite(clearing.cost)) return fail("Vegetation cannot be removed.");
     if (request.max_cost_dollars === undefined)
@@ -145,6 +149,10 @@ export async function serviceRide(ctx: LiveContext, req: ServiceRequest): Promis
   const ride = (await ctx.client.getRides()).find((r) => r.id === req.ride_id);
   if (!ride || ride.classification !== "ride" || !ride.maintenance)
     return fail("Select a ride, excluding shops and facilities.");
+  // OpenRCT2 disables vehicle, operating and maintenance tabs on mini golf.
+  const golf = ride.type === RideType.MINI_GOLF;
+  if (golf && ["trains", "dispatch", "inspection"].includes(req.action))
+    return fail("Mini golf has no train, dispatch or inspection interval controls. Inspect station access instead.");
   const m = ride.maintenance;
   const id = ride.id;
   if (req.action === "inspect") {
@@ -170,19 +178,21 @@ export async function serviceRide(ctx: LiveContext, req: ServiceRequest): Promis
           ride.status +
           (ride.brokenDown ? " broken" : "") +
           (ride.crashed ? " crashed" : ""),
-        m.reliability +
-          "% reliable, " +
-          ride.downtime +
-          "% downtime, inspections " +
-          (intervals[m.inspectionInterval] ? intervals[m.inspectionInterval] + " min" : "off"),
-        (trains ? trains + " trains × " + (ride.operation?.numCarsPerTrain ?? "?") + " cars" : "No active trains") +
-          (m.empty ? ", empty" : ", occupied") +
-          ", load " +
-          (m.departFlags & Flag.WAIT_FOR_LOAD ? (load ?? "unknown") : "off") +
-          ", min wait " +
-          (m.departFlags & Flag.WAIT_FOR_MINIMUM_LENGTH ? m.minWait + "s" : "off") +
-          ", max wait " +
-          (m.departFlags & Flag.WAIT_FOR_MAXIMUM_LENGTH ? m.maxWait + "s" : "off"),
+        ...(golf ? ["Mini golf has no train, dispatch or inspection interval controls."] : [
+          m.reliability +
+            "% reliable, " +
+            ride.downtime +
+            "% downtime, inspections " +
+            (intervals[m.inspectionInterval] ? intervals[m.inspectionInterval] + " min" : "off"),
+          (trains ? trains + " trains × " + (ride.operation?.numCarsPerTrain ?? "?") + " cars" : "No active trains") +
+            (m.empty ? ", empty" : ", occupied") +
+            ", load " +
+            (m.departFlags & Flag.WAIT_FOR_LOAD ? (load ?? "unknown") : "off") +
+            ", min wait " +
+            (m.departFlags & Flag.WAIT_FOR_MINIMUM_LENGTH ? m.minWait + "s" : "off") +
+            ", max wait " +
+            (m.departFlags & Flag.WAIT_FOR_MAXIMUM_LENGTH ? m.maxWait + "s" : "off"),
+        ]),
         ...ride.stations.map((s) => {
           const a = access(id, s);
           return (

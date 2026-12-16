@@ -6,6 +6,7 @@ import {
   tileToWorld,
   worldToTile,
   type GuestsSummary,
+  type LitterSummary,
   type PathLayer,
   type RideSummary,
   type StaffSummary,
@@ -218,11 +219,69 @@ function partition(groups: PathPoint[][], workers: number) {
   return groups.flatMap((g, i) => split(g, counts[i]));
 }
 
+/** Grow existing connected masks outwards after a construction edit.
+ * A roster change or a severed territory needs the full partitioner. */
+export function extendPatrols(graph: Graph, staff: StaffSummary[]) {
+  const cleaners = staff.filter(s => s.staffType === "handyman");
+  const remaining = new Set(graph.values());
+  for (const s of cleaners) {
+    if (s.patrolMode !== "manual") continue;
+    for (const t of s.patrol ?? []) remaining.delete(graph.get(key(t))!);
+  }
+  const plans = new Map<number, PathPoint[]>();
+  const frontier: Array<[PathPoint, PathPoint[]]> = [];
+  for (const s of cleaners) {
+    if (s.patrolMode && s.patrolMode !== "auto") continue;
+    const area = (s.patrol ?? []).flatMap(t => graph.get(key(t)) ?? []);
+    if (area.length < 2 || components(area).length !== 1) return;
+    for (const p of area) {
+      if (!remaining.delete(p)) return;
+      frontier.push([p, area]);
+    }
+    plans.set(s.id, area);
+  }
+  for (const [p, area] of frontier) {
+    if (!remaining.size) break;
+    for (const next of p.adjacent) {
+      if (!remaining.delete(next)) continue;
+      area.push(next);
+      frontier.push([next, area]);
+    }
+  }
+  return remaining.size ? undefined : plans;
+}
+
+/** Preserve connected masks across small edits. A new hire can often take
+ * half a busy route without forcing every other worker to repaint. */
+function localPatrols(graph: Graph, cleaners: StaffSummary[], workers: StaffSummary[]) {
+  const hires = workers.filter(s => !s.patrol?.length);
+  if (hires.length === workers.length) return;
+  const plans = extendPatrols(graph, cleaners.filter(s => !hires.includes(s)));
+  if (!plans?.size) return;
+  for (const hire of hires) {
+    const [id, route] = [...plans].sort((a, b) => load(b[1]) - load(a[1]))[0];
+    const [first, second] = split(route, 2);
+    if (!second) return;
+    const worker = workers.find(s => s.id === id)!;
+    const here = key({ x: worldToTile(worker.x), y: worldToTile(worker.y) });
+    const keepSecond = second.some(p => key(p) === here);
+    plans.set(id, keepSecond ? second : first);
+    plans.set(hire.id, keepSecond ? first : second);
+  }
+  // Same workload tolerance as the full planner. Retain its fallback for
+  // bottlenecks, shared connectors, disconnected paths and large imbalances.
+  const weights = [...plans.values()].map(load);
+  const average = weights.reduce((a, b) => a + b, 0) / weights.length;
+  return weights.every(w => w <= 1.3 * average) ? plans : undefined;
+}
+
 export function planHandymen(graph: Graph, staff: StaffSummary[]) {
   const cleaners = staff.filter((s) => s.staffType === "handyman");
   const workers = cleaners.filter((s) => !s.patrolMode || s.patrolMode === "auto").sort((a, b) => a.id - b.id);
   const plans = new Map<number, PathPoint[]>();
   if (!workers.length) return plans;
+  const local = localPatrols(graph, cleaners, workers);
+  if (local) return local;
   const reserved = new Set(cleaners.filter((s) => s.patrolMode === "manual").flatMap((s) => s.patrol?.map(key) ?? []));
   const groups = components([...graph.values()].filter((p) => !reserved.has(key(p))));
   // Keep only the connectors needed to traverse a pinned area. If isolated
@@ -351,26 +410,34 @@ export function cleaningCoverage(graph: Graph, staff: StaffSummary[], zones: Zon
   return { covered, total: graph.size, overlap, pressure };
 }
 
+export function litterLayer(grid: TileGrid, p: LitterSummary) {
+  const t = grid.get(p.x, p.y);
+  const z = p.z;
+  if (!t?.hasPath || z === undefined) return;
+  return [t, ...(t.upperPaths ?? [])].find(l => z >= l.pathZ && z < l.pathZ + (l.pathSlopeDir === null ? 8 : 16));
+}
+
 /** Separate physical access from zone coverage. A sweeper can cross guest signs. */
 export function litterAccess(grid: TileGrid, guests: GuestsSummary, zones: ZoneSummary[]) {
+  if (!guests.litter?.length) return "";
   const graph = cleaningGraph(grid, [], undefined, true);
-  const counts = { connected: 0, isolated: 0, offPath: 0 };
-  const areas = new Map<number,typeof counts>();
-  for (const p of guests.litter ?? []) {
-    const t = grid.get(p.x,p.y);
-    const z = p.z;
-    const matches = t?.hasPath && z !== undefined && [t,...(t.upperPaths ?? [])].some(l =>
-      z >= l.pathZ && z < l.pathZ + (l.pathSlopeDir === null ? 8 : 16));
-    const group = !matches ? "offPath" : graph.has(key(p)) ? "connected" : "isolated";
-    counts[group]++;
-    const zone = zones.find(a => sameSector(p,a));
-    if (!zone) continue;
-    const area = areas.get(zone.id) ?? {connected:0,isolated:0,offPath:0};
-    area[group]++;
-    areas.set(zone.id,area);
+  let offPath = 0, isolated = 0;
+  const areas = new Map<number, number>();
+  for (const p of guests.litter) {
+    const path = litterLayer(grid, p);
+    if (!path) {
+      offPath++;
+      continue;
+    }
+    if (graph.get(key(p))?.layers?.has(path)) continue;
+    isolated++;
+    const zone = zones.find(a => sameSector(p, a));
+    if (zone) areas.set(zone.id, (areas.get(zone.id) ?? 0) + 1);
   }
-  const rank = (group: "connected" | "isolated") => [...areas.entries()].filter(([,a])=>a[group])
-    .sort((a,b)=>b[1][group]-a[1][group]).slice(0,4).map(([id,a])=>"#"+id+" ("+a[group]+")").join(", ") || "none";
-  return "Litter by access: "+counts.connected+" connected, "+counts.isolated+" isolated paths, "+counts.offPath+
-    " without matching path height. Connected targets: "+rank("connected")+". Drop and return: "+rank("isolated")+".";
+  const zonesByCount = [...areas].sort((a,b) => b[1] - a[1]).slice(0,4)
+    .map(([id,n]) => `#${id} (${n})`).join(", ");
+  return [
+    isolated ? `${isolated} on isolated paths${zonesByCount ? " in " + zonesByCount : ""}.` : "",
+    offPath ? `${offPath} without matching path height.` : "",
+  ].filter(Boolean).join(" ");
 }

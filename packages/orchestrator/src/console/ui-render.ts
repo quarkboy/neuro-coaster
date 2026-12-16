@@ -73,6 +73,19 @@ function render(state) {
   }
 
   const filterVal = state.multiAgent ? (document.getElementById('feed-filter').value || 'all') : 'all';
+  document.getElementById('token-usage').innerHTML = agents
+    .filter(a => a.tokenUsage && (filterVal === 'all' || a.id === filterVal))
+    .map(a => {
+      const { catalog, sent, sinceBrief, briefRefreshTokens } = a.tokenUsage;
+      const n = value => value.toLocaleString();
+      return '<p><strong>' + esc(a.name) + '</strong> · ' +
+        (briefRefreshTokens ? n(sinceBrief) + ' / ' + n(briefRefreshTokens) + ' since brief' : 'Refresh disabled') +
+        '<br>Active catalog · ' + catalog.actions + ' actions · ' + n(catalog.total) + ' tokens' +
+        '<br>Schema ' + n(catalog.schemas) + ' · Descriptions ' + n(catalog.descriptions) + ' · Other ' + n(catalog.other) +
+        '<br>Session sent · ' + n(sent.total) + ' tokens · ' + n(sent.registrations) + ' registrations' +
+        '<br>Definitions ' + n(sent.schemas + sent.descriptions + sent.other) + ' · Context ' + n(sent.contexts) +
+        ' · Results ' + n(sent.results) + ' · Forces ' + n(sent.forces) + '</p>';
+    }).join('');
   const filteredActivity = (state.activity || []).filter(a => filterVal === 'all' || a.agentId === filterVal);
   document.getElementById('feed').innerHTML = filteredActivity.slice(0, 30).map(a => {
     const agentTag = state.multiAgent && a.agentName ? '[' + esc(a.agentName) + '] ' : '';

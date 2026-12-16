@@ -490,3 +490,33 @@ test("construction suppresses only the new ride's maintenance advice until the b
   assert.equal(failed.ok, false);
   assert.equal((await engine.refreshWorld()).constructionRideId, undefined, "rollback releases the ride ID");
 });
+
+test("a late name collision keeps the generated name and still prices and opens the ride", async () => {
+  for (const instant of [true, false]) {
+    const game = new FakeEngineClient();
+    game.client.getRides = async () => [
+      { id: 1, name: "Cobra" }, { id: 7, name: "Generated" },
+    ] as Awaited<ReturnType<IpcClient["getRides"]>>;
+    game.allowExecute = c => c.action !== "ridesetname";
+    const plan = samplePlan();
+    plan.steps.splice(-2, 0, { kind: "configure", usesRide: true, call: { action: "ridesetname", args: { name: "Cobra" } } });
+    const stage = Object.assign(new HeadlessStage(), { instant });
+    const result = await executeBuildPlan(game.client, plan, stage);
+    assert.equal(result.ok, true);
+    assert.equal(result.name, "Generated");
+    assert.equal(game.executed.find(c => c.action === "ridesetname")?.args.name, "Cobra 2");
+    assert.deepEqual(game.executed.slice(-2).map(c => c.action), ["ridesetprice", "ridesetstatus"]);
+  }
+});
+
+test("an optional rename failure cannot hide a later failure to open", async () => {
+  const game = new FakeEngineClient();
+  game.client.getRides = async () => [];
+  game.allowExecute = c => c.action !== "ridesetname" && c.action !== "ridesetstatus";
+  const plan = samplePlan();
+  plan.steps.splice(-2, 0, { kind: "configure", usesRide: true, call: { action: "ridesetname", args: { name: "Cobra" } } });
+  const result = await executeBuildPlan(game.client, plan, new HeadlessStage());
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "blocked ridesetstatus");
+  assert.equal(game.executed.at(-1)?.action, "ridedemolish");
+});

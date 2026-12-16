@@ -39,6 +39,7 @@ function menuFixture(syncHud = async (): Promise<void> => {}) {
   const engine = new StubDirectorEngine();
   const forces: string[] = [];
   const menus = new DirectorMenus({
+    onModeChanged: () => {},
     engine,
     isStopped: () => false,
     neuro: {

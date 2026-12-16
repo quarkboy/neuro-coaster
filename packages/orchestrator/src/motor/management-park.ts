@@ -1,4 +1,5 @@
-import { TILE_SIZE, type EngineActionCall, type MotorActionEntry, type RideSummary } from "@neuro-coaster/protocol";
+import { foodVouchers } from "../world/food-vouchers.ts";
+import { AdCampaignType, TILE_SIZE, type EngineActionCall, type MotorActionEntry, type RideSummary } from "@neuro-coaster/protocol";
 import { MOTOR_TIMING } from "./trajectories.ts";
 import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome } from "./ui-operator.ts";
 
@@ -163,6 +164,8 @@ export function parkFlows({ operator: op, link }: ManagementContext) {
     const item = num(call.args.item);
     const weeks = num(call.args.duration);
     if (type === undefined || type < 0 || type > 5 || weeks === undefined) return null;
+    const food = type === AdCampaignType.food_voucher;
+    const unavailable = { ok: false, error: 1, cost: 0, errorMessage: "Food voucher item unavailable. Check open stalls." };
     const needsRide = type === 1 || type === 5;
     let ride: RideSummary | undefined;
     if (needsRide) {
@@ -180,7 +183,13 @@ export function parkFlows({ operator: op, link }: ManagementContext) {
     await op.need("the campaign window opening", () => op.inspect("new_campaign"), signal);
     op.adopt("new_campaign");
 
-    if (ride) {
+    if (food) {
+      if (!link.getObjects || item === undefined) return unavailable;
+      const { menu } = foodVouchers(await link.getRides(), (await link.getObjects("ride")).objects);
+      const index = menu.indexOf(item);
+      if (index < 0 || !(await op.chooseFromDropdown("new_campaign", undefined, "ride_dropdown", { index }, signal)))
+        return unavailable;
+    } else if (ride) {
       if (!(await op.clickable("new_campaign", undefined, "ride_dropdown"))) return null;
       if (!(await op.chooseFromDropdown("new_campaign", undefined, "ride_dropdown", { text: ride.name }, signal))) {
         throw new UiFlowError(`ride "${ride.name}" is not offered in the campaign list`);
@@ -199,6 +208,8 @@ export function parkFlows({ operator: op, link }: ManagementContext) {
     const entry = await op.clickForAction("new_campaign", undefined, "start", "parkmarketing", signal, (e) =>
       argEquals(e, "type", type),
     );
+    if (food && (!entry || (entry.ok && (!argEquals(entry, "item", item) || !argEquals(entry, "duration", weeks)))))
+      return { ...unavailable, errorMessage: "Food voucher campaign unconfirmed. Check finances before retrying." };
     if (!entry) return null;
     return !entry.ok || (argEquals(entry, "duration", weeks) && (!ride || argEquals(entry, "item", item)))
       ? resultOf(entry)

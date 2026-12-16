@@ -2,6 +2,7 @@ import {
   MAX_HUT_HEIGHT_Z,
   LAND_STEP_Z,
   RideSetVehicleType,
+  RideSetSetting,
   RideStatus,
   RideType,
   TrackPlaceFlag,
@@ -15,6 +16,8 @@ import {
   type TileXY,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
+import { planDiversion, type Diversion } from "./path-diversion.ts";
+import { isStationLaunchMode } from "./ride-operations.ts";
 import { boatCanReturn, dockHeight, towerTypes, type CustomRideLayout } from "./custom-rides.ts";
 import { effectiveGroundZ, groundTopZ, type TileGrid } from "../world/tile-grid.ts";
 import { configureStep, type BuildPlan, type BuildStep } from "./build-plan.ts";
@@ -161,6 +164,7 @@ export function aboveScenery(grid: TileGrid, x: number, y: number, intervals: ZI
 }
 
 export interface Td6SitePlan {
+  diversion?: Diversion;
   originZ: number;
   /** Lowest origin height at which the whole design clears the terrain. */
   minOriginZ: number;
@@ -214,10 +218,11 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY, s
 
   const entGround = grid.get(site.x + relEntrance.x, site.y + relEntrance.y);
   const exitGround = grid.get(site.x + relExit.x, site.y + relExit.y);
-  const clearHut = (tile: NonNullable<typeof entGround>) => waterZ === null
-    ? grid.isClearForBuilding(tile.x, tile.y, !layout.generated && autoClearable(tile))
-    : tile.owned && !tile.hasScenery && !tile.hasTrack && !tile.hasEntrance && !tile.hasPath &&
-      tile.waterHeight <= waterZ && groundTopZ(tile) <= waterZ;
+  const clearHut = (tile: NonNullable<typeof entGround>) => {
+    if (!layout.generated) return grid.isClearForBuilding(tile.x, tile.y, autoClearable(tile));
+    return grid.isClearForDeck(tile.x, tile.y, false) &&
+      (waterZ === null || (tile.waterHeight <= waterZ && groundTopZ(tile) <= waterZ));
+  };
   if (!entGround || !exitGround || !clearHut(entGround) || !clearHut(exitGround)) return null;
 
   if (waterZ === null) {
@@ -262,6 +267,10 @@ export function planTd6AtSite(grid: TileGrid, layout: Td6Layout, site: TileXY, s
     const qStart = hutDoorstep(entrance);
     const eStart = hutDoorstep(exit);
     const trackZ = td6TrackZIntervals(layout, site, originZ);
+    if (layout.footprint.some(({dx,dy}) => {
+      const t = grid.get(site.x+dx, site.y+dy)!;
+      return t.hasPath && pathConflict(t, trackZ.get(tileKey(t.x,t.y))!);
+    })) continue;
     // Saved track can pass above trees. Unknown scenery heights require
     // a clear tile. A plant-free preview will price any necessary removals.
     if (!layout.generated && layout.footprint.some(({ dx, dy }) => {
@@ -329,11 +338,12 @@ export function matchTd6ToInventedRide(
   td6: ParsedTd6,
   inventedRides: InventedRideInfo[],
 ): InventedRideInfo | undefined {
-  const wanted = td6.vehicleObjectId.toUpperCase();
-  return (
-    inventedRides.find((r) => r.legacyIdentifier?.trim().toUpperCase() === wanted) ??
-    inventedRides.find((r) => r.rideType === td6.rideType)
-  );
+  // Legacy ride types can represent multiple modern rides (e.g. steel
+  // and spinning Wild Mouse). Never substitute another researched vehicle.
+  const wanted = td6.vehicleObjectId.trim().toUpperCase();
+  if (wanted) return inventedRides.find(r => r.legacyIdentifier?.trim().toUpperCase() === wanted);
+  const candidates = inventedRides.filter(r => r.rideType === td6.rideType);
+  return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 /** Default ticket price (tenths of a dollar) derived from a design's stored excitement. */
@@ -408,12 +418,22 @@ export function td6BuildPlan(
           x: tileToWorld(hut.x),
           y: tileToWorld(hut.y),
           direction: hut.direction,
-          station: Math.floor(i / 2),
+          // Saved designs resolve each door against the built track before placement.
+          ...(generated ? { station: Math.floor(i / 2) } : {}),
           isExit: hut.isExit,
         },
       },
       usesRide: true,
     });
+  }
+
+  // Direct placement builds individual track pieces and skips OpenRCT2's
+  // TrackDesignAction. Its default circuit mode cannot open a shuttle.
+  if (!generated) {
+    steps.push(configureStep("ridesetsetting", { setting: RideSetSetting.MODE, value: td6.rideMode }));
+    if (isStationLaunchMode(td6.rideMode)) {
+      steps.push(configureStep("ridesetsetting", { setting: RideSetSetting.OPERATION, value: td6.operationSetting }));
+    }
   }
 
   if (!generated && td6.numberOfTrains > 0 && td6.numberOfCarsPerTrain > 0) {
@@ -453,7 +473,9 @@ export function td6BuildPlan(
     site: { x: site.x, y: site.y },
     rotation: layout.rotation,
     baseZ: sitePlan.originZ,
-    footprint,
+    diversion: sitePlan.diversion,
+    footprint: sitePlan.diversion ? [...footprint, ...sitePlan.diversion.remove, ...sitePlan.diversion.bypass]
+      .map(({x,y}) => ({x,y})) : footprint,
     ride: { rideType: rideItem.rideType, rideObject: rideItem.objectIndex },
     ...(!generated ? {
       design: { name: td6.name },
@@ -471,8 +493,38 @@ function trackSiteClear(grid: TileGrid, origin: TileXY, layout: Td6Layout): bool
   return layout.footprint.every(({dx, dy}) => {
     const t = grid.get(origin.x + dx, origin.y + dy);
     return t && (t.owned || t.hasRights) && !t.isParkEntrance && !t.hasEntrance && !t.hasTrack &&
-      !t.hasPath && (!layout.generated || !t.hasScenery) && !t.waterHeight;
+      (!layout.generated || (!t.hasPath && !t.hasScenery)) && (layout.generated || !t.waterHeight);
   });
+}
+
+export function pathConflict(t: import("@neuro-coaster/protocol").TileSummary, track: ZInterval[]) {
+  const paths = t.spans?.filter(s => s.kind === "path");
+  return !paths || paths.length !== 1 + (t.upperPaths?.length ?? 0) ||
+    paths.some(p => track.some(z => p.clearanceZ > z.lowZ && p.baseZ < z.highZ));
+}
+
+// A separate search pass keeps destructive choices out of ordinary builds.
+// Determine the minimum working height, then restore all non-conflicting decks
+// and route both station doors against the proposed replacement network.
+function divertedSite(grid: TileGrid, layout: Td6Layout, site: TileXY): Td6SitePlan | null {
+  if (layout.generated) return null;
+  const huts = layout.huts.map(h => ({x: h.x+site.x, y: h.y+site.y}));
+  const cells = [...huts, ...layout.footprint.map(t => ({x: t.dx+site.x, y:t.dy+site.y}))];
+  const paths = [...new Set(cells.flatMap(c => {
+    const t = grid.get(c.x,c.y);
+    return t?.hasPath ? [t] : [];
+  }))];
+  if (!paths.length) return null;
+  const preview = planTd6AtSite(grid.withoutPaths(paths), layout, site);
+  if (!preview) return null;
+  const track = td6TrackZIntervals(layout,site,preview.originZ);
+  const remove = paths.filter(t => huts.some(h => h.x === t.x && h.y === t.y) ||
+    pathConflict(t, track.get(tileKey(t.x,t.y))!));
+  const change = planDiversion(grid,remove,huts,track);
+  if (!change) return null;
+  const final = planTd6AtSite(change.grid,layout,site,undefined,preview.originZ);
+  if (!final || [...final.queue,...final.exitPath].some(p => remove.some(t => t.x === p.x && t.y === p.y))) return null;
+  return {...final, diversion: change.diversion};
 }
 
 export function planTd6At(
@@ -483,17 +535,19 @@ export function planTd6At(
   pathStyle: FootpathStyleConfig,
   site: TileXY,
   rotation: number,
+  divert = false,
 ): BuildPlan | null {
   const layout = layoutTd6(td6, rotation, segmentsByType);
   if (!layout || layout.huts.length < 2) return null;
   if (!layout.dock && !trackSiteClear(grid, site, layout)) {
     return null;
   }
-  const sitePlan = planTd6AtSite(grid, layout, site);
+  const sitePlan = divert ? divertedSite(grid, layout, site) : planTd6AtSite(grid, layout, site);
   return sitePlan ? td6BuildPlan(td6, rideItem, layout, site, sitePlan, pathStyle) : null;
 }
 
 export interface PlannedTd6Site {
+  pieces: WalkedPiece[];
   site: CandidateSite;
   rotation: number;
   plan: BuildPlan;
@@ -513,8 +567,9 @@ export function* planTd6Sites(
   segmentsByType: Map<number, TrackSegmentInfo>,
   pathStyle: FootpathStyleConfig,
   ctx: SiteSearchContext = {},
+  divert = false,
 ): Generator<PlannedTd6Site> {
-  const sites = unrankedTd6Sites(grid, td6, rideItem, segmentsByType, pathStyle, ctx);
+  const sites = unrankedTd6Sites(grid, td6, rideItem, segmentsByType, pathStyle, ctx, divert);
   yield* rankQueueSites(sites, queueTarget(td6.rideType, "kind" in td6 ? undefined : td6.numberOfCarsPerTrain));
 }
 
@@ -525,6 +580,7 @@ function* unrankedTd6Sites(
   segmentsByType: Map<number, TrackSegmentInfo>,
   pathStyle: FootpathStyleConfig,
   ctx: SiteSearchContext = {},
+  divert = false,
 ): Generator<PlannedTd6Site> {
   const ranked: Array<{ site: CandidateSite; layout: Td6Layout }> = [];
   for (let rot = 0; rot < 4; rot++) {
@@ -551,14 +607,16 @@ function* unrankedTd6Sites(
                 d?.owned && !d.hasScenery && d.surfaceZ <= water && water - d.surfaceZ <= DEFAULT_PATH_HEIGHT - LAND_STEP_Z;
             });
           }
-        : origin => trackSiteClear(grid, origin, layout),
+        : origin => trackSiteClear(grid, origin, layout) && (!divert ||
+          layout.huts.some(h => grid.get(origin.x+h.x,origin.y+h.y)?.hasPath) ||
+          layout.footprint.some(t => grid.get(origin.x+t.dx,origin.y+t.dy)?.hasPath)),
       maxRelief: "kind" in td6 && !layout.dock ? 48 : undefined,
       existingRides: ctx.existingRides,
       rideType: rideItem.rideType,
       heatCells: ctx.heatCells,
       maxPathDistance: layout.dock ? 32 : 16,
-      limit: layout.dock ? 40 : 12,
-      minSpacing: layout.dock ? 1 : 6,
+      limit: layout.dock ? 40 : divert ? 20 : 12,
+      minSpacing: layout.dock || divert ? 1 : 6,
       requireFlat: false,
     });
     for (const site of sites) {
@@ -568,11 +626,12 @@ function* unrankedTd6Sites(
   ranked.sort((a, b) => b.site.score - a.site.score);
 
   for (const { site, layout } of ranked) {
-    const sitePlan = planTd6AtSite(grid, layout, site);
+    const sitePlan = divert ? divertedSite(grid, layout, site) : planTd6AtSite(grid, layout, site);
     if (!sitePlan) continue;
     yield {
       site,
       rotation: layout.rotation,
+      pieces: sitePlan.pieces,
       plan: td6BuildPlan(td6, rideItem, layout, site, sitePlan, pathStyle),
       elevated: sitePlan.originZ > sitePlan.minOriginZ,
     };

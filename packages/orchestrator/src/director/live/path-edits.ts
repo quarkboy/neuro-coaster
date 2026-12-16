@@ -17,7 +17,7 @@ const fail = (message: string) => ({ ok: false, message });
 
 // Present the target on stage, but route the edit through the plugin so the
 // last-moment checks cannot be bypassed by a native toolbar click.
-async function guarded(
+export async function guarded(
   ctx: LiveContext,
   call: EngineActionCall,
   index: number,
@@ -34,7 +34,7 @@ async function guarded(
     // Every attempt runs all the geometry, sign and reservation checks again.
     while (true) {
       const result = await ctx.client.executeBatch([call], true);
-      if (result.completedCount === 1) break;
+      if (result.completedCount === 1) return result.results[0]!.cost;
       const reason = describeEngineError(result.results);
       if (reason !== PATH_OCCUPIED || retries.left <= 0) throw new Error(reason);
       retries.left--;

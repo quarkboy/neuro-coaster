@@ -109,6 +109,8 @@ export function patrolBrushes(current: TileXY[], target: TileXY[], maxSize = 16)
   return result.sort((a, b) => b.size - a.size);
 }
 
+export class PatrolToolError extends UiFlowError {}
+
 export async function dragPatrol(engine: MotorEngine, id: number, stroke: TileXY[], signal: AbortSignal, size = 1, checkpoint?: () => void) {
   const centres = stroke.map((p) => ({ x: (p.x + 0.5) * TILE_SIZE, y: (p.y + 0.5) * TILE_SIZE, z: 0 }));
   for (let i = 0; i < centres.length; ) {
@@ -125,8 +127,8 @@ export async function dragPatrol(engine: MotorEngine, id: number, stroke: TileXY
       points = (await engine.projectPatrol(section)).points;
     }
     const state = await engine.uiState();
-    if (!state?.captured || state.patrolStaffId !== id) throw new UiFlowError("Patrol brush is no longer active");
-    if ((state.land?.size ?? 1) !== size) throw new UiFlowError("Patrol brush size changed");
+    if (!state?.captured || state.patrolStaffId !== id) throw new PatrolToolError("Patrol brush is no longer active");
+    if ((state.land?.size ?? 1) !== size) throw new PatrolToolError("Patrol brush size changed");
     const boundary = points.findIndex((p) => !p.visible || p.z !== z);
     if (!points.length || boundary === 0) throw new UiFlowError("Patrol tile obscured");
     const part = boundary < 0 ? points : points.slice(0, boundary);

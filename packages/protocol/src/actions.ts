@@ -7,6 +7,8 @@ export const PATH_OCCUPIED = "Guests or staff still inside. Wait until the entir
 export interface EngineActionCall {
   /** Recheck the complete closed area immediately before each permanent edit. */
   pathRemoval?: {
+    /** TD6 bypass verified against live edges before this single cut. */
+    diversion?: Array<TileXY & { z: number; edges: number; slope: number | null }>;
     area: Array<TileXY & { z: number; edges: number; slope: number | null }>;
     signs: import("./state.ts").SceneryFeature[];
   };

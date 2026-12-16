@@ -1,4 +1,4 @@
-# Neuro-Coaster IPC Protocol (v19)
+# Neuro-Coaster IPC Protocol (v20)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
@@ -7,6 +7,8 @@ The TypeScript source of truth is `packages/protocol/src/ipc.ts`: `IpcMethodMap`
 The version is `PROTOCOL_VERSION` in that file, sent as `v` in every message. A plugin and an orchestrator on different versions reject each other's messages; the session checks `ping.protocolVersion` on connect and says to rebuild the plugin (`npm run build:plugin`). Any change to the wire bumps the version.
 
 ---
+
+Version 20 adds the optional `pathRemoval.diversion` array to guarded path removals. A saved coaster can replace one bare tile per call after the director verifies the remaining network. The plugin rechecks the replacement decks, slopes and edges on every attempt, including occupancy retries. The builder’s own build reservation is allowed. Other reservations still block removal. An empty array means the remaining network already provides a route. Ordinary closures still require their owned no-entry signs.
 
 Version 19 separates navigation thoughts in the retention report and counts their overlap with low happiness, hunger, thirst and wanting to go home. Only aggregates and named ride targets are added.
 
@@ -18,7 +20,7 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":19,"type":"req","id":1,"method":"ping","params":{}}
+{"v":20,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
@@ -26,16 +28,16 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 The ping result below is abbreviated.
 
 ```json
-{"v":19,"type":"res","id":1,"ok":true,"result":{"protocolVersion":19}}
+{"v":20,"type":"res","id":1,"ok":true,"result":{"protocolVersion":20}}
 ```
 Or on error:
 ```json
-{"v":19,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":20,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":19,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":20,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
@@ -112,8 +114,8 @@ These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `coaster_capabilities` | `{}` | `{ available, version?, reason? }` | `reason` is `"unpatched"` when running on a stock binary. |
-| `coaster_ride_spec` | `{ rideType, rideObject? }` | `{ spec }` | Supported `TrackElemType` IDs, `RideMode`s, lift speeds, car limits, height limits, and capability flags. |
-| `coaster_simulate` | `CoasterSimRequest` | `CoasterSimResult` | Runs an isolated scratch `GameState_t` physics simulation (with optional terrain copy and `excludeRideId` stripping) plus `RideRating::UpdateRide` on closed circuits, returning aggregate + per-piece telemetry without mutating live park state. |
+| `coaster_ride_spec` | `{ rideType, rideObject? }` | `{ spec }` | Supported `TrackElemType` IDs, `RideMode`s, lift speeds, car limits, height limits and capability flags. Optional `supportPrice` is tenths per support level. Optional `construction` maps track type to a list beginning with base price in tenths followed by each sequence’s clearance in world Z units. |
+| `coaster_simulate` | `CoasterSimRequest` | `CoasterSimResult` | Runs an isolated scratch `GameState_t` physics simulation (with optional terrain copy and `excludeRideId` stripping) plus `RideRating::UpdateRide` on closed circuits, returning aggregate + per-piece telemetry without mutating live park state. Optional `requirementsMet` checks ride-specific minimum rating requirements on the measured track, including open drafts. Older builds omit it. |
 | `coaster_export_td6` | `{ rideId, filePath }` | `{ ok, error? }` | Exports a live ride in the park to a `.td6` track design file via `T6Exporter`. |
 
 ---

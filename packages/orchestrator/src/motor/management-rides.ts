@@ -121,7 +121,7 @@ export function rideFlows({ operator: op, link, note }: ManagementContext) {
   async function buildSetting(call: EngineActionCall, signal: AbortSignal): Promise<FlowOutcome> {
     if (call.action === "ridesetprice") return setRidePrice(call, signal);
     if (call.action === "ridesetname") return renameRide(call, signal);
-    if (call.action === "ridesetvehicle") return serviceSetting(call, signal);
+    if (call.action === "ridesetvehicle" || call.action === "ridesetsetting") return serviceSetting(call, signal);
     if (call.action === "ridesetappearance") return setAppearance(call, signal);
     if (call.action === "ridesetstatus") return setRideStatus(call, signal);
     return null;
@@ -223,7 +223,13 @@ export function rideFlows({ operator: op, link, note }: ManagementContext) {
     if (!key) return null;
     await openRide(id, signal);
     await op.selectTab("ride", id, RIDE_PAGE_COLOUR, signal);
-    if (!(await op.clickable("ride", id, key))) {
+    // The colour page hides channels unsupported by the current track or cars.
+    // A missing window or a disabled control is not evidence of an unsupported channel.
+    const widget = await op.widget("ride", id, key);
+    if (widget?.onPage && widget.isVisible === false) {
+      return { ok: true, cost: 0, error: 0 };
+    }
+    if (!widget?.onPage || !widget.isVisible || widget.isDisabled) {
       note(`Ride #${id} has no available ${key} control. Applying the colour directly.`);
       return null;
     }

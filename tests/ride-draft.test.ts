@@ -24,6 +24,7 @@ test("Neuro places live ride pieces, rejects stale and illegal edits, undoes and
       await act("start_build",{category,item_number:item.number,design:"draft"});
       await act("choose_site",{menu_id:director.getActiveMenu()!.menuId,choice:1,name:"Neuro's Course"});
       assert.equal(director.getMode(),"RIDE_BUILDER");
+      assert.equal(director.getTokenUsage().catalog.actions, 3);
       return director.getActiveRideDraft()!;
     }
     const edit = (piece: string, ok = true) =>
@@ -42,13 +43,16 @@ test("Neuro places live ride pieces, rejects stale and illegal edits, undoes and
     assert.equal(director.getMode(),"PARK_DIRECTOR");
     assert.ok(!(await ipc.getRides()).some(r => r.id === tower.rideId));
 
+    const beforeMaze = director.getTokenUsage().sent.registrations;
     const maze = await start(RideType.MAZE);
     await edit("e");
     await edit("undo");
     await edit("finish",false);
     for (const move of "eeesswwwsseee") await edit(move);
+    assert.equal(director.getTokenUsage().sent.registrations, beforeMaze + 1);
     await edit("finish");
     assert.equal(director.getMode(),"PARK_DIRECTOR");
+    assert.equal(director.getTokenUsage().sent.registrations, beforeMaze + 2);
     const opened = (await ipc.getRides()).find(r => r.id === maze.rideId);
     assert.equal(opened?.status,"open");
     assert.equal(opened.name,"Neuro's Course");
@@ -62,15 +66,12 @@ test("Neuro places live ride pieces, rejects stale and illegal edits, undoes and
       await edit(piece);
     }
     assert.ok(director.getActiveRideDraft()?.choices.includes("finish"));
-    // The chosen name belongs to the maze. A failed open must keep
-    // the user's original track and undo only the newly placed doors and paths.
-    const before = await track(car.rideId);
+    // The maze already has the requested name. Keep both rides open.
     await edit("finish");
-    assert.equal(director.getMode(),"RIDE_BUILDER");
-    assert.deepEqual(await track(car.rideId),before);
-    await edit("undo");
-    await act("edit_ride",{step_id:director.getActiveRideDraft()!.stepId,piece:"auto",name:"Park Cars"});
     assert.equal(director.getMode(),"PARK_DIRECTOR");
-    assert.equal((await ipc.getRides()).find(r => r.id === car.rideId)?.status,"open");
+    const rides = await ipc.getRides();
+    assert.equal(rides.find(r => r.id === car.rideId)?.status,"open");
+    assert.equal(rides.find(r => r.id === car.rideId)?.name,"Neuro's Course 2");
+    assert.equal(rides.find(r => r.id === maze.rideId)?.name,"Neuro's Course");
   });
 });

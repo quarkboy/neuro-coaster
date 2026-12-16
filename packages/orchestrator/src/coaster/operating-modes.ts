@@ -1,5 +1,6 @@
+import { shuttleSettings } from "./special-layouts.ts";
+import { isStationLaunchMode } from "../solver/ride-operations.ts";
 import { RideMode, type CoasterRideSpec } from "@neuro-coaster/protocol";
-import { isImpulseShuttle } from "./catalog.ts";
 
 export type CoasterModeName = "continuous_circuit" | "powered_launch" | "reverse_incline";
 
@@ -11,17 +12,9 @@ export interface CoasterTuneOptions {
   mode?: CoasterModeName;
 }
 
-export function isStationLaunchMode(code: number): boolean {
-  return (
-    code === RideMode.POWERED_LAUNCH ||
-    code === RideMode.POWERED_LAUNCH_PASSTHROUGH ||
-    code === RideMode.POWERED_LAUNCH_BLOCK_SECTIONED ||
-    code === RideMode.LIM_POWERED_LAUNCH
-  );
-}
-
 export function modeToRideModeCode(mode: CoasterModeName, spec: CoasterRideSpec): number | null {
-  if (isImpulseShuttle(spec)) return mode === "powered_launch" ? RideMode.POWERED_LAUNCH : null;
+  const launch = shuttleSettings(spec);
+  if (launch) return mode === "powered_launch" ? launch.mode : null;
   const supported = new Set(spec.modes);
   if (mode === "continuous_circuit") {
     if (supported.has(RideMode.CONTINUOUS_CIRCUIT)) return RideMode.CONTINUOUS_CIRCUIT;

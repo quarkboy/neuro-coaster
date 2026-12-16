@@ -1,3 +1,4 @@
+import { pendingRepair, repairPaths } from "./diversions.ts";
 import type { TileGrid } from "../../world/tile-grid.ts";
 import { reconnect, removeSection } from "./path-edits.ts";
 import { exitLinks, reconnections } from "../../solver/path-reconnect.ts";
@@ -135,7 +136,8 @@ export async function listPaths(ctx: LiveContext, history: PathHistory) {
     ctx.client.getObjects("wall"),
   ]);
   const mesh = walls.objects.find((o) => o.identifier === "rct2.scenery_wall.wmfg" && !o.isSign && o.height === 16);
-  const repairs: string[] = [];
+  const pending = pendingRepair(ctx);
+  const repairs: string[] = pending ? [pending] : [];
   const links = reconnections(grid, rides, mesh?.index ?? -1, repairs);
   const survey = pathAccess(grid, rides);
   if(mesh) links.push(...exitLinks(grid,survey.exitSteps,mesh.index));
@@ -164,6 +166,7 @@ export async function managePaths(
   id: string,
   history: PathHistory,
 ) {
+  if (action === "reconnect" && id.startsWith("repair-")) return repairPaths(ctx,id);
   const survey = async () => pathAccess(await ctx.world.getGrid(), await ctx.client.getRides());
   const before = await listPaths(ctx, history);
   const fail = (message: string) => ({ ok: false, message });

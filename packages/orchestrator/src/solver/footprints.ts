@@ -5,7 +5,7 @@ import {
   type RideSummary,
   type TileXY,
 } from "@neuro-coaster/protocol";
-import { groundTopZ, type TileGrid } from "../world/tile-grid.ts";
+import { effectiveGroundZ, groundTopZ, type TileGrid } from "../world/tile-grid.ts";
 
 export interface RelativeTileOffset {
   dx: number;
@@ -19,6 +19,8 @@ export interface FootprintSearchOptions {
   /** Exact relative tiles (e.g. a flat ride mask or a TD6 footprint); overrides width/height. */
   tileMask?: RelativeTileOffset[];
   allowScenery?: boolean;
+  /** Score supported platforms at deck level, not on the lake bed. */
+  allowDeck?: boolean;
   /** Estimated walking distance from a proposed exit, allowing for detours. */
   accessDistance?: (origin: TileXY) => number;
   /** Specialized sites (e.g. docks) validate the entire mask at this origin. */
@@ -37,7 +39,7 @@ export interface FootprintSearchOptions {
   minSpacing?: number;
   /** Require flat ground across all footprint tiles (default true). */
   requireFlat?: boolean;
-  /** Optional maximum terrain relief (maxEffGroundZ - minGroundZ) when requireFlat is false. */
+  /** Optional maximum terrain relief (maxEffGroundZ - minGroundZ) including any water depth for supported platforms. */
   maxRelief?: number;
 }
 
@@ -71,6 +73,7 @@ export function findCandidateSites(
   const limit = options.limit ?? 15;
   const minSpacing = options.minSpacing ?? 4;
   const requireFlat = options.requireFlat ?? true;
+  const clear = options.allowDeck ? grid.isClearForDeck.bind(grid) : grid.isClearForBuilding.bind(grid);
 
   const pathTiles = grid.getReachablePathTiles();
   if (pathTiles.length === 0) {
@@ -110,7 +113,7 @@ export function findCandidateSites(
         const cx = tx + off.dx;
         const cy = ty + off.dy;
         const t = grid.get(cx, cy);
-        if (!t || (!options.acceptsFootprint && !grid.isClearForBuilding(cx, cy, options.allowScenery ?? true))) {
+        if (!t || (!options.acceptsFootprint && !clear(cx, cy, options.allowScenery))) {
           valid = false;
           break;
         }
@@ -118,7 +121,7 @@ export function findCandidateSites(
           valid = false;
           break;
         }
-        const effZ = groundTopZ(t);
+        const effZ = options.allowDeck ? effectiveGroundZ(t) : groundTopZ(t);
         if (t.hasScenery) sceneryCount++;
         if (t.surfaceZ > maxGroundZ) maxGroundZ = t.surfaceZ;
         if (effZ > maxEffGroundZ) maxEffGroundZ = effZ;
@@ -128,11 +131,11 @@ export function findCandidateSites(
 
       if (!valid) continue;
       if (requireFlat && maxGroundZ !== minGroundZ) continue;
-      if (!requireFlat && options.maxRelief !== undefined && maxEffGroundZ - minGroundZ > options.maxRelief) {
+      if (options.maxRelief !== undefined && maxEffGroundZ - minGroundZ > options.maxRelief) {
         continue;
       }
 
-      const baseZ = requireFlat ? maxGroundZ : maxEffGroundZ;
+      const baseZ = requireFlat && !options.allowDeck ? maxGroundZ : maxEffGroundZ;
       let nearestPathDist = Infinity;
       let nearestPathZ = baseZ;
 
@@ -157,7 +160,8 @@ export function findCandidateSites(
       }
 
       const heightDiffPenalty = Math.abs(baseZ - nearestPathZ) / 8;
-      const reliefPenalty = ((maxEffGroundZ - minGroundZ) / 8) * 3;
+      const relief = (options.allowDeck ? maxGroundZ : maxEffGroundZ) - minGroundZ;
+      const reliefPenalty = (relief / 8) * 3;
       const access = options.accessDistance?.({ x: tx, y: ty }) ?? nearestPathDist;
       if (access < 0) continue;
       const score =
@@ -183,6 +187,19 @@ export function findCandidateSites(
 
   rawCandidates.sort((a, b) => b.score - a.score);
 
+  // Keep a comparable waterfront alternative visible even when dozens
+  // of roadside stalls tie for the highest score.
+  if (options.allowDeck && mask.length === 1 && rawCandidates.length > 2) {
+    const wet = (site: CandidateSite) => site.tiles.some(t => grid.get(t.x, t.y)?.waterHeight);
+    const onWater = wet(rawCandidates[0]!);
+    let next = 2;
+    for (let i = next; i < rawCandidates.length && next < 8; i++) {
+      const candidate = rawCandidates[i]!;
+      if (candidate.nearestPathDist > 3 || wet(candidate) === onWater) continue;
+      rawCandidates.splice(i, 1);
+      rawCandidates.splice(next++, 0, candidate);
+    }
+  }
   const selected: CandidateSite[] = [];
   for (const cand of rawCandidates) {
     const tooClose = selected.some(

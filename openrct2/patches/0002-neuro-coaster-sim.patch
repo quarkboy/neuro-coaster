@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..aa51c3a
 --- /dev/null
 +++ b/src/openrct2/scripting/NeuroCoaster.cpp
-@@ -0,0 +1,1087 @@
+@@ -0,0 +1,1185 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -202,6 +202,68 @@ index 0000000..aa51c3a
 +            uint8_t brakeSpeed{};
 +            uint8_t seatRotation{};
 +        };
++
++        // RideRatings.cpp normally evaluates these only on a tested circuit. Use the
++        // same raw units on the track already ridden, before any proposed return.
++        bool MeetsCoasterRequirements(const Ride& ride, const std::vector<SimPieceInput>& pieces)
++        {
++            const auto& data = ride.getRideTypeDescriptor().RatingsData;
++            const bool relaxed = data.RelaxRequirementsIfInversions && ride.numInversions != 0;
++            for (const auto& modifier : data.Modifiers)
++            {
++                using enum RatingsModifierType;
++                const auto threshold = modifier.threshold;
++                switch (modifier.type)
++                {
++                    case requirementLength:
++                        if (ride.getStation().segmentLength < threshold)
++                            return false;
++                        break;
++                    case requirementMaxSpeed:
++                        if (ride.maxSpeed < threshold)
++                            return false;
++                        break;
++                    case requirementLateralGs:
++                        if (ride.maxLateralG < threshold)
++                            return false;
++                        break;
++                    case requirementInversions:
++                        if (ride.numInversions < threshold)
++                            return false;
++                        break;
++                    case requirementDropHeight:
++                        if (!relaxed && ride.highestDropHeight < threshold)
++                            return false;
++                        break;
++                    case requirementNumDrops:
++                        if (!relaxed && ride.numDrops < threshold)
++                            return false;
++                        break;
++                    case requirementNegativeGs:
++                        if (!relaxed && ride.maxNegativeVerticalG >= threshold)
++                            return false;
++                        break;
++                    case requirementReversals:
++                        if (std::count_if(pieces.begin(), pieces.end(), [](const auto& p) {
++                                return trackTypeIsReverser(p.type);
++                            }) < threshold)
++                            return false;
++                        break;
++                    case requirementSplashdown:
++                        if (!ride.specialTrackElements.has(SpecialElement::splash))
++                            return false;
++                        break;
++                    case requirementUnsheltered:
++                    case requirementHoles:
++                    case requirementStations:
++                        // Not used by coasters in the pinned engine.
++                        return false;
++                    default:
++                        break;
++                }
++            }
++            return true;
++        }
 +
 +        struct PieceKey
 +        {
@@ -485,6 +547,8 @@ index 0000000..aa51c3a
 +            }
 +        }
 +
++        // Read-only costs and sequence heights for surveying saved designs before a ride exists.
++        JSValue construction = JS_NewObject(ctx);
 +        JSValue supportedTrackTypes = JS_NewArray(ctx);
 +        uint32_t trackArrIdx = 0;
 +        for (uint16_t t = 0; t < EnumValue(TrackElemType::count); t++)
@@ -493,6 +557,19 @@ index 0000000..aa51c3a
 +            const auto& ted = GetTrackElementDescriptor(trackType);
 +            if (ted.sequenceData.numSequences == 0)
 +                continue;
++            JSValue data = JS_NewArray(ctx);
++            const auto price = (rtd.BuildCosts.TrackPrice * ted.priceModifier) >> 16;
++            JS_SetPropertyUint32(ctx, data, 0, JS_NewInt32(ctx, static_cast<int32_t>(price)));
++            for (int i = 0; i < ted.sequenceData.numSequences; i++)
++            {
++                const auto& block = ted.sequenceData.sequences[i].clearance;
++                int height = rideEntry != nullptr ? rideEntry->Clearance : rtd.Heights.ClearanceHeight;
++                if (block.flags.has(ClearanceFlag::isVertical) && height > 24)
++                    height = 24;
++                const int clearance = (block.clearanceZ + height) / kCoordsZStep * kCoordsZStep;
++                JS_SetPropertyUint32(ctx, data, i + 1, JS_NewInt32(ctx, clearance));
++            }
++            JS_SetPropertyUint32(ctx, construction, t, data);
 +            // The six straight vertical descriptors use the generic flat group.
 +            // The construction window gates these controls on slopeVertical.
 +            const auto group = trackType >= TrackElemType::up90 && trackType <= TrackElemType::down60ToDown90
@@ -528,6 +605,8 @@ index 0000000..aa51c3a
 +
 +        SetBool(ctx, out, "hasTrack", rtd.flags.has(RtdFlag::hasTrack));
 +        SetBool(ctx, out, "isCoaster", rtd.Category == RideCategory::rollerCoaster);
++        SetInt(ctx, out, "supportPrice", static_cast<int32_t>(rtd.BuildCosts.SupportPrice));
++        JS_SetPropertyStr(ctx, out, "construction", construction);
 +        JS_SetPropertyStr(ctx, out, "supportedTrackTypes", supportedTrackTypes);
 +        JS_SetPropertyStr(ctx, out, "modes", modes);
 +        SetInt(ctx, out, "defaultMode", static_cast<int32_t>(EnumValue(rtd.DefaultMode)));
@@ -536,7 +615,8 @@ index 0000000..aa51c3a
 +        SetInt(ctx, out, "liftSpeedDefault", rtd.LiftData.minimum_speed);
 +        SetInt(ctx, out, "minCarsPerTrain", rideEntry != nullptr ? rideEntry->min_cars_in_train : 1);
 +        SetInt(ctx, out, "maxCarsPerTrain", rideEntry != nullptr ? rideEntry->max_cars_in_train : 1);
-+        SetInt(ctx, out, "maxHeight", rtd.Heights.MaxHeight);
++        SetInt(ctx, out, "maxHeight", rideEntry != nullptr && rideEntry->maxHeight != 0
++            && rtd.flags.has(RtdFlag::listVehiclesSeparately) ? rideEntry->maxHeight : rtd.Heights.MaxHeight);
 +        SetInt(ctx, out, "clearanceHeight", rtd.Heights.ClearanceHeight);
 +
 +        JSValue flags = JS_NewObject(ctx);
@@ -825,6 +905,7 @@ index 0000000..aa51c3a
 +        int32_t samePieceTicks = 0;
 +        int32_t lowSpeedTicks = 0;
 +        double lastMovingSpeedMph = 0.0;
++        int32_t pendingDrop = 0;
 +        double headSpeedMph = 0.0;
 +        int32_t ticksSimulated = 0;
 +
@@ -845,7 +926,10 @@ index 0000000..aa51c3a
 +                return MakeFailureResult(ctx, "Simulation vehicle missing");
 +            }
 +
-+            if (!testStarted && head->status == Vehicle::Status::travelling)
++            // Ghost trains skip TestReset. Match the first UpdateDeparting tick after
++            // sub_state advances, before the train has cleared the platform.
++            const bool departing = head->status == Vehicle::Status::departing && head->sub_state != 0;
++            if (!testStarted && (departing || head->status == Vehicle::Status::travelling))
 +            {
 +                testStarted = true;
 +                departTick = tick;
@@ -868,6 +952,16 @@ index 0000000..aa51c3a
 +            if (it != pieceLookup.end())
 +            {
 +                curPiece = it->second;
++                // Vehicle::UpdateMeasurements finalises drops on the next non-down
++                // element. Sample the last on-track height before an open end,
++                // never the fall after the vehicle has left the rails.
++                if (head->status == Vehicle::Status::travelling)
++                {
++                    pendingDrop = ride->testingFlags.has(RideTestingFlag::dropDown) && head->velocity > 0
++                            && static_cast<size_t>(curPiece) + 1 == pieces.size()
++                        ? ride->startDropHeight - head->z / kCoordsZStep
++                        : 0;
++                }
 +                auto& ps = pieceStats[static_cast<size_t>(curPiece)];
 +                const int32_t relTick = departTick >= 0 ? (tick - departTick) : 0;
 +                if (!ps.visited)
@@ -972,6 +1066,9 @@ index 0000000..aa51c3a
 +            RideRating::UpdateRide(*ride);
 +        }
 +
++        if (reachedEnd && !completedCircuit && pendingDrop > ride->highestDropHeight)
++            ride->highestDropHeight = static_cast<uint8_t>(std::min(pendingDrop, 255));
++
 +        const double maxSpeedMph = static_cast<double>(ride->maxSpeed) * 9.0 / 262144.0;
 +        const double avgSpeedMph = static_cast<double>(ride->averageSpeed) * 9.0 / 262144.0;
 +        const double rideLengthMeters = static_cast<double>(ride->getTotalLength()) / 65536.0;
@@ -992,6 +1089,7 @@ index 0000000..aa51c3a
 +        if (crashPieceIndex.has_value())
 +            SetInt(ctx, out, "crashPieceIndex", *crashPieceIndex);
 +        SetBool(ctx, out, "stationOverspeed", stationOverspeed);
++        SetBool(ctx, out, "requirementsMet", (reachedEnd || completedCircuit) && MeetsCoasterRequirements(*ride, pieces));
 +        SetInt(ctx, out, "ticksSimulated", ticksSimulated);
 +        SetDouble(ctx, out, "rideTimeSeconds", rideTimeSeconds);
 +        SetDouble(ctx, out, "rideLengthMeters", rideLengthMeters);

@@ -25,7 +25,7 @@ export function distancesToPaths(grid: TileGrid): Int32Array {
       if (t.hasPath) {
         if (t.pathSlopeDir !== null && (dir & 1) !== (t.pathSlopeDir & 1)) continue;
         const z = t.pathZ + (dir === t.pathSlopeDir ? LAND_STEP : 0);
-        if (z < next.surfaceZ || z > next.surfaceZ + DEFAULT_PATH_HEIGHT) continue;
+        if (z < next.surfaceZ || z > Math.max(next.surfaceZ, next.waterHeight) + DEFAULT_PATH_HEIGHT) continue;
       }
       distances[index] = distances[t.y * grid.width + t.x]! + 1;
       queue.push(next);

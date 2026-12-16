@@ -1,5 +1,6 @@
 import {
   TILE_SIZE,
+  dirDelta,
   type EngineActionCall,
   type EngineActionResult,
   type MotorActionEntry,
@@ -16,6 +17,13 @@ export const PLACE_MS = 1200;
 
 export function tileCentre(x: number, y: number, z: number): WorldXYZ {
   return { x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z };
+}
+
+/** The hut tool looks for the station on the cursor side of the tile. */
+export function hutTarget(x: number, y: number, z: number, direction: number): WorldXYZ {
+  const centre = tileCentre(x, y, z);
+  const { dx, dy } = dirDelta(direction);
+  return { x: centre.x + dx * TILE_SIZE / 4, y: centre.y + dy * TILE_SIZE / 4, z };
 }
 
 export function sameSpot(entry: MotorActionEntry, call: EngineActionCall, keys: readonly string[]): boolean {

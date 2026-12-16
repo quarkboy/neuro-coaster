@@ -339,3 +339,33 @@ test("direct fence reconnection checks reservations, cost and identity before re
   for (const {args} of edits) assert.deepEqual([args.x, args.y, args.z], [tileToWorld(6), tileToWorld(8), 112]);
   assert.equal(cleared, 2);
 });
+
+test("interrupt hints appear once per outer job and reconnect while progress continues", async t => {
+  let now = 100000;
+  t.mock.method(Date, "now", () => now);
+  const work = new ParkWork();
+  const messages: string[] = [];
+  work.notify = message => messages.push(message);
+  const client = {} as Parameters<ParkWork["run"]>[0];
+  await work.run(client, "Rebalance", async () => {
+    now += 3000;
+    work.checkpoint("First");
+    await work.run(client, "Paint", async () => {
+      now += 10000;
+      work.checkpoint("Second");
+    });
+    work.onReconnect();
+    now += 10000;
+    work.checkpoint("Third");
+    work.stop();
+    work.onReconnect();
+  });
+  work.onReconnect();
+  await work.run(client, "Next", async () => {
+    now += 3000;
+    work.checkpoint("Fourth");
+  });
+  assert.deepEqual(messages.map(m => m.includes("stop_work")), [true, false, true, false, true]);
+  assert.equal(messages[1], "Work: Second");
+  assert.match(messages[2], /Second/);
+});

@@ -334,8 +334,11 @@ export class UiOperator {
     } else {
       return false;
     }
-    const after = (await this.engine.uiState())?.land?.size;
-    return after === wanted;
+    // Cursor completion can precede the game tick that processes the last
+    // mouse-down. Poll the shared tool size before attempting any more clicks.
+    return !!(await this.engine.waitFor(
+      async () => (await this.engine.uiState())?.land?.size === wanted, REACT_MS, signal,
+    ));
   }
 
   /**
@@ -391,12 +394,13 @@ export class UiOperator {
     point: WorldXYZ,
     accept: (picked: NonNullable<Awaited<ReturnType<MotorEngine["pick"]>>>) => boolean,
     signal: AbortSignal,
-    options: { entities?: boolean; reach?: number; strict?: boolean; keepOpen?: ReadonlySet<MotorWindowKind> } = {},
+    options: { entities?: boolean; peepDrop?: boolean; reach?: number; strict?: boolean; keepOpen?: ReadonlySet<MotorWindowKind> } = {},
   ): Promise<ScreenXY | null> {
     try {
       const res = await this.sight.sight(point, signal, {
         accept,
         entities: options.entities,
+        peepDrop: options.peepDrop,
         reach: options.reach ?? 24,
         strict: options.strict ?? false,
         keepOpen: options.keepOpen,
@@ -417,9 +421,10 @@ export class UiOperator {
   }
 
   /** Clicks a spot of the main view with the plain pointer. */
-  async clickAt(spot: ScreenXY, signal: AbortSignal): Promise<void> {
+  async clickAt(spot: ScreenXY, signal: AbortSignal, guard?: () => Promise<boolean>): Promise<void> {
     await this.engine.moveCursor(spot, { cursor: "arrow", targetWidth: 16 }, signal);
     await this.engine.wait(MOTOR_TIMING.hoverMaxMs, signal);
+    if (guard && !(await guard())) throw new UiFlowError("world click no longer safe");
     await this.engine.cursorAction("click", { holdMs: MOTOR_TIMING.pressMs }, signal);
     await this.engine.wait(MOTOR_TIMING.pressMs + MOTOR_TIMING.releaseMs, signal);
   }

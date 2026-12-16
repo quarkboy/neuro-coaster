@@ -446,6 +446,12 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
     assert.equal((await resumeRes.json()).ok, true);
     assert.equal(activeEngine!.world.snapshot.paused, false);
 
+    const speedChanges: number[] = [];
+    const setSpeed = activeEngine!.setGameSpeed.bind(activeEngine!);
+    activeEngine!.setGameSpeed = speed => {
+      speedChanges.push(speed);
+      return setSpeed(speed);
+    };
     // 4. Remote game speed controls (4 = 8x, 2 = 2x).
     const speed4Res = await fetch(`${baseUrl}api/override`, {
       method: "POST",
@@ -462,6 +468,7 @@ test("StreamManager + ConsoleServer supports remote start, pause/resume, game sp
     });
     assert.equal((await speed2Res.json()).ok, true);
     assert.equal(activeEngine!.world.snapshot.gameSpeed, 2);
+    assert.deepEqual(speedChanges, [4, 2]);
 
     // 5. Remote stop returns console to stopped standby while ConsoleServer stays alive.
     const stopRes = await fetch(`${baseUrl}api/game/stop`, {

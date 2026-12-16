@@ -1667,13 +1667,16 @@ export class FakeGame implements MotorLink, ManagementLink {
         return;
       case "ride_construction":
         if (this.construction?.hut) {
+          const track = this.rideTracks.get(this.construction.ride) ?? [];
+          const towards = [0, 1, 2, 3].find(d => track.some(t =>
+            t.x === wx + dirDelta(d).dx * 32 && t.y === wy + dirDelta(d).dy * 32));
           this.run(
             "rideentranceexitplace",
             {
               ride: this.construction.ride,
               x: wx,
               y: wy,
-              direction: this.construction.direction,
+              direction: towards ?? this.construction.direction,
               station: 0,
               isExit: this.construction.hut === "exit",
             },

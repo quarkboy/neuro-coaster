@@ -13,6 +13,23 @@ interface PropertySchema {
   maxLength?: number;
 }
 
+// Only discard an argument when the explicit campaign makes its meaning
+// unambiguous. A missing campaign must never turn into a purchase.
+export function normalizeAction(name: string, raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const args = raw as Record<string, unknown>;
+  if (name === "set_game_speed" && typeof args.multiplier === "string") {
+    const match = /^([01248])\s*[x×]$/i.exec(args.multiplier.trim());
+    if (match) return { ...args, multiplier: Number(match[1]) };
+  }
+  if (name !== "manage_finances") return raw;
+  const campaign = args.ad_campaign;
+  if (typeof campaign !== "string" || !["park_ads", "free_entry", "half_price"].includes(campaign.trim().toLowerCase())) return raw;
+  const normalized = { ...args };
+  delete normalized.ride_id;
+  return normalized;
+}
+
 /**
  * Validates action arguments against the same JSON schema that was registered
  * with Neuro, so the schema is the single statement of what is accepted.
@@ -34,7 +51,9 @@ export function validateArgs(schema: NeuroActionSchema | undefined, raw: unknown
   const args: Record<string, unknown> = {};
 
   for (const key of Object.keys(input)) {
-    if (!(key in props)) {
+    const value = input[key];
+    if (value === undefined || value === null) continue;
+    if (!Object.hasOwn(props, key)) {
       if (schema.additionalProperties === false) {
         return {
           ok: false,
@@ -43,8 +62,6 @@ export function validateArgs(schema: NeuroActionSchema | undefined, raw: unknown
       }
       continue;
     }
-    const value = input[key];
-    if (value === undefined || value === null) continue;
     const checked = checkProperty(key, props[key], value);
     if (!checked.ok) return checked;
     args[key] = checked.value;
@@ -64,6 +81,21 @@ function checkProperty(
   value: unknown,
 ): { ok: true; value: unknown } | { ok: false; message: string } {
   let v = value;
+  // Tool adapters sometimes serialize scalar values as strings. Accept only
+  // unambiguous literals and still apply the registered bounds and enum.
+  if (typeof value === "string") {
+    const text = value.trim();
+    if ((prop.type === "number" || prop.type === "integer") && /^-?\d+(?:\.\d+)?$/.test(text)) {
+      const parsed = Number(text);
+      const canonical = text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+      if (Math.abs(parsed) <= Number.MAX_SAFE_INTEGER && String(parsed) === canonical) v = parsed;
+    }
+    if (prop.type === "boolean" && /^(true|false)$/i.test(text)) v = text.toLowerCase() === "true";
+    if (prop.type === "string" && prop.enum) {
+      const matches = prop.enum.filter(item => typeof item === "string" && item.toLowerCase() === text.toLowerCase());
+      if (matches.length === 1) v = matches[0];
+    }
+  }
   switch (prop.type) {
     case "string":
       if (typeof v !== "string") return { ok: false, message: `${key} must be a string.` };

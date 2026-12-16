@@ -19,6 +19,7 @@ interface PendingExecution {
   action: string;
   actor: EditActor;
   matched: boolean;
+  demolitionRide?: number;
 }
 
 interface StoredReservation {
@@ -85,9 +86,10 @@ export function unregisterClient(clientId: number): void {
   }
 }
 
-export function pushPendingExecution(action: string, actor: EditActor): number {
+export function pushPendingExecution(action: string, actor: EditActor, ride?: unknown): number {
   const token = nextExecToken++;
-  pendingExecutions.push({ token, action, actor, matched: false });
+  const demolitionRide = action === "ridedemolish" && typeof ride === "number" ? ride : undefined;
+  pendingExecutions.push({ token, action, actor, matched: false, demolitionRide });
   if (pendingExecutions.length > 64) {
     pendingExecutions.shift();
   }
@@ -99,6 +101,18 @@ export function finishPendingExecution(token: number): void {
   if (idx !== -1) {
     pendingExecutions.splice(idx, 1);
   }
+}
+
+// RideDemolishAction emits many child hooks before its own hook. Track
+// removals carry only CommandFlag::noSpend, maze fills include the ride ID.
+// Leave the parent pending until the actual demolition arrives.
+function demolitionActor(e: GameActionEventArgs): EditActor | undefined {
+  if (e.action !== "trackremove" && e.action !== "mazesettrack") return;
+  const args = e.args as { flags?: number; ride?: number };
+  const noSpend = 1 << 5;
+  if (e.action === "trackremove" && args.flags !== noSpend) return;
+  return pendingExecutions.find(entry => !entry.matched && entry.demolitionRide !== undefined &&
+    (e.action === "trackremove" || entry.demolitionRide === args.ride))?.actor;
 }
 
 function consumePendingExecution(action: string): EditActor | null {
@@ -175,7 +189,7 @@ export function resolveActionActor(e: GameActionEventArgs, motorActor?: EditActo
 
   // A remote player's edit wins even during capture. An explicit IPC batch
   // identifies its own author even when a different client has the mouse.
-  const agentActor = consumePendingExecution(e.action) ?? motorActor;
+  const agentActor = demolitionActor(e) ?? consumePendingExecution(e.action) ?? motorActor;
   if (agentActor) return agentActor;
 
   return {

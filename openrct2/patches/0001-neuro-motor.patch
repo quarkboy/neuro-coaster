@@ -177,10 +177,10 @@ index 3756fab..588485a 100644
          auto coordsAtHeight = ScreenGetMapXYWithZ(screenCoords, stationBaseZ);
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.cpp b/src/openrct2-ui/scripting/NeuroMotor.cpp
 new file mode 100644
-index 0000000..cfb3695
+index 0000000..baa68d7
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.cpp
-@@ -0,0 +1,2014 @@
+@@ -0,0 +1,2033 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -197,6 +197,7 @@ index 0000000..cfb3695
 +#include "../interface/Dropdown.h"
 +#include "../interface/LandTool.h"
 +#include "../interface/ViewportInteraction.h"
++#include "../interface/ViewportQuery.h"
 +#include "../interface/Widget.h"
 +#include "../interface/Window.h"
 +#include "../windows/Windows.h"
@@ -2151,6 +2152,24 @@ index 0000000..cfb3695
 +                JS_SetPropertyStr(ctx, obj, "window", JSFromStdString(ctx, cover->name));
 +                SetInt(ctx, obj, "windowNumber", static_cast<int32_t>(under->number));
 +            }
++        }
++        // Staff and guest drops use the path tool's hit test, not the topmost sprite.
++        // The caller supplies the sample point (16 pixels below the actual pointer).
++        if (OptionalBool(ctx, options, "peepDrop").value_or(false))
++        {
++            TileElement* element = nullptr;
++            const auto tile = FootpathGetCoordinatesFromPos(screen, nullptr, &element);
++            if (tile.isNull() || element == nullptr)
++            {
++                JS_SetPropertyStr(ctx, obj, "type", JS_NewString(ctx, "none"));
++                return obj;
++            }
++            JS_SetPropertyStr(ctx, obj, "type", JS_NewString(ctx, element->asPath() != nullptr ? "footpath" : "terrain"));
++            SetInt(ctx, obj, "x", tile.x);
++            SetInt(ctx, obj, "y", tile.y);
++            SetInt(ctx, obj, "z", element->getBaseZ());
++            SetBool(ctx, obj, "ghost", element->isGhost());
++            return obj;
 +        }
 +        if (info.interactionType != ViewportInteractionItem::none)
 +        {

@@ -22,6 +22,7 @@ import type {
 } from "../packages/orchestrator/src/director/engine.ts";
 import { SceneRunner, type LiveContext } from "../packages/orchestrator/src/director/live/context.ts";
 import * as liveManagement from "../packages/orchestrator/src/director/live/management.ts";
+import { EngineCatalog } from "../packages/orchestrator/src/director/live/catalog.ts";
 import { listBuildCatalog } from "../packages/orchestrator/src/director/live/proposals.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import { formatBuildCatalog, formatInspectReport, formatParkBrief } from "../packages/orchestrator/src/director/presenter.ts";
@@ -35,7 +36,7 @@ import { isFacilityRideType } from "../packages/orchestrator/src/solver/flat-rid
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
-import { StubDirectorEngine, makeStubWorld } from "./helpers/stub-engine.ts";
+import { StubDirectorEngine, makeRainWorld, makeStubWorld } from "./helpers/stub-engine.ts";
 
 test("ParkDirector registers PARK_DIRECTOR, enforces chaos toggle, and executes inspect_park", async () => {
   const srv = await MockNeuroServer.start();
@@ -92,6 +93,9 @@ test("ParkDirector transitions PARK_DIRECTOR <-> PLACEMENT_MODE, rejects stale m
     const prevRes = await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "act-prev", idx);
     assert.equal(prevRes.data?.success, true);
     await srv.waitForFrame((f) => f.command === "context" && String(f.data?.message).includes("Camera moved"), idx);
+    const again = await srv.waitForFrame(f => f.command === "actions/force", idx);
+    assert.deepEqual(again.data, force.data);
+    assert.equal(srv.frames.slice(idx).filter(f => f.command === "actions/force").length, 1);
     assert.deepEqual(engine.previews, [2]);
     assert.equal(director.getMode(), "PLACEMENT_MODE");
 
@@ -160,7 +164,8 @@ test("NeuroClient reconnects mid-PLACEMENT_MODE and restores actions and active 
     assert.equal(startup2.command, "startup");
     const reg2 = await srv.waitForFrame((f) => f.command === "actions/register", dropIdx);
     const names2 = ((reg2.data?.actions ?? []) as Array<{ name: string }>).map((a) => a.name);
-    const expectedStableNames = getStableActions({ chaosEnabled: false }).map((a) => a.name).sort();
+    const expectedStableNames = ACTION_HANDLERS.filter(h => h.def.name !== "guest_action" &&
+      (h.modes.includes("PARK_DIRECTOR") || h.modes.includes("PLACEMENT_MODE"))).map(h => h.def.name).sort();
     assert.deepEqual(names2.sort(), expectedStableNames);
     const force2 = await srv.waitForFrame((f) => f.command === "actions/force", dropIdx);
     assert.equal(String(force2.data?.state).includes(`menu_id=${menuId}`), true);
@@ -180,7 +185,7 @@ test("ParkDirector triggers crisis actions/force on rain and falls back cleanly 
   try {
     await director.start();
     const idx = srv.frames.length;
-    engine.world = makeStubWorld("rain");
+    engine.world = makeRainWorld();
     await director.checkWorldTriggers();
 
     const force = await srv.waitForFrame(
@@ -249,6 +254,8 @@ test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a
         idx,
       );
 
+      await srv.waitForReady(idx);
+
       const [rides, staff] = await Promise.all([ipc.getRides(), ipc.getStaff()]);
       const builtRide = rides.find((r) => r.name === "Neuro Carousel");
       assert.ok(builtRide, "Expected Neuro Carousel in live OpenRCT2 rides");
@@ -285,6 +292,7 @@ test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a
         idx,
       );
       assert.equal(String(hireCtx.data?.message).includes("Mechanic"), true);
+      await srv.waitForReady(idx);
 
       idx = srv.frames.length;
       srv.sendAction("e2e-6", "manage_finances", {
@@ -555,6 +563,14 @@ test("every registered action has a handler, and arguments are validated against
   assert.equal(check("choose_site", { menu_id: 3, choice: 1, price_dollars: 500 }).ok, false, "price over maximum");
   assert.equal(check("choose_site", { menu_id: 3, choice: 1, name: "   " }).ok, false, "blank name");
   assert.equal(check("manage_staff", { action: "promote" }).ok, false, "value outside enum");
+  assert.deepEqual(check("choose_site", { menu_id: "3", choice: "1.0", name: "007", price_dollars: "2.50" }),
+    { ok: true, args: { menu_id: 3, choice: 1, name: "007", price_dollars: 2.5 } });
+  for (const choice of [" ", "1.1", "1abc", "1e2", "0x1", "1.00000000000000001"]) {
+    assert.equal(check("choose_site", { menu_id: 3, choice }).ok, false, choice);
+  }
+  const bool = { type: "object" as const, properties: { open: { type: "boolean" } } };
+  assert.deepEqual(validateArgs(bool, { open: " False " }), { ok: true, args: { open: false } });
+  assert.equal(validateArgs(bool, { open: "nope" }).ok, false);
   assert.equal(check("update_ride", { ride_id: 1, colour: "red" }).ok, false, "unknown argument");
   assert.equal(check("inspect_park", "rides").ok, false, "non-object arguments");
   assert.deepEqual(check("cancel_build", {}), { ok: true, args: {} });
@@ -567,7 +583,7 @@ test("formatParkBrief lists full capabilities & scenery styles, and scenery styl
   for (const token of [
     "facilities",
     "custom_coaster",
-    "sync_with_ride_id",
+    "hire_handyman with count",
     "transport_ride",
     "color_theme",
     "zone_id",
@@ -579,6 +595,7 @@ test("formatParkBrief lists full capabilities & scenery styles, and scenery styl
   ]) {
     assert.equal(brief.includes(token), true, `Brief missing "${token}"`);
   }
+  assert.match(formatBuildCatalog("custom_coaster", [{ number: 1, label: "Coaster" }]), /sync_with_ride_id/);
   assert.equal(formatInspectReport("zones", world).includes("Available scenery styles: auto, trees, medieval"), true);
 
   const srv = await MockNeuroServer.start();
@@ -611,11 +628,11 @@ test("formatParkBrief lists full capabilities & scenery styles, and scenery styl
   }
 });
 
-test("ParkDirector repeats brief on reconnect and on periodic game days while idle, and flushes queued offline context", async () => {
+test("ParkDirector refreshes after sent tokens, resets on reconnect and ignores game speed", async () => {
   const srv = await MockNeuroServer.start();
   const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, reconnectDelayMs: 40 });
   const engine = new StubDirectorEngine();
-  const director = new ParkDirector(neuro, engine, { briefRefreshDays: 3 });
+  const director = new ParkDirector(neuro, engine, { briefRefreshTokens: 1000 });
 
   try {
     await director.start();
@@ -628,7 +645,9 @@ test("ParkDirector repeats brief on reconnect and on periodic game days while id
       await new Promise((r) => setTimeout(r, 10));
     }
     assert.equal(neuro.isConnected(), false);
+    const beforeDrop = director.getTokenUsage();
     neuro.sendContext("Work completed during drop.", true);
+    assert.deepEqual(director.getTokenUsage(), beforeDrop);
 
     await srv.waitForFrame((f) => f.command === "startup", dropIdx);
     const queued = await srv.waitForFrame(
@@ -641,13 +660,20 @@ test("ParkDirector repeats brief on reconnect and on periodic game days while id
       dropIdx,
     );
     assert.equal(reconBrief.command, "context");
+    assert.match(String(reconBrief.data?.message), /Controls: start_build/);
 
     // `onNeuroReconnected` runs `refreshWorldSafe()` asynchronously after startup, so let it settle.
     await director.idle();
 
-    // 3 day_changed events trigger a silent periodic brief while idle in PARK_DIRECTOR.
+    const connected = director.getTokenUsage();
+    assert.equal(connected.sinceBrief, 0);
+    assert.equal(connected.sent.registrations, 2);
+    assert.equal(connected.sent.schemas, connected.catalog.schemas * 2);
+    assert.equal(connected.sent.descriptions, connected.catalog.descriptions * 2);
+    assert.ok(connected.sent.contexts > beforeDrop.sent.contexts);
+    // Simulate an accelerated month without sending any new park information.
     const dayIdx = srv.frames.length;
-    for (let d = 1; d <= 3; d++) {
+    for (let d = 1; d <= 28; d++) {
       await director.handlePluginEvent({
         v: PROTOCOL_VERSION,
         type: "evt",
@@ -655,11 +681,21 @@ test("ParkDirector repeats brief on reconnect and on periodic game days while id
         payload: { year: 1, month: 0, day: d },
       });
     }
+    const spent = director.getTokenUsage().sinceBrief;
+    assert.ok(spent < 999);
+    neuro.sendContext("a".repeat((999 - spent) * 4));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(director.getTokenUsage().sinceBrief, 999);
+    assert.equal(srv.frames.slice(dayIdx).some(f => String(f.data?.message).includes("Park: Mock Park")), false);
+    neuro.sendContext("abcd");
     const periodic = await srv.waitForFrame(
       (f) => f.command === "context" && String(f.data?.message).includes("Park: Mock Park") && f.data?.silent === true,
       dayIdx,
     );
     assert.equal(periodic.command, "context");
+    assert.doesNotMatch(String(periodic.data?.message), /Controls:|Park ops:|Scenery styles:/);
+    assert.equal(director.getTokenUsage().sinceBrief, 0);
+    assert.equal(director.getTokenUsage().sent.registrations, 2);
   } finally {
     director.stop();
     neuro.close();
@@ -678,7 +714,7 @@ test("An unanswered crisis clears cleanly when superseded by another mode force"
     await srv.waitForFrame((f) => f.command === "actions/register");
 
     let idx = srv.frames.length;
-    engine.world = makeStubWorld("rain");
+    engine.world = makeRainWorld();
     await director.checkWorldTriggers();
     await srv.waitForFrame(
       (f) => f.command === "actions/force" && (f.data?.action_names as string[])?.[0] === "resolve_event",
@@ -746,6 +782,14 @@ test("Proactive transport prompt triggers on tired guests/far zone and opens tra
 
   try {
     await director.start();
+    await director.checkWorldTriggers();
+    assert.equal(director.getActiveCrisis(), null, "fatigue alone does not justify transport");
+    world.rides.push({ ...world.rides[0], id: 2 });
+    world.analysis.zones.push({ ...world.analysis.zones[0], id: 2, name: "Hill", centerX: 62,
+      trafficScore: 1, rideIds: [] });
+    await director.checkWorldTriggers();
+    assert.equal(director.getActiveCrisis(), null, "empty land is not a transport destination");
+    world.analysis.zones[1]!.rideIds.push(2);
     let idx = srv.frames.length;
     await director.checkWorldTriggers();
     const force = await srv.waitForFrame(
@@ -794,7 +838,7 @@ test("Action handlers validate facilities, manage_staff.zone_id, manage_finances
       true,
     );
 
-    // manage_finances ride_voucher requires known ride_id; ride_id rejected on other campaigns
+    // Only targeted campaigns consume ride_id, including the real ride #0.
     srv.sendAction("m-miss", "manage_finances", { ad_campaign: "ride_voucher" });
     assert.equal(
       (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-miss", idx)).data?.success,
@@ -805,13 +849,22 @@ test("Action handlers validate facilities, manage_staff.zone_id, manage_finances
       (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-unk", idx)).data?.success,
       false,
     );
-    srv.sendAction("m-extra", "manage_finances", { ad_campaign: "park_ads", ride_id: 1 });
-    assert.equal(
-      (await srv.waitForFrame((f) => f.command === "action/result" && f.data?.id === "m-extra", idx)).data?.success,
-      false,
-    );
+    for (const [id, args] of Object.entries({
+      "m-extra": { ad_campaign: "park_ads", ride_id: 0 },
+      "m-bad-extra": { ad_campaign: " PARK_ADS ", ride_id: "n/a", campaign_weeks: "4" },
+    })) {
+      srv.sendAction(id, "manage_finances", args);
+      const result = await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === id, idx);
+      assert.equal(result.data?.success, true);
+      assert.doesNotMatch(String(result.data?.message), /ride_id/);
+      await director.idle();
+      assert.equal(engine.financeCalls.at(-1)?.rideId, undefined);
+      assert.equal(engine.financeCalls.at(-1)?.adCampaign, "park_ads");
+    }
+    assert.equal(engine.financeCalls.length, 2);
     for (const [id, args] of Object.entries({
       "missing-target": { ad_campaign: "ride_ads" },
+      "missing-stall": { ad_campaign: "food_voucher" },
       "missing-campaign": { campaign_weeks: 4 },
       "long-campaign": { ad_campaign: "park_ads", campaign_weeks: 7 },
       "invalid-funding": { research_funding: 4 },
@@ -878,7 +931,8 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
     id: 7,
     name: "Crash Coaster",
     crashed: true,
-    stations: [{ x: tileToWorld(15), y: tileToWorld(15), z: 112, hasEntrance: true, hasExit: true }],
+    stations: [{ x: tileToWorld(15), y: tileToWorld(15), z: 112, hasEntrance: true, hasExit: true,
+      exit: { x: tileToWorld(15), y: tileToWorld(16), z: 112, direction: 3 } }],
   };
   world.analysis.zones = [{ id: 1, name: "West Midway", centerX: 16, centerY: 16, rideIds: [7], buildableTiles: 80, trafficScore: 20 }];
 
@@ -918,7 +972,7 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
     client,
     world: { getGrid: async () => grid, peekGrid: () => grid } as never,
     stage,
-    catalog: { load: async () => ({ td6Designs: [] }) } as never,
+    catalog: new EngineCatalog(client, ""),
     scenes: new SceneRunner(client, stage),
   };
 
@@ -1226,6 +1280,63 @@ test("rain ending offers restore, keep and custom prices only for affected kiosk
     await answer(await prompt("sunny"), 2);
     assert.deepEqual(prices(), [200, 200, 200, 200]);
     assert.ok(kiosks.every(k => k.price[0] === 10));
+  } finally {
+    director.stop();
+    neuro.close();
+    await srv.close();
+  }
+});
+
+test("breakdown reports distinguish an entrance-only station from the repair exit", () => {
+  const world = makeStubWorld();
+  const ride = world.rides[0]!;
+  const station = ride.stations[0]!;
+  ride.brokenDown = true;
+  ride.stations = [
+    { ...station, stationIndex: 0, exit: { x: 320, y: 352, z: 112 }, hasEntrance: false },
+    { ...station, stationIndex: 1, hasExit: false },
+  ];
+  assert.match(formatInspectReport("rides", world), /station 0 exit \(10,11\) covered by none station 1 \(entrance only\)/);
+});
+
+test("finance requests repair irrelevant targets, preserve ride zero and detect repeated rejections", async () => {
+  const srv = await MockNeuroServer.start();
+  const logs: string[] = [];
+  const neuro = new NeuroClient({ wsUrl: `ws://127.0.0.1:${srv.port}`, onLog: line => logs.push(line) });
+  const engine = new StubDirectorEngine();
+  engine.world.rides[0].id = 0;
+  const director = new ParkDirector(neuro, engine, { settings: new SettingsStore() });
+  let sequence = 0;
+  async function send(args: Record<string, unknown>, success: boolean) {
+    const id = "finance-" + sequence++;
+    srv.sendAction(id, "manage_finances", args);
+    const result = await srv.waitForFrame(f => f.command === "action/result" && f.data?.id === id);
+    assert.equal(result.data?.success, success, String(result.data?.message));
+    await director.idle();
+    return String(result.data?.message);
+  }
+  try {
+    await director.start();
+    await srv.waitForFrame(f => f.command === "actions/register");
+    for (const ad_campaign of ["free_entry", "half_price", "park_ads"]) {
+      await send({ ad_campaign, ride_id: 0, campaign_weeks: "4" }, true);
+      const change = engine.financeCalls.at(-1)!;
+      assert.equal(change.rideId, undefined);
+      assert.equal(change.adCampaign, ad_campaign);
+      assert.equal(change.campaignWeeks, 4);
+    }
+    const missing = { ad_campaign: "ride_ads", campaign_weeks: 3 };
+    assert.doesNotMatch(await send(missing, false), /Unchanged/);
+    assert.match(await send({ campaign_weeks: 3, ad_campaign: "ride_ads" }, false), /failed 2 times.*ride_id/);
+    assert.match(await send(missing, false), /failed 3 times/);
+    assert.equal(logs.filter(s => s.includes("Repeated SDK rejection")).length, 1);
+    assert.equal(engine.financeCalls.length, 3);
+    await send({ ...missing, ride_id: "0" }, true);
+    assert.equal(engine.financeCalls.at(-1)?.rideId, 0);
+    assert.doesNotMatch(await send(missing, false), /Unchanged/);
+    await send({ ...missing, ride_id: "0x0" }, false);
+    await send({ ad_campaign: "park_ads", campaign_weeks: "7" }, false);
+    assert.equal(engine.financeCalls.length, 4);
   } finally {
     director.stop();
     neuro.close();

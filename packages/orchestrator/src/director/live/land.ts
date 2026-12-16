@@ -27,10 +27,11 @@ function available(t: TileSummary, kind: Kind): boolean {
 }
 
 /** Distance to a usable midway, including across gaps outside today's boundary. */
-function pathDistances(grid: TileGrid): Int32Array {
+function pathDistances(grid: TileGrid) {
   const d = new Int32Array(grid.width * grid.height).fill(-1);
   const queue = grid.getReachablePathTiles().filter(t => grid.permits(t, t.pathZ, t.pathZ + CLEARANCE_Z)).map(t => t.y * grid.width + t.x);
-  if (!queue.length) for (const g of grid.gateStarts()) queue.push(g.y * grid.width + g.x);
+  const needsPath = !queue.length;
+  if (needsPath) for (const g of grid.gateStarts()) queue.push(g.y * grid.width + g.x);
   for (const i of queue) d[i] = 0;
   for (let j = 0; j < queue.length; j++) {
     const i = queue[j]!;
@@ -40,12 +41,12 @@ function pathDistances(grid: TileGrid): Int32Array {
       queue.push(n);
     }
   }
-  return d;
+  return { distances: d, startAtGate: needsPath && queue.length > 0 };
 }
 
 export function surveyLand(grid: TileGrid, near?: LandRequest["near"]) {
   const rules = grid.construction;
-  const distances = pathDistances(grid);
+  const { distances, startAtGate } = pathDistances(grid);
   const best = new Map<string, Parcel & { score: number }>();
   let dry = 0, water = 0, rights = 0, hills = 0, remoteLand = false;
   for (let y = 1; y < grid.height - 1; y++) for (let x = 1; x < grid.width - 1; x++) {
@@ -91,7 +92,7 @@ export function surveyLand(grid: TileGrid, near?: LandRequest["near"]) {
   }
   const parcels = [...best.values()].sort((a, b) => b.size - a.size || a.score - b.score);
   const advice = [
-    [...grid.gateStarts()].some(g => distances[g.y * grid.width + g.x] === 0) &&
+    startAtGate &&
       "start with path_expansion from the park entrance",
     dry + " clear flat tiles near paths for compact builds",
     hills && hills + " sloping tiles (try prefer_tunnels)",

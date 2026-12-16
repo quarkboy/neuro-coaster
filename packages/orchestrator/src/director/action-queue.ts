@@ -1,5 +1,14 @@
 export const MOTOR_READY = "Motor ready. Queue empty. Choose your next action.";
 
+/** Dispatch and litter pickup use different staff. Hiring, firing and
+ * changing patrols reserve both roles, as can a full staff rebalance. */
+export function writeGroup(group: string | undefined, action: unknown): string | undefined {
+  if (group === "staff" && (action === "dispatch_mechanic" || action === "clean_litter")) {
+    return "staff:" + action;
+  }
+  return group;
+}
+
 /** Acknowledgements stay ordered without waiting for game work. Writers,
  * operator overrides and timeouts share one lane. Reports and stop bypass it. */
 export class ActionQueue {
@@ -10,6 +19,7 @@ export class ActionQueue {
   private accepting = 0;
   private readonly writers = new Set<{ group?: string }>();
   private readonly reports = new Set<Promise<void>>();
+  private maintaining = false;
   private hadWork = false;
   private readonly onDrain?: () => void;
 
@@ -23,13 +33,34 @@ export class ActionQueue {
     this.onDrain?.();
   }
 
+  get inMaintenance() { return this.maintaining; }
   get pending() { return this.writers.size; }
-  get busy() { return this.accepting > 0 || this.pending > 0; }
+  get busy() { return this.maintaining || this.accepting > 0 || this.pending > 0; }
+
+  /** Share the writer lane without reserving a player action or generating
+   * a spurious decision on completion. Player writes can reserve behind it. */
+  maintain(task: () => Promise<void>): Promise<void> | undefined {
+    if (this.busy || this.reporting) return;
+    this.maintaining = true;
+    const run = this.execChain.then(task).finally(() => {
+      this.maintaining = false;
+      this.checkDrain();
+    });
+    this.execChain = run.then(noop, noop);
+    return run;
+  }
+
+  requestDecision() {
+    this.hadWork = true;
+    this.checkDrain();
+  }
 
   /** A missing group means exclusive. Only independent groups may wait behind one another. */
   canSchedule(group?: string): boolean {
     for (const writer of this.writers) {
-      if (!group || !writer.group || writer.group === group) return false;
+      const other = writer.group;
+      if (!group || !other || group === other) return false;
+      if (group.startsWith(other + ":") || other.startsWith(group + ":")) return false;
     }
     return true;
   }

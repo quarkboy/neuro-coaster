@@ -838,6 +838,7 @@ test("MotorStage performAreaSteps drives native ride_construction track-builder 
     },
     {
       kind: "demolish",
+      undoHead: { rideId: 5, x: 576, y: 160, z: 0, direction: 3 },
       tile: { x: 17, y: 5 },
       z: 0,
       call: call("trackremove", { x: 544, y: 160, z: 0, direction: 2, trackType: TrackElemType.RIGHT_QUARTER_TURN_1_TILE, sequence: 0 }),
@@ -873,6 +874,19 @@ test("MotorStage performAreaSteps drives native ride_construction track-builder 
   assert.equal(game.clicks.includes("ride_construction.demolish"), true);
   assert.equal(game.clicks.includes("ride_construction.entrance"), true);
   assert.equal(game.clicks.includes("ride_construction.exit"), true);
+
+  // A closed circuit may reopen with a station selected. Never click
+  // Demolish on an unverified selection before removing the requested piece.
+  const state = engine.uiState.bind(engine);
+  engine.uiState = async () => {
+    const ui = await state();
+    if (ui?.construction) ui.construction.state = "selected";
+    return ui;
+  };
+  const remove = steps.find(step => step.kind === "demolish")!;
+  await stage.performAreaSteps([remove], true);
+  assert.equal(game.clicks.filter(c => c === "ride_construction.demolish").length, 1);
+  assert.deepEqual(game.direct, [remove.call]);
   await stage.settle();
   assert.deepEqual(game.openKinds(), []);
 });
@@ -1174,7 +1188,8 @@ test("a lost pickup receipt never repeats pickup while the matching staff tool i
     held = true;
     return null;
   };
-  op.findInWorld = async () => null;
+  let searches = 0;
+  op.findInWorld = async () => { searches++; return null; };
   const calls = [
     call("peeppickup", { type: PeepPickupType.PICKUP, id: 12, x: 0, y: 0, z: 0, playerId: 0 }),
     call("peeppickup", { type: PeepPickupType.PLACE, id: 12, x: 64, y: 64, z: 0, playerId: 0 }),
@@ -1182,7 +1197,8 @@ test("a lost pickup receipt never repeats pickup while the matching staff tool i
   await management.perform(calls, true);
   assert.equal(pickups, 1);
   assert.deepEqual(game.direct, [calls[1]]);
-  assert.ok(notes.some((message) => message.includes("direct placement only")));
+  assert.equal(searches, 2);
+  assert.ok(notes.some(message => message.includes("Direct placement at (64,64,0): no visible drop target")));
   await management.settle();
 });
 
@@ -1246,7 +1262,7 @@ test("a build theme uses the native palette order and skips unavailable colours"
   assert.ok(state);
   engine.uiState = async () => ({ ...state, colourOrder: [8, 5, 2] });
   op.inspect = async () => ({ kind: "ride", number: 7, x: 0, y: 0, width: 200, height: 200, page: 4 });
-  op.clickable = async () => true;
+  op.widget = async () => ({ onPage: true, isVisible: true });
   const colour = call("ridesetappearance", { ride: 7, type: RideSetAppearanceType.TRACK_COLOUR_MAIN, index: 0, value: 5 });
   let clicks = 0;
   op.chooseFromDropdown = async (_, id, key, row) => {
@@ -1262,7 +1278,56 @@ test("a build theme uses the native palette order and skips unavailable colours"
     return entry;
   };
   assert.ok((await buildSetting(colour, signal))?.ok);
-  op.clickable = async () => false;
-  assert.equal(await buildSetting(colour, signal), null);
+  op.widget = async () => ({ onPage: true, isVisible: false });
+  for (const type of [
+    RideSetAppearanceType.TRACK_COLOUR_MAIN, RideSetAppearanceType.TRACK_COLOUR_ADDITIONAL,
+    RideSetAppearanceType.TRACK_COLOUR_SUPPORTS, RideSetAppearanceType.VEHICLE_COLOUR_BODY,
+    RideSetAppearanceType.VEHICLE_COLOUR_TRIM, RideSetAppearanceType.VEHICLE_COLOUR_TERTIARY,
+  ]) {
+    assert.deepEqual(await buildSetting({ ...colour, args: { ...colour.args, type } }, signal),
+      { ok: true, cost: 0, error: 0 });
+  }
+  for (const widget of [null, { onPage: false }, { onPage: true, isVisible: true, isDisabled: true }]) {
+    op.widget = async () => widget;
+    assert.equal(await buildSetting(colour, signal), null);
+  }
   assert.equal(clicks, 1);
+});
+
+test("staff pickup keeps its owner window and suppresses the world click if pickup is cancelled during hover", async () => {
+  const { game, engine } = await setup();
+  game.staff.push({ id: 12, type: 0, name: "Pat", orders: 1 });
+  const op = new UiOperator(engine, new Choreographer(engine, () => 0.5));
+  const management = new UiManagement(op, game, () => {});
+  const original = engine.uiState.bind(engine);
+  let held = false;
+  let hovered = false;
+  let clicked = false;
+  engine.uiState = async () => {
+    const state = await original();
+    if (state && held) state.tool = { window: "staff", windowNumber: 12, key: "pickup", widget: 9 };
+    return state;
+  };
+  op.clickable = async () => true;
+  op.clickForAction = async () => {
+    held = true;
+    return null;
+  };
+  op.findInWorld = async (_point, accept, _signal, options) => {
+    assert.ok(options?.keepOpen?.has("staff"));
+    assert.equal(accept({ type: "footpath", overWorld: true, z: 112 }), false);
+    assert.equal(accept({ type: "footpath", overWorld: true, z: 176 }), true);
+    engine.pick = async () => ({ type: "terrain", overWorld: true });
+    engine.moveCursor = async () => { hovered = true; held = false; };
+    engine.cursorAction = async () => { clicked = true; };
+    return { x: 250, y: 300 };
+  };
+  await assert.rejects(management.perform([
+    call("peeppickup", { type: PeepPickupType.PICKUP, id: 12, x: 0, y: 0, z: 0, playerId: 0 }),
+    call("peeppickup", { type: PeepPickupType.PLACE, id: 12, x: 64, y: 64, z: 176, playerId: 0 }),
+  ], true), /ended before placement/);
+  assert.ok(hovered);
+  assert.equal(clicked, false);
+  assert.deepEqual(game.direct, []);
+  await management.settle();
 });

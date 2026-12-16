@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { UiOperator } from "../packages/orchestrator/src/motor/ui-operator.ts";
+import { Choreographer } from "../packages/orchestrator/src/motor/choreographer.ts";
 import { manhattan, PatrolAreaMode, type MotorCursorParams } from "@neuro-coaster/protocol";
 import { MotorEngine } from "../packages/orchestrator/src/motor/engine.ts";
 import { dragPatrol, patrolBrushes, patrolStrokes, patrolTarget } from "../packages/orchestrator/src/motor/patrol-strokes.ts";
@@ -115,4 +117,20 @@ test("square brushes cover mixed add/erase masks without touching holes or toggl
   assert.deepEqual(mask, new Set(wanted.map(p => JSON.stringify(p))));
   assert.deepEqual(patrolBrushes(wanted, wanted), []);
   assert.ok(patrolBrushes(old, wanted, 1).every(p => p.size === 1));
+});
+
+test("a delayed brush change is confirmed without an extra click", async () => {
+  const engine = new MotorEngine({ client: new FakeGame(), getSpeed: () => 8 });
+  const choreographer = new Choreographer(engine);
+  const op = new UiOperator(engine, choreographer);
+  let clicks = 0;
+  let reads = 0;
+  op.clickable = async () => true;
+  choreographer.hoverWidget = async () => true;
+  engine.cursorAction = async () => { clicks++; };
+  engine.uiState = async () =>
+    ({ captured: true, patrolStaffId: 7, land: { size: ++reads <= 2 ? 3 : 2 } }) as NonNullable<Awaited<ReturnType<MotorEngine["uiState"]>>>;
+  assert.equal(await op.setToolSize("patrol_area", 2, new AbortController().signal), true);
+  assert.equal(clicks, 1);
+  assert.equal(reads, 3);
 });

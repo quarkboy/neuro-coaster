@@ -50,7 +50,7 @@ export async function withMotorSession(
     : path.join(config.rct2DataPath, "Scenarios", options.scenario ?? "Crazy Castle.SC6");
   try {
     launcher.start({ headless: false, scenarioPath, userDataPath, ipcPort, hostPort });
-    await client.connect();
+    await client.connect(150);
     await client.registerAgent({ agentId, agentName });
     world.attach();
     const motor = new MotorEngine({ client, getSpeed: () => 8 });

@@ -1,3 +1,4 @@
+import { specialLayouts, usesSpecialLayout } from "./special-layouts.ts";
 import {
   CLEARANCE_Z,
   LAND_STEP_Z,
@@ -13,14 +14,13 @@ import {
   type CoasterRideSpec,
   type CoasterSimPieceInput,
   type InventedRideInfo,
+  type TileSummary,
   type TileXY,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 import {
   addOccupiedSpans,
   buildOccupiedSpans,
-  isImpulseShuttle,
-  IMPULSE_SPIKES,
   getSupportedMacroElements,
   isTrackFootprintClear,
   maxTrackHeightZ,
@@ -44,6 +44,8 @@ export const CUSTOM_STATION_TYPES: readonly number[] = [
   E.END_STATION,
 ];
 
+// OpenRCT2 kMaxRideEntranceOrExitHeight is an absolute coordinate.
+const MAX_HUT_BASE_Z = 244 * 8;
 const STATION_Z_OFFSETS = [0, 16, 32] as const;
 const MIN_CORRIDOR_CLEAR_TILES = 35;
 const MIN_SITE_SPACING = 6;
@@ -114,6 +116,27 @@ export interface HutGround {
   exit: HutSpot;
 }
 
+/** Unlike a ground-level building, a station can stand on supports over water.
+ * Ownership and obstacles apply before we choose a common deck height. */
+export function stationCell(tile: TileSummary | undefined): tile is TileSummary {
+  return !!tile?.owned && !tile.isParkEntrance && !tile.hasTrack && !tile.hasPath &&
+    !tile.hasScenery && !tile.hasEntrance;
+}
+
+export function trackDeckFits(grid: TileGrid, t: TileXY, z: number, spec?: CoasterRideSpec) {
+  const cell = grid.get(t.x, t.y);
+  return stationCell(cell) && z >= effectiveGroundZ(cell) &&
+    (!spec || z + CLEARANCE_Z - cell.surfaceZ <= maxTrackHeightZ(spec)) &&
+    grid.isZRangeFree(t.x, t.y, z, z + Math.max(CLEARANCE_Z, spec?.clearanceHeight ?? 0));
+}
+
+function hutDeckFits(grid: TileGrid, t: TileXY, z: number) {
+  const cell = grid.get(t.x, t.y);
+  return stationCell(cell) && z >= effectiveGroundZ(cell) && z <= MAX_HUT_BASE_Z &&
+    z - Math.max(cell.surfaceZ, cell.waterHeight) <= MAX_HUT_HEIGHT_Z &&
+    grid.isZRangeFree(t.x, t.y, z, z + RIDE_ENTRANCE_HEIGHT_Z);
+}
+
 /**
  * The tiles a walked station covers once moved by `offset` tiles, with the
  * highest ground under them. Null unless every one is owned and clear.
@@ -129,7 +152,7 @@ export function clearStationGround(
     const x = offset.x + worldToTile(piece.x);
     const y = offset.y + worldToTile(piece.y);
     const tile = grid.get(x, y);
-    if (!tile || !tile.owned || !grid.isClearForBuilding(x, y, false)) return null;
+    if (!stationCell(tile)) return null;
     stationTiles.push({ x, y });
     maxGroundZ = Math.max(maxGroundZ, effectiveGroundZ(tile));
   }
@@ -157,7 +180,7 @@ export function findHutGround(
     const x = stationTiles[offset.stationIdx]!.x + d.dx;
     const y = stationTiles[offset.stationIdx]!.y + d.dy;
     const tile = grid.get(x, y);
-    if (!tile || !grid.isClearForBuilding(x, y, false)) return null;
+    if (!stationCell(tile)) return null;
     return { x, y, sideDir, surfaceZ: tile.surfaceZ, groundZ: effectiveGroundZ(tile) };
   };
   const entrance = spot(layout.entrance);
@@ -183,7 +206,7 @@ export function hutPairAt(
   z: number,
 ): { entrance: StationHutSpec; exit: StationHutSpec } | null {
   const hut = (spot: HutSpot): StationHutSpec | null => {
-    if (z - spot.surfaceZ > MAX_HUT_HEIGHT_Z || !grid.permits(grid.get(spot.x, spot.y)!, z, z + 56)) return null;
+    if (!hutDeckFits(grid, spot, z)) return null;
     if (grid.hasWallBetween(spot.x, spot.y, spot.sideDir)) return null;
     return { x: spot.x, y: spot.y, z, direction: reverseDir(spot.sideDir) };
   };
@@ -303,15 +326,12 @@ export function routeStationPaths(
  */
 export function stationStillFits(
   grid: TileGrid,
-  station: { stationTiles: readonly TileXY[]; origin: TrackHead; entrance: StationHutSpec; exit: StationHutSpec },
+  station: { spec?: CoasterRideSpec; stationTiles: readonly TileXY[]; origin: TrackHead; entrance: StationHutSpec; exit: StationHutSpec },
 ): boolean {
   const z = station.origin.z;
-  const tiles: TileXY[] = [...station.stationTiles, station.entrance, station.exit];
-  for (const t of tiles) {
-    const cell = grid.get(t.x, t.y);
-    if (!cell || !grid.permits(cell, z, z + CLEARANCE_Z) || !grid.isClearForBuilding(t.x, t.y, false) || effectiveGroundZ(cell) > z) return false;
-  }
+  if (!station.stationTiles.every(t => trackDeckFits(grid, t, z, station.spec))) return false;
   for (const hut of [station.entrance, station.exit]) {
+    if (hut.z !== z || !hutDeckFits(grid, hut, z)) return false;
     if (grid.hasWallBetween(hut.x, hut.y, reverseDir(hut.direction))) return false;
   }
   return true;
@@ -334,15 +354,15 @@ export function stationPiecesAt(
 }
 
 export function stationStarters(spec: CoasterRideSpec, segments: Map<number, TrackSegmentInfo>) {
-  return isImpulseShuttle(spec)
-    ? IMPULSE_SPIKES
+  return usesSpecialLayout(spec)
+    ? specialLayouts(spec)
     : getSupportedMacroElements(spec, segments).filter(m =>
         spec.flags.chainLift || spec.flags.curvedLift
           ? m.category === "lift"
           : m.id === "booster_3" || m.id === "straight_2");
 }
 
-/** Reserve a viable first climb and return route, or the entire open-ended spike. */
+/** Reserve a viable first climb and return route, or an entire special layout. */
 export function starterFootprint(
   grid: TileGrid,
   origin: TrackHead,
@@ -351,7 +371,7 @@ export function starterFootprint(
   reserved: PieceTile[],
   maxNodes: number,
 ): PieceTile[] | null {
-  const shuttle = isImpulseShuttle(spec);
+  const special = usesSpecialLayout(spec);
   const starters = stationStarters(spec, segments);
   const maxHeightAboveGroundZ = maxTrackHeightZ(spec);
   for (const starter of starters) {
@@ -361,7 +381,7 @@ export function starterFootprint(
     const climb = walk.pieces.slice(CUSTOM_STATION_TYPES.length).flatMap((p) => p.tiles);
     const spans = buildOccupiedSpans([...station, ...reserved]);
     if (!isTrackFootprintClear(grid, climb, spans, { maxHeightAboveGroundZ, clearanceHeight: spec.clearanceHeight })) continue;
-    if (shuttle) return climb;
+    if (special) return climb;
     addOccupiedSpans(spans, climb);
     const route = findReturnToStationPath(grid, walk.end, origin, spec, segments, spans, {
       maxNodes, allowChainClimb: true, maxHeightAboveGroundZ,
@@ -377,7 +397,7 @@ function stationTunnel(
   reserved: PieceTile[],
 ): StationTunnel | undefined {
   const station = walkTrack(CUSTOM_STATION_TYPES, segments, origin);
-  if (!station || isImpulseShuttle(spec)) return;
+  if (!station || usesSpecialLayout(spec)) return;
   const palette = getSupportedMacroElements(spec, segments);
   const opts = { clearanceHeight: spec.clearanceHeight, maxHeightAboveGroundZ: maxTrackHeightZ(spec) };
   const base = [...station.pieces.flatMap(p => p.tiles), ...reserved];
@@ -466,7 +486,7 @@ function hasClearParallelFlank(
     const px = st.x + oppDelta.dx;
     const py = st.y + oppDelta.dy;
     const cell = grid.get(px, py);
-    if (!cell || !grid.isClearForBuilding(px, py, false) || effectiveGroundZ(cell) > originZ) {
+    if (!cell || !trackDeckFits(grid, cell, originZ)) {
       return false;
     }
   }
@@ -485,10 +505,7 @@ function hasClearParallelFlank(
     if (
       ec &&
       xc &&
-      grid.isClearForBuilding(ex, ey, false) &&
-      grid.isClearForBuilding(xx, xy, false) &&
-      effectiveGroundZ(ec) <= originZ &&
-      effectiveGroundZ(xc) <= originZ
+      hutDeckFits(grid, ec, originZ) && hutDeckFits(grid, xc, originZ)
     ) {
       return true;
     }
@@ -516,7 +533,6 @@ function countCorridorClearTiles(
       t &&
       grid.permits(t, stationZ, stationZ + 48) &&
       !t.isParkEntrance &&
-      t.waterHeight === 0 &&
       !t.hasPath &&
       !t.hasEntrance &&
       !t.hasTrack &&
@@ -539,7 +555,6 @@ function countCorridorClearTiles(
       t &&
       grid.permits(t, stationZ, stationZ + 48) &&
       !t.isParkEntrance &&
-      t.waterHeight === 0 &&
       !t.hasPath &&
       !t.hasEntrance &&
       !t.hasTrack &&
@@ -559,7 +574,7 @@ function countCorridorClearTiles(
       const tx = cx + dx;
       const ty = cy + dy;
       const t = grid.get(tx, ty);
-      if (!t || (!t.owned && !t.hasRights) || t.isParkEntrance || t.waterHeight > 0) continue;
+      if (!t || (!t.owned && !t.hasRights) || t.isParkEntrance) continue;
       if (!t.hasPath && !t.hasTrack && !t.hasEntrance && !t.hasScenery && effectiveGroundZ(t) <= stationZ + 32) {
         corridorTiles++;
       }
@@ -610,7 +625,7 @@ export function planCustomCoasterStationSites(
   for (let y = bounds.minY; y <= bounds.maxY; y += 2) {
     for (let x = bounds.minX; x <= bounds.maxX; x += 2) {
       const anchor = grid.get(x, y);
-      if (!anchor || !anchor.owned || !grid.isClearForBuilding(x, y, false)) continue;
+      if (!stationCell(anchor)) continue;
 
       let nearestPathDist = Infinity;
       for (const pt of reachablePaths) {
@@ -629,12 +644,22 @@ export function planCustomCoasterStationSites(
 
         const stationStartTile = stationTiles[0]!;
         const exitStationTile = stationTiles[3]!;
+        // A dry station at the shoreline may need raising to clear water
+        // immediately beyond either end. Check the runway at that height.
+        const fwd = dirDelta(dir);
+        let runwayZ = maxGroundZ;
+        for (let k = -3; k <= 4; k++) {
+          if (k === 0) continue;
+          const end = k > 0 ? exitStationTile : stationStartTile;
+          const water = grid.get(end.x + k * fwd.dx, end.y + k * fwd.dy)?.waterHeight;
+          if (water) runwayZ = Math.max(runwayZ, water + LAND_STEP_Z);
+        }
         const { corridorTiles, aheadClear, behindClear } = countCorridorClearTiles(
           grid,
           stationStartTile,
           exitStationTile,
           dir,
-          maxGroundZ,
+          runwayZ,
         );
         if (aheadClear < 4 || behindClear < 3 || corridorTiles < MIN_CORRIDOR_CLEAR_TILES) continue;
 
@@ -643,11 +668,10 @@ export function planCustomCoasterStationSites(
         for (const layout of HUT_LAYOUT_CANDIDATES) {
           const ground = findHutGround(grid, stationTiles, dir, layout);
           if (!ground) continue;
-          const minOriginZ = lowestHutStationZ(maxGroundZ, ground);
+          const minOriginZ = lowestHutStationZ(runwayZ, ground);
           for (const zOffset of STATION_Z_OFFSETS) {
             const huts = hutPairAt(grid, ground, minOriginZ + zOffset);
-            if (!huts || stationTiles.some(p => !grid.permits(grid.get(p.x, p.y)!, huts.entrance.z,
-              huts.entrance.z + spec.clearanceHeight))) continue;
+            if (!huts || !stationTiles.every(p => trackDeckFits(grid, p, huts.entrance.z, spec))) continue;
             hutOptions.push({ ...huts, zOffset: minOriginZ + zOffset - maxGroundZ });
             break;
           }
@@ -675,7 +699,7 @@ export function planCustomCoasterStationSites(
           corridorTiles,
           nearestPathDist,
           preScore,
-          ridge: isImpulseShuttle(spec) ? 0 : ridgeAhead(grid, exitStationTile, dir, firstHut.entrance.z),
+          ridge: usesSpecialLayout(spec) ? 0 : ridgeAhead(grid, exitStationTile, dir, firstHut.entrance.z),
         });
       }
     }

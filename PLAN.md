@@ -88,7 +88,7 @@ Instead of guessing coaster feasibility with naive formulas or limiting Neuro to
 
 - **Live Virtual-Train Pre-Simulation:** Every time an element is proposed or edited, the C++ scratch simulator steps a real multi-car train (`Vehicle::UpdateTrackMotion`) from the station across the *entire* partial track built so far using the ride's actual `RideObjectEntry` friction, mass, and train configuration.
 - **Cumulative Energy & Momentum Budget:** Because energy bleed is tracked end-to-end across every preceding hill, helix, and turn, the state report always reflects exact conditions at the track head (e.g., *"Track head: 35ft above station, arrives at 41 mph — enough momentum for a ~45ft crest or vertical loop; 18 tiles from station"*).
-- **Return routing.** A bounded search checks that circuit extensions leave a geometric way back to the station. A route can still stall or fail live placement. Impulse shuttles use a simulated return along their spike.
+- **Return routing.** A bounded search checks that circuit extensions leave a geometric way back to the station. A route can still stall or fail live placement. Inverted Impulse, Reverse Freefall and Air Powered Vertical use a simulated return along their spike. Heartline Twister uses paired reversing transfers.
 - **Plain-English Diagnostics & Auto-Suggested Fixes (`apply_fix`):**
   - **Stalls:** *"Train loses momentum halfway up hill #2 (0 mph) — lower by 15ft, drop earlier helix, or add a mid-course lift."*
   - **Lateral G / Intensity Spikes:** *"Train enters flat left turn #4 at 52 mph -> 4.3G lateral (Extreme intensity!) — bank the turn, widen radius, or add trim brakes before it."*
@@ -122,7 +122,7 @@ All three classic expert RCT2 tactics integrate cleanly without complicating the
 ## 4. Neuro SDK Modes & Action Schemas
 
 Following Neuro SDK best practices:
-- **Stable action registration:** The director checks four modes locally and uses `actions/force` to offer the next decision. Changing modes keeps the registered list stable. Scenario rules, available scenery and the chaos setting can change definitions or withdraw actions. See the [mode table](docs/neuro-integration.md).
+- **Action registration** follows three catalogs across four locally enforced modes. Park and placement share a catalog. Each builder has its own catalog throughout the draft. The director uses `actions/force` to offer the next decision. Scenario rules, available scenery and the chaos setting can change definitions or withdraw actions. See the [mode table](docs/neuro-integration.md).
 - **Answer first, then act:** an action is validated against its schema and answered with `action/result` immediately; its effect runs afterwards on a single queue and is reported as context. While a build is in progress further actions are refused rather than queued.
 - Dynamic lists (unlocked rides, candidate sites, coaster elements, fixes) live in numbered prompt state rather than churning schema `enum`s.
 - Stale choices are rejected via `menu_id` / `step_id` guards.
