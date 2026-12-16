@@ -14,7 +14,7 @@ import type { Stage, StagedBuild } from "../stage/stage.ts";
 import { formatDollars } from "./presenter.ts";
 
 /** Why a build did not complete. */
-export type BuildFailure =
+type BuildFailure =
   /** The engine refused the plan up front: the map no longer matches what was planned. */
   | "stale"
   /** The park cannot afford it. */
@@ -36,7 +36,7 @@ export interface BuildResult {
   error?: string;
 }
 
-export interface ExecuteBuildOptions {
+interface ExecuteBuildOptions {
   onRideCreated?: (rideId: number) => void;
   /** When given, the build is refused if its estimated cost exceeds this (tenths of a dollar). */
   availableCash?: number;
@@ -289,25 +289,4 @@ async function undoPlacedPaths(
   if (undo.length > 0) {
     await client.executeBatch(undo, false);
   }
-}
-
-/**
- * Tries plans in order until one builds. For automated placement where no
- * site was chosen in advance (tools, tests); a player-chosen site goes through
- * `executeBuildPlan` so a failure is reported rather than silently relocated.
- */
-export async function buildFirstViable(
-  client: IpcClient,
-  plans: Iterable<BuildPlan>,
-  stage: Stage,
-  options: ExecuteBuildOptions = {},
-): Promise<BuildResult> {
-  let last: BuildResult | null = null;
-  for (const plan of plans) {
-    last = await executeBuildPlan(client, plan, stage, options);
-    if (last.ok || last.failure === "cash" || last.failure === "cancelled") {
-      return last;
-    }
-  }
-  return last ?? { ok: false, cost: 0, queueTiles: 0, exitTiles: 0, error: "No buildable site found." };
 }

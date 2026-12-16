@@ -25,8 +25,8 @@ import type { BuildCategory, InspectTopic } from "./schemas.ts";
 const MONTHS = ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct"];
 
 export const BUILD_CATALOG_PAGE_SIZE = 12;
-export const INSPECT_LIST_PAGE_SIZE = 15;
-export const INSPECT_ZONES_PAGE_SIZE = 8;
+const INSPECT_LIST_PAGE_SIZE = 15;
+const INSPECT_ZONES_PAGE_SIZE = 8;
 
 interface PageSlice<T> {
   slice: readonly T[];
@@ -299,7 +299,7 @@ export function formatBuildCatalog(category: BuildCategory, options: BuildMenuOp
   return lines.join("\n");
 }
 
-export interface SiteProposalView {
+interface SiteProposalView {
   choice: number;
   summary: string;
 }

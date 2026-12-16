@@ -1,6 +1,6 @@
 import type { NeuroActionSchema } from "../neuro/types.ts";
 
-export type ValidationResult =
+type ValidationResult =
   | { ok: true; args: Record<string, unknown> }
   | { ok: false; message: string };
 

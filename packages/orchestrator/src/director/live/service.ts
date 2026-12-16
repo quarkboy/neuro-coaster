@@ -17,7 +17,7 @@ import { formatDollars } from "../currency.ts";
 import type { ActionExecutionFeedback } from "../engine.ts";
 import type { LiveContext } from "./context.ts";
 
-export const intervals = [10, 20, 30, 45, 60, 120];
+const intervals = [10, 20, 30, 45, 60, 120];
 export interface ServiceRequest {
   ride_id: number;
   station?: number;

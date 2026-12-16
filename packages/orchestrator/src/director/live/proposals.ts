@@ -61,7 +61,7 @@ const FRAME_RADIUS_TILES = 16;
  * What a proposal needs to be built later, possibly on a map that has
  * changed. It travels in `SiteProposal.payload`, which only this folder reads.
  */
-export type ProposalPayload = BuildPlanPayload | CoasterStationPayload;
+type ProposalPayload = BuildPlanPayload | CoasterStationPayload;
 
 export interface BuildPlanPayload {
   kind: "build_plan";

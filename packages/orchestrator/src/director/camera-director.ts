@@ -2,12 +2,12 @@ import { HEAT_CELL_TILES, tileToWorld, type CameraFocusParams } from "@neuro-coa
 import type { Stage } from "../stage/stage.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 
-export interface CameraTarget {
+interface CameraTarget {
   label: string;
   params: CameraFocusParams;
 }
 
-export interface CameraDirectorOptions {
+interface CameraDirectorOptions {
   stage: Stage;
   getWorld: () => DirectorWorldView | null;
   /** Read on every tick, so the setting can change while running. */

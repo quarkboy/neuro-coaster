@@ -4,7 +4,7 @@ import type { Rng } from "../motor/trajectories.ts";
 import type { Stage } from "../stage/stage.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 
-export interface PresenceDirectorOptions {
+interface PresenceDirectorOptions {
   stage: Stage;
   motor: MotorEngine;
   getWorld: () => DirectorWorldView | null;
@@ -19,7 +19,7 @@ export interface PresenceDirectorOptions {
   now?: () => number;
 }
 
-export type PresenceTick = "drifting" | "glanced" | "still";
+type PresenceTick = "drifting" | "glanced" | "still";
 
 /** How far the resting cursor wanders, in pixels. */
 const DRIFT_RADIUS = 70;

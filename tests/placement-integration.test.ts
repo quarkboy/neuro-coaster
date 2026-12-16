@@ -8,12 +8,12 @@ import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
-import { buildFirstViable, type BuildResult } from "../packages/orchestrator/src/director/build-executor.ts";
+import { executeBuildPlan, type BuildResult } from "../packages/orchestrator/src/director/build-executor.ts";
 import { withRideOptions, type BuildPlan } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { FLAT_RIDE_SPECS, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
 import { matchTd6ToInventedRide, planTd6Sites } from "../packages/orchestrator/src/solver/td6-placement.ts";
 import { scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
-import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
+import { HeadlessStage, type Stage } from "../packages/orchestrator/src/stage/stage.ts";
 import { analyzePark } from "../packages/orchestrator/src/world/analyzer.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
@@ -24,6 +24,16 @@ function* named(sites: Iterable<{ plan: BuildPlan }>, name: string): Generator<B
   for (const { plan } of sites) {
     yield withRideOptions(plan, { name });
   }
+}
+
+/** Tries plans in order until one builds; a lack of cash would fail them all. */
+async function buildFirstViable(client: IpcClient, plans: Iterable<BuildPlan>, stage: Stage): Promise<BuildResult> {
+  let last: BuildResult | null = null;
+  for (const plan of plans) {
+    last = await executeBuildPlan(client, plan, stage);
+    if (last.ok || last.failure === "cash") return last;
+  }
+  return last ?? { ok: false, cost: 0, queueTiles: 0, exitTiles: 0, error: "No buildable site found." };
 }
 
 test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster with connected paths", async () => {

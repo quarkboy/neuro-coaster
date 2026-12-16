@@ -45,7 +45,7 @@ import type { BuildMenuOption } from "./presenter.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import type { BuildCategory } from "./schemas.ts";
 
-export interface LiveDirectorEngineOptions {
+interface LiveDirectorEngineOptions {
   client: IpcClient;
   world: WorldModel;
   stage: Stage;

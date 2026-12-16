@@ -5,7 +5,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 export type MockPlaybook = "balanced" | "coaster_demo";
 
-export interface MockDirectorOptions {
+interface MockDirectorOptions {
   port?: number;
   host?: string;
   thinkMs?: number;
@@ -177,10 +177,6 @@ export class MockDirector {
       this.awaitingOutcome ||
       this.inFlightActionId !== null
     );
-  }
-
-  getPort(): number {
-    return this.boundPort;
   }
 
   getWsUrl(): string {
