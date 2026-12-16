@@ -123,8 +123,7 @@ export class OpenRct2Launcher {
     });
     this.proc = child;
 
-    const record = (chunk: Buffer): void => {
-      const text = chunk.toString("utf8");
+    const record = (text: string): void => {
       for (const line of text.split(/\r?\n/)) {
         if (line.trim()) {
           this.logs.push(line);
@@ -135,8 +134,10 @@ export class OpenRct2Launcher {
       }
     };
 
-    child.stdout?.on("data", record);
-    child.stderr?.on("data", record);
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding("utf8");
+      stream.on("data", record);
+    }
     child.on("exit", () => {
       if (this.proc === child) {
         this.proc = null;

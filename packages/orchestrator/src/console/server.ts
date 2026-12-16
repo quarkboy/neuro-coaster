@@ -16,8 +16,9 @@ interface ConsoleServerOptions {
 function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let raw = "";
-    req.on("data", (chunk: Buffer) => {
-      raw += chunk.toString("utf8");
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => {
+      raw += chunk;
       if (raw.length > 64 * 1024) {
         reject(new Error("Request body too large"));
       }

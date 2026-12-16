@@ -122,6 +122,36 @@ test("IpcClient correlates concurrent requests, emits events, and propagates err
   }
 });
 
+test("IpcClient keeps multi-byte text intact when the socket splits it", async () => {
+  const requests: Buffer[] = [];
+  const server = net.createServer((sock) => {
+    sock.setNoDelay(true);
+    sock.on("data", async (chunk: Buffer) => {
+      requests.push(chunk);
+      const reply = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, type: "res", id: 1, ok: true, result: { typed: true, echo: "Café 🎢" } }) + "\n");
+      for (const byte of reply) {
+        sock.write(Buffer.from([byte]));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    });
+  });
+  const closeServer = trackServer(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as net.AddressInfo).port;
+  const client = new IpcClient({ host: "127.0.0.1", port, requestTimeoutMs: 2000 });
+  try {
+    await client.connect(5, 50);
+    const result = await client.request("motor_type_text", { text: "Café 🎢" });
+    assert.equal((result as unknown as { echo: string }).echo, "Café 🎢");
+    const sent = Buffer.concat(requests);
+    assert.equal(sent.every((byte) => byte < 0x80), true, "requests are pure ASCII on the wire");
+    assert.deepEqual(JSON.parse(sent.toString()).params, { text: "Café 🎢" });
+  } finally {
+    client.close();
+    await closeServer();
+  }
+});
+
 test("IpcClient rejects timed-out requests cleanly", async () => {
   const server = net.createServer((sock) => {
     // Deliberately never respond.

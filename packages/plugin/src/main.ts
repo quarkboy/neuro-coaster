@@ -349,7 +349,7 @@ registerPlugin({
   version: PLUGIN_VERSION,
   authors: ["neuro-coaster"],
   type: "remote",
-  licence: "MIT",
+  licence: "GPL-3.0-or-later",
   targetApiVersion: 124,
   main,
 });

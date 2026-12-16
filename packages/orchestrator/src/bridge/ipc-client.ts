@@ -120,8 +120,10 @@ export class IpcClient {
     this.socket = sock;
     this.buffer = "";
 
-    sock.on("data", (chunk: Buffer) => {
-      this.buffer += chunk.toString("utf8");
+    // Decodes across chunk boundaries, so a split multi-byte character survives.
+    sock.setEncoding("utf8");
+    sock.on("data", (chunk: string) => {
+      this.buffer += chunk;
       let nl = this.buffer.indexOf("\n");
       while (nl !== -1) {
         const line = this.buffer.slice(0, nl);
@@ -203,7 +205,6 @@ export class IpcClient {
   request<M extends IpcMethod>(
     method: M,
     params: IpcParams<M>,
-    timeoutMs?: number,
   ): Promise<IpcResult<M>> {
     const sock = this.socket;
     if (!sock || sock.destroyed) {
@@ -211,14 +212,13 @@ export class IpcClient {
     }
     const id = this.nextId++;
     const req: IpcRequest<M> = { v: PROTOCOL_VERSION, type: "req", id, method, params };
-    const payload = encodeIpcLine(req as IpcRequest);
-    const effectiveTimeout = timeoutMs ?? this.requestTimeoutMs;
+    const payload = escapeNonAscii(encodeIpcLine(req as IpcRequest));
 
     return new Promise<IpcResult<M>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`IPC request ${method} (#${id}) timed out after ${effectiveTimeout}ms`));
-      }, effectiveTimeout);
+        reject(new Error(`IPC request ${method} (#${id}) timed out after ${this.requestTimeoutMs}ms`));
+      }, this.requestTimeoutMs);
 
       this.pending.set(id, {
         resolve: resolve as (r: unknown) => void,
@@ -344,6 +344,14 @@ export class IpcClient {
       this.socket = null;
     }
   }
+}
+
+/**
+ * OpenRCT2 decodes each 16 KiB socket read on its own, which would corrupt a
+ * multi-byte character on the boundary. JSON escapes keep requests ASCII.
+ */
+function escapeNonAscii(json: string): string {
+  return json.replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 function peekProtocolVersion(rawLine: string): number | undefined {
