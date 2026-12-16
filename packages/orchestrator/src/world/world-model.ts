@@ -76,11 +76,7 @@ export class WorldModel {
   }
 
   markDirty(payload: MapDirtyPayload): void {
-    if (payload.attributed && payload.attributed.length > 0) {
-      for (const entry of payload.attributed) {
-        this.mergePendingAttribution(entry);
-      }
-    }
+    for (const entry of payload.attributed ?? []) this.mergePendingAttribution(entry);
     if (payload.full) {
       this.pendingFull = true;
       this.pendingRects = [];
@@ -188,21 +184,33 @@ export class WorldModel {
   }
 
   private async refresh(): Promise<TileGrid> {
-    if (!this.grid || this.pendingFull) {
-      return this.loadFull();
-    }
-    if (this.pendingRects.length === 0) {
+    if (this.grid && !this.pendingFull && this.pendingRects.length === 0) {
       return this.grid;
     }
-
-    const grid = this.grid;
-    const rects = this.pendingRects.map((r) => clampRect(r, grid)).filter((r): r is TileRect => r !== null);
-    this.pendingRects = [];
+    // Claim the dirt before the first await, so changes reported while the
+    // reads are in flight stay pending for the next refresh.
+    const full = this.pendingFull;
+    const rects = this.pendingRects.splice(0);
     const attributed = this.pendingAttributed.splice(0);
-    const dirtyArea = rects.reduce((sum, r) => sum + rectArea(r), 0);
-    if (dirtyArea > grid.width * grid.height * this.fullReloadFraction) {
-      return this.loadFull(attributed);
+    this.pendingFull = false;
+    try {
+      if (this.grid && !full && await this.rereadRects(this.grid, rects, attributed)) {
+        return this.grid;
+      }
+      return await this.loadFull(attributed);
+    } catch (err) {
+      // The claimed dirt may not have been read.
+      this.pendingFull = true;
+      for (const entry of attributed) this.mergePendingAttribution(entry);
+      throw err;
     }
+  }
+
+  /** Re-reads the dirty rectangles in place. False when the whole map has to be loaded instead. */
+  private async rereadRects(grid: TileGrid, dirty: TileRect[], attributed: AttributedDirtyRegion[]): Promise<boolean> {
+    const rects = dirty.map((r) => clampRect(r, grid)).filter((r): r is TileRect => r !== null);
+    const dirtyArea = rects.reduce((sum, r) => sum + rectArea(r), 0);
+    if (dirtyArea > grid.width * grid.height * this.fullReloadFraction) return false;
 
     for (let i = 0; i < rects.length; i++) {
       const rect = rects[i]!;
@@ -212,24 +220,17 @@ export class WorldModel {
         width: rect.x1 - rect.x0 + 1,
         height: rect.y1 - rect.y0 + 1,
       });
-      if (wire.mapWidth !== grid.width || wire.mapHeight !== grid.height) {
-        return this.loadFull(attributed);
-      }
+      if (wire.mapWidth !== grid.width || wire.mapHeight !== grid.height) return false;
       grid.applyTiles(decodeMapTiles(wire));
       const matchingAttr = attributed.filter(
         (a) => a.full || a.rects.some((ar) => rectsTouch(ar, rect)),
       );
       this.record(rect, i === 0 && matchingAttr.length === 0 ? attributed : matchingAttr);
     }
-    return grid;
+    return true;
   }
 
-  private async loadFull(carriedAttributed: AttributedDirtyRegion[] = []): Promise<TileGrid> {
-    // Dirt reported while the bands are in flight must survive this load.
-    this.pendingFull = false;
-    this.pendingRects = [];
-    const attributed = [...carriedAttributed, ...this.pendingAttributed.splice(0)];
-
+  private async loadFull(attributed: AttributedDirtyRegion[]): Promise<TileGrid> {
     const first = await this.client.getMapTiles({ x0: 0, y0: 0, height: this.bandRows });
     const parts = [first];
     for (let y0 = first.height; y0 < first.mapHeight; y0 += this.bandRows) {

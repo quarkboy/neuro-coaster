@@ -50,6 +50,29 @@ function makeTile(x: number, y: number, overrides: Partial<TileSummary> = {}): T
   };
 }
 
+test("WorldModel reads a changed area again after a failed refresh", async () => {
+  const size = 20;
+  const read = (surfaceZ: number) => encodeMapTiles(
+    { mapWidth: size, mapHeight: size, x0: 0, y0: 0, width: size, height: size },
+    Array.from({ length: size * size }, (_, i) => makeTile(i % size, Math.floor(i / size), { surfaceZ })),
+  );
+  let reply = async () => read(112);
+  const world = new WorldModel({ getMapTiles: () => reply() } as unknown as IpcClient);
+  await world.getGrid();
+  const revision = world.getRevision();
+
+  const rect = { x0: 3, y0: 3, x1: 4, y1: 4 };
+  const actor = { kind: "agent" as const, id: "vedal", name: "Vedal" };
+  world.markDirty({ rects: [rect], attributed: [{ actor, rects: [rect] }] } as Parameters<WorldModel["markDirty"]>[0]);
+  reply = async () => { throw new Error("request timed out"); };
+  await assert.rejects(world.getGrid(), /timed out/);
+  assert.ok(world.changedSince(revision, rect));
+
+  reply = async () => read(128);
+  assert.equal((await world.getGrid()).get(3, 3)!.surfaceZ, 128);
+  assert.deepEqual(world.actorsSince(revision, rect).map((a) => a.id), ["vedal"]);
+});
+
 test("WorldModel.actorsSince attributes dirty regions to external actors and filters self", async () => {
   const width = 20;
   const height = 20;
