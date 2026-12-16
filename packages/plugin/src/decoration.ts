@@ -2,18 +2,10 @@ import { CommandFlag, SmallSceneryFlag, sceneryShape, worldToTile, type EditActo
 
 const key = (x: number, y: number) => `decoration_${x}_${y}`;
 type RecordEntry = { agent: string; object: number; z: number; quadrant: number };
-type Legacy = Pick<RecordEntry, "agent" | "object">;
 
-function records(x: number, y: number, added?: Omit<RecordEntry, "agent">): RecordEntry[] {
-  const stored = context.getParkStorage().get<RecordEntry[] | Legacy>(key(x, y));
-  if (!stored) return [];
-  if (Array.isArray(stored)) return stored;
-  // A legacy record only identifies an object on a previously unshared tile.
-  const small = map.getTile(x, y).elements.filter(e => !e.isGhost && e.type === "small_scenery" &&
-    !(added && e.object === added.object && e.baseZ === added.z && e.quadrant === added.quadrant));
-  const el = small[0];
-  return small.length === 1 && el?.type === "small_scenery" && el.object === stored.object
-    ? [{ ...stored, z: el.baseZ, quadrant: el.quadrant }] : [];
+function records(x: number, y: number): RecordEntry[] {
+  const stored = context.getParkStorage().get<RecordEntry[]>(key(x, y));
+  return Array.isArray(stored) ? stored : [];
 }
 
 export function ownedDecorations(x: number, y: number, agent: string): OwnedDecoration[] {
@@ -45,8 +37,7 @@ export function noteDecoration(action: string, args: Record<string, unknown>, ac
       e.quadrant === quadrant && (!args.z || e.baseZ === args.z));
     if (placed) added = { object, z: placed.baseZ, quadrant };
   }
-  // Exclude the new element when resolving the previous single-object ownership record.
-  let next = records(x, y, added).filter(r => elements.some(e => e.type === "small_scenery" &&
+  let next = records(x, y).filter(r => elements.some(e => e.type === "small_scenery" &&
     e.object === r.object && e.baseZ === r.z && e.quadrant === r.quadrant));
   if (added) {
     next = next.filter(r => r.z !== added.z || r.quadrant !== added.quadrant || r.object !== object);
