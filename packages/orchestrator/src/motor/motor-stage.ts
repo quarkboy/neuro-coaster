@@ -104,8 +104,7 @@ export class MotorStage extends BaseStage {
   }
 
   protected async moveCamera(target: CameraFocusParams, source: FocusSource): Promise<void> {
-    // Zoom and rotation changes have no glide yet; they go through the plain camera call.
-    if (!this.engine.animating || target.zoom !== undefined || target.rotation !== undefined) {
+    if (!this.engine.animating) {
       await this.fallback.focus(target, source);
       return;
     }

@@ -317,16 +317,15 @@ export class FakeGame implements MotorLink, ManagementLink {
       }
       case "reserve_site": {
         const p = params as IpcParams<"reserve_site">;
-        const expiresAt = Date.now() + (p.ttlMs ?? 60_000);
         this.reservations.set(p.reservationId, {
           reservationId: p.reservationId,
           agentId: this.agentIdentity.agentId,
           agentName: this.agentIdentity.agentName,
           tiles: p.tiles,
           ...(p.label ? { label: p.label } : {}),
-          expiresAt,
+          expiresAt: Date.now() + (p.ttlMs ?? 60_000),
         });
-        return { reserved: true, reservationId: p.reservationId, expiresAt, conflicts: [] };
+        return { conflicts: [] };
       }
       case "release_site": {
         const p = params as IpcParams<"release_site">;
@@ -379,7 +378,7 @@ export class FakeGame implements MotorLink, ManagementLink {
   }
 
   async getStaff(): Promise<StaffSummary[]> {
-    return this.staff.map((s) => ({ id: s.id, name: s.name, staffType: STAFF_NAMES[s.type] ?? "handyman", x: 0, y: 0, z: 0, orders: s.orders }));
+    return this.staff.map((s) => ({ id: s.id, name: s.name, staffType: STAFF_NAMES[s.type] ?? "handyman", x: 0, y: 0, orders: s.orders }));
   }
 
   async getSnapshot(): Promise<ParkSnapshot> {

@@ -1,4 +1,4 @@
-# Neuro-Coaster IPC Protocol (v20)
+# Neuro-Coaster IPC Protocol (v21)
 
 Versioned newline-delimited JSON (`NDJSON`) protocol between the OpenRCT2 in-game plugin (`packages/plugin`) and the external orchestrator (`packages/orchestrator`) over `127.0.0.1:<ipcPort>` (default `11753`).
 
@@ -20,7 +20,7 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 
 ### Request (`orchestrator -> plugin`)
 ```json
-{"v":20,"type":"req","id":1,"method":"ping","params":{}}
+{"v":21,"type":"req","id":1,"method":"ping","params":{}}
 ```
 
 ### Response (`plugin -> orchestrator`)
@@ -28,16 +28,16 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 The ping result below is abbreviated.
 
 ```json
-{"v":20,"type":"res","id":1,"ok":true,"result":{"protocolVersion":20}}
+{"v":21,"type":"res","id":1,"ok":true,"result":{"protocolVersion":20}}
 ```
 Or on error:
 ```json
-{"v":20,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
+{"v":21,"type":"res","id":1,"ok":false,"error":{"code":"BAD_PARAMS","message":"..."}}
 ```
 
 ### Event (`plugin -> orchestrator`, unsolicited broadcast)
 ```json
-{"v":20,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
+{"v":21,"type":"evt","event":"day_changed","payload":{"year":1,"month":0,"day":2}}
 ```
 
 ---
@@ -55,8 +55,8 @@ Or on error:
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name, `networkMode`, and connected multiplayer `players`. |
-| `get_snapshot` | `{}` | `ParkSnapshot` | Park KPIs, date, scenario objective, current weather, ride count and plugin ticks. v17 adds attendance history, admissions, current and previous monthly marketing spend, and campaign rows from patch 0007. An absent campaign list means unavailable. An empty list means none active. v14 adds objectiveLength (metres), objectiveExcitement (hundredths) and objectiveMonthlyIncome (tenths of a dollar) to ScenarioInfo. |
+| `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name, and connected multiplayer `players`. |
+| `get_snapshot` | `{}` | `ParkSnapshot` | Park KPIs, date, scenario objective, current weather. v17 adds attendance history, admissions, current and previous monthly marketing spend, and campaign rows from patch 0007. An absent campaign list means unavailable. An empty list means none active. v14 adds objectiveLength (metres), objectiveExcitement (hundredths) and objectiveMonthlyIncome (tenths of a dollar) to ScenarioInfo. |
 | `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations (including optional entrance and exit coordinates, heights and directions), optional `maintenance` (inspection interval index, reliability, empty flag, departure flags and waits), colours, crashed flag, attributed `owner` (`EditActor`), and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
 | `get_objects` | `{ objectType }` | `{ objects: LoadedObjectSummary[] }` | Loaded objects of one type (`"ride"`, `"footpath_surface"`, `"footpath_railings"`, `"footpath_addition"`, `"small_scenery"`, `"scenery_group"`, `"terrain_surface"`, `"terrain_edge"`, ...). Scenery carries `flags`, `price`, `height` and its groups; groups carry their `items`. |
 | `get_map_tiles` | `{ x0?, y0?, width?, height? }` | `MapTilesWire` | Columnar tile data for a rectangle (defaults to the whole map). See §5. |
@@ -130,7 +130,7 @@ These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct
 | `map_dirty` | `{ full: boolean, rects: TileRect[], actors?: EditActor[], attributed?: AttributedDirtyRegion[] }` | Map tiles may have changed, attributed by acting agent or multiplayer/local player. |
 | `motor_done` | `{ id, cancelled, cursor? }` | A `motor_cursor` or `motor_pan` animation ended. |
 
-The remote plugin starts afresh with each map. It clears transient ownership and reservations and marks the map dirty on startup. Only intransient plugins can use `map.changed` on the pinned build. All event subscriptions must succeed before the IPC listener starts. Run `npm run build:plugin` followed by `node --test tests/park-awareness.test.ts` to verify the built bundle and daily delivery.
+The remote plugin starts afresh with each map. Transient ownership and reservations are therefore empty, and it marks the map dirty on startup. Only intransient plugins can use `map.changed` on the pinned build. All event subscriptions must succeed before the IPC listener starts. Run `npm run build:plugin` followed by `node --test tests/park-awareness.test.ts` to verify the built bundle and daily delivery.
 
 `map_dirty` comes from the plugin's `action.execute` hook, so it reports every executed `GameAction` **whoever issued it**: the orchestrator (`actors` tagged with the registered agent identity), a second AI client on the plugin IPC listener, or a human player locally or over OpenRCT2 multiplayer (`network.mode !== "none"` resolved via `e.player` and `network.players`). Actions with a position dirty a small padded rectangle; ranged actions dirty their range; actions with no usable bounds (`ridedemolish`, `trackdesign`, map resize, loading a park) set `full`. Staff and guest actions are ignored. Pending dirt is flushed before every response and on every tick, so a response to `execute_batch` is always preceded by the dirt it caused.
 
@@ -153,7 +153,7 @@ interface MapTilesWire {
   slope: number[];
   waterHeight: number[];
   flags: number[];     // TileFlag bits: owned, rights, path, queue, track, scenery, entrance, park entrance,
-                       // path addition, broken addition, small scenery, bin, land for sale, rights for sale
+                       // small scenery, land for sale, rights for sale
   pathZ: number[];
   pathBits: number[];  // pathEdges | (pathSlopeDir + 1) << 4 | wallEdges << 8
   upperPaths?: number[]; // triples [tileIndex, baseZ, pathBits] with queue in bit 7
@@ -168,9 +168,9 @@ interface MapTilesWire {
 }
 ```
 
-The map reader sends prices per tile in tenths of a dollar, zero in no-money parks. Sale bits 4096 and 8192 are independent of current ownership. The land action uses `landbuyrights` with inclusive world coordinates and setting 0 for land or 1 for construction rights. The optional `EngineActionCall.landZ` guides the camera. With the rights tool active, `motor_ui_state.land` includes the selected rectangle (`x1`, `y1`, `x2`, `y2`). The motor checks the active mode and all four coordinates before pressing the mouse.
+The map reader sends prices per tile in tenths of a dollar, zero in no-money parks. Sale bits 512 and 1024 are independent of current ownership. The land action uses `landbuyrights` with inclusive world coordinates and setting 0 for land or 1 for construction rights. The optional `EngineActionCall.landZ` guides the camera. With the rights tool active, `motor_ui_state.land` includes the selected rectangle (`x1`, `y1`, `x2`, `y2`). The motor checks the active mode and all four coordinates before pressing the mouse.
 
-Patch 0006 adds flags and prices for large scenery and path banners, plus `isSign` on large scenery. Object queries support `large_scenery` and `banner`. A large object's `footprint` lists its world-unit offsets, clearance and corners in sequence order. Every component still appears in `spans`. The `features` record represents the whole object at sequence zero and includes the requesting agent's ownership, height, orientation and colors. Sign records also carry the banner ID and current text. Path banners include the no-entry flag.
+Patch 0006 adds flags and prices for large scenery and path banners, plus `isSign` on large scenery. Object queries support `large_scenery` and `banner`. A large object's `footprint` lists its world-unit offsets and clearance in sequence order. Every component still appears in `spans`. The `features` record represents the whole object at sequence zero and includes the requesting agent's ownership, height, orientation and colors. Sign records also carry the banner ID and current text. Path banners include the no-entry flag.
 
 Feature edits carry `expectedFeature` to check the live object before execution. Path banners are placed at path height and edited at the banner element height, 16 world units higher. Text changes use the actual banner ID after construction, including ID zero. The director never changes the no-entry flag.
 
@@ -188,7 +188,7 @@ The plugin checks an edit's `expectedDecoration` against the acting agent's park
 
 For small and large scenery, banners, walls and footpath additions, the patched game reports `availableToBuild` on each loaded object using the same research and restriction checks as the Scenery window. Older builds may omit the field.
 
-The lowest path uses `pathZ` and `pathBits`. Queue records link each path level to a station and its reported wait in minutes. Each furniture record in `additions` attaches to the path at its own base Z. Object index 0 is valid and -1 means unknown. The flags use `PATH_HAS_BIN` and `PATH_ADDITION_BROKEN`.
+The lowest path uses `pathZ` and `pathBits`. Queue records link each path level to a station and its reported wait in minutes. Each furniture record in `additions` attaches to the path at its own base Z. Object index 0 is valid and -1 means unknown. Addition flag 1 marks a broken addition and 2 a litter bin.
 
 After the initial load the orchestrator normally reads only dirty rectangles. Vandalism repair refreshes the map because guests can damage furniture without generating a game action.
 

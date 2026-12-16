@@ -11,25 +11,12 @@ export function focusCamera(params: CameraFocusParams): CameraFocusResult {
     return { applied: false, reason: "headless" };
   }
 
-  const vp = ui.mainViewport;
   const target: CoordsXY | CoordsXYZ =
     params.z !== undefined
       ? { x: params.x, y: params.y, z: params.z }
       : { x: params.x, y: params.y };
 
-  if (params.smooth === false) {
-    vp.moveTo(target);
-  } else {
-    vp.scrollTo(target);
-  }
-
-  if (params.zoom !== undefined) {
-    vp.zoom = params.zoom;
-  }
-  if (params.rotation !== undefined) {
-    vp.rotation = params.rotation;
-  }
-
+  ui.mainViewport.scrollTo(target);
   return { applied: true };
 }
 

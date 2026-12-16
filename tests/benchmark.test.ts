@@ -12,8 +12,6 @@ import { StubDirectorEngine, stubProposal } from "./helpers/stub-engine.ts";
 function makeBenchWorld(): DirectorWorldView {
   return {
     snapshot: {
-      hasUi: false,
-      gameMode: "normal",
       gameSpeed: 4,
       paused: false,
       date: { year: 1, month: 0, day: 1, ticksElapsed: 100, monthTicks: 100 },
@@ -37,9 +35,7 @@ function makeBenchWorld(): DirectorWorldView {
         objectiveParkValue: 0,
         objectiveYear: 3,
       },
-      weather: { climate: "warm", current: "sunny", temperature: 22 },
-      rideCount: 0,
-      pluginTicks: 10,
+      weather: { current: "sunny", temperature: 22 },
     },
     rides: [],
     guests: {

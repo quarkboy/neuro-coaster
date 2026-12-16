@@ -17,7 +17,6 @@ import {
 import { CameraDirector } from "../director/camera-director.ts";
 import { LiveDirectorEngine } from "../director/live-engine.ts";
 import { ParkDirector, type ParkDirectorOptions } from "../director/park-director.ts";
-import { formatDollars } from "../director/presenter.ts";
 import { PresenceDirector } from "../director/presence-director.ts";
 import { errorText } from "../errors.ts";
 import { MotorEngine } from "../motor/engine.ts";
@@ -404,7 +403,6 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
       await primaryIpc.updateHud({
         mode: agents.find((a) => a.director.getMode() !== "PARK_DIRECTOR")?.director.getMode() ?? "PARK_DIRECTOR",
         status: `${snap.agents.map((a) => `${a.name}:${a.ridesOwned}R`).join(" vs ")} | Spotlight: ${spotlightLabel}`,
-        kpiLine: `${world.snapshot.parkName} | ${formatDollars(world.snapshot.cash)} | G:${world.snapshot.guests} | R:${world.snapshot.rating}`,
         lines: [...scoreboardLines, "---", ...activityLines],
         visible: settings.get().hudVisible,
       });

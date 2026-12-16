@@ -10,7 +10,7 @@ import { withLiveDirector } from "./helpers/live-session.ts";
 
 const statue: LoadedObjectSummary = { type: "large_scenery", name: "Statue", index: 1, identifier: "custom.statue",
   price: 100, flags: 1, availableToBuild: true, isSign: false,
-  footprint: [0, 32, 64].map(x => ({ x, y: 0, z: 0, zClearance: 32, corners: 15 })) };
+  footprint: [0, 32, 64].map(x => ({ x, y: 0, z: 0, zClearance: 32 })) };
 const opts = { targetType: "zone", targetId: 1, style: "landmarks", density: "lush", features: [statue] } as const;
 function fixture() {
   const grid = makeParkGrid(32,32);

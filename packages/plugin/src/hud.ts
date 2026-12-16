@@ -20,7 +20,6 @@ let userClosed = false;
 let lastExplicitVisible = true;
 
 let toastWindow: Window | null = null;
-let toastGen = 0;
 let toastTimer: number | null = null;
 
 function formatCashTenths(tenths: number): string {
@@ -70,7 +69,7 @@ function buildWidgets(): WidgetDesc[] {
       y: 52,
       width: HUD_WIDTH - 20,
       height: 14,
-      text: hudState.kpiLine || formatLiveKpi(),
+      text: formatLiveKpi(),
     },
     {
       type: "listview",
@@ -253,15 +252,11 @@ function showToast(toast: HudToastParams): void {
     });
   }
 
-  toastGen++;
-  const myGen = toastGen;
   if (toastTimer !== null) {
     context.clearTimeout(toastTimer);
-    toastTimer = null;
   }
   const durationMs = Math.max(1200, Math.min(12000, toast.durationMs ?? 4200));
   toastTimer = context.setTimeout(() => {
-    if (myGen !== toastGen) return;
     toastTimer = null;
     if (toastWindow) {
       try {
@@ -289,7 +284,6 @@ export function updateHud(params: HudStateParams): HudStateResult {
     status: params.status,
     lines: params.lines.slice(0, 12),
     visible: nextVisible,
-    kpiLine: params.kpiLine,
     menuLines: params.menuLines?.slice(0, 8),
   };
   ensureHudWindow();

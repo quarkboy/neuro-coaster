@@ -1,4 +1,6 @@
 import {
+  CommandFlag,
+  RideModifyType,
   tileKey,
   type EditActor,
   type ListReservationsResult,
@@ -109,8 +111,7 @@ export function finishPendingExecution(token: number): void {
 function demolitionActor(e: GameActionEventArgs): EditActor | undefined {
   if (e.action !== "trackremove" && e.action !== "mazesettrack") return;
   const args = e.args as { flags?: number; ride?: number };
-  const noSpend = 1 << 5;
-  if (e.action === "trackremove" && args.flags !== noSpend) return;
+  if (e.action === "trackremove" && args.flags !== CommandFlag.NO_SPEND) return;
   return pendingExecutions.find(entry => !entry.matched && entry.demolitionRide !== undefined &&
     (e.action === "trackremove" || entry.demolitionRide === args.ride))?.actor;
 }
@@ -125,22 +126,12 @@ function consumePendingExecution(action: string): EditActor | null {
   return null;
 }
 
-export function readNetworkInfo(): {
-  networkMode: "none" | "server" | "client";
-  players: Array<{ id: number; name: string }>;
-} {
+export function readPlayers(): Array<{ id: number; name: string }> {
   try {
-    const mode = network.mode;
-    if (mode === "none") {
-      return { networkMode: "none", players: [] };
-    }
-    const players = (network.players ?? []).map((p) => ({
-      id: p.id,
-      name: p.name,
-    }));
-    return { networkMode: mode, players };
+    if (network.mode === "none") return [];
+    return network.players.map((p) => ({ id: p.id, name: p.name }));
   } catch {
-    return { networkMode: "none", players: [] };
+    return [];
   }
 }
 
@@ -166,17 +157,9 @@ export function resolveActionActor(e: GameActionEventArgs, motorActor?: EditActo
     if (e.player !== localPlayerId) {
       let playerName = `Player ${e.player}`;
       try {
-        const player = network.getPlayer(e.player);
-        if (player && player.name) {
-          playerName = player.name;
-        }
+        playerName = network.getPlayer(e.player)?.name || playerName;
       } catch {
-        try {
-          const found = network.players.find((p) => p.id === e.player);
-          if (found?.name) playerName = found.name;
-        } catch {
-          // Ignore lookup error.
-        }
+        // They may have left already.
       }
       return {
         kind: "player",
@@ -215,7 +198,7 @@ export function noteRideAction(
   if (
     action === "ridedemolish" &&
     typeof args.ride === "number" &&
-    (args.modifyType === undefined || args.modifyType === 0)
+    (args.modifyType === undefined || args.modifyType === RideModifyType.DEMOLISH)
   ) {
     rideOwners.delete(args.ride);
   }
@@ -225,20 +208,12 @@ export function getRideOwner(rideId: number): EditActor | undefined {
   return rideOwners.get(rideId);
 }
 
-export function clearRideOwners(): void {
-  rideOwners.clear();
-}
-
 export function pruneExpiredReservations(now = Date.now()): void {
   for (const [key, res] of reservations.entries()) {
     if (res.expiresAt <= now) {
       reservations.delete(key);
     }
   }
-}
-
-export function clearAllReservations(): void {
-  reservations.clear();
 }
 
 function toPublicReservation(res: StoredReservation): SiteReservationInfo {
@@ -298,12 +273,7 @@ export function reserveSite(clientId: number, params: ReserveSiteParams): Reserv
     expiresAt,
   });
 
-  return {
-    reserved: true,
-    reservationId: params.reservationId,
-    expiresAt,
-    conflicts,
-  };
+  return { conflicts };
 }
 
 export function releaseSite(clientId: number, reservationId?: string): ReleaseSiteResult {

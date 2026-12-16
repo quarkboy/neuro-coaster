@@ -404,7 +404,7 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     await client.executeBatch([{ action: "gamesetspeed", args: { speed: 4 } }]);
     await new Promise((r) => setTimeout(r, 1500));
     const afterSnap = await client.getSnapshot();
-    assert.equal(afterSnap.pluginTicks > snap.pluginTicks, true);
+    assert.equal(afterSnap.date.ticksElapsed > snap.date.ticksElapsed, true);
     world.dispose();
   } finally {
     client.close();

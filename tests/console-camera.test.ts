@@ -18,8 +18,6 @@ import { StubDirectorEngine } from "./helpers/stub-engine.ts";
 function makeWorld(): DirectorWorldView {
   return {
     snapshot: {
-      hasUi: true,
-      gameMode: "normal",
       gameSpeed: 1,
       paused: false,
       date: { year: 1, month: 0, day: 1, ticksElapsed: 50, monthTicks: 200 },
@@ -43,9 +41,7 @@ function makeWorld(): DirectorWorldView {
         objectiveParkValue: 0,
         objectiveYear: 3,
       },
-      weather: { climate: "warm", current: "sunny", temperature: 22 },
-      rideCount: 2,
-      pluginTicks: 50,
+      weather: { current: "sunny", temperature: 22 },
     },
     rides: [
       {

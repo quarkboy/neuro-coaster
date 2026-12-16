@@ -1,6 +1,13 @@
 import type { TileRect, TileXY, WorldXY } from "./coords.ts";
 import type { MapTilesWire } from "./map-codec.ts";
-import type { LoadedObjectSummary, RideTrackPieceInfo, TrackSegmentInfo } from "./state.ts";
+import type {
+  LoadedObjectSummary,
+  OwnedDecoration,
+  RideTrackPieceInfo,
+  SceneryFeature,
+  TrackSegmentInfo,
+  WallSummary,
+} from "./state.ts";
 
 export const PATH_OCCUPIED = "Guests or staff still inside. Wait until the entire section is empty.";
 
@@ -10,10 +17,10 @@ export interface EngineActionCall {
     /** TD6 bypass verified against live edges before this single cut. */
     diversion?: Array<TileXY & { z: number; edges: number; slope: number | null }>;
     area: Array<TileXY & { z: number; edges: number; slope: number | null }>;
-    signs: import("./state.ts").SceneryFeature[];
+    signs: SceneryFeature[];
   };
   relayEdges?: number;
-  openFence?: import("./state.ts").WallSummary;
+  openFence?: WallSummary;
   /** Use the ride window for service or custom draft settings. */
   rideService?: boolean;
   /** Targeted clearance, restricted to verified multi-tile trees. */
@@ -23,9 +30,9 @@ export interface EngineActionCall {
   /** Requires exact height, rotation or quadrant selection. */
   exactScenery?: boolean;
   /** Optimistic guards for edits to a single agent-owned element. */
-  expectedFeature?: import("./state.ts").SceneryFeature;
-  expectedWall?: import("./state.ts").WallSummary;
-  expectedDecoration?: import("./state.ts").OwnedDecoration;
+  expectedFeature?: SceneryFeature;
+  expectedWall?: WallSummary;
+  expectedDecoration?: OwnedDecoration;
   action: string;
   args: Record<string, unknown>;
 }
@@ -74,9 +81,6 @@ export interface ExecuteBatchResult {
 /** Camera target in world coordinates. */
 export interface CameraFocusParams extends WorldXY {
   z?: number;
-  zoom?: number;
-  rotation?: number;
-  smooth?: boolean;
 }
 
 export interface UiCallResult {
@@ -105,7 +109,6 @@ export interface HudStateParams {
   status: string;
   lines: string[];
   visible?: boolean;
-  kpiLine?: string;
   menuLines?: string[];
   toast?: HudToastParams;
 }
@@ -211,9 +214,7 @@ export interface ReserveSiteParams {
 }
 
 export interface ReserveSiteResult {
-  reserved: boolean;
-  reservationId: string;
-  expiresAt: number;
+  /** Overlapping reservations held by other agents. The new one is recorded regardless. */
   conflicts: SiteReservationInfo[];
 }
 

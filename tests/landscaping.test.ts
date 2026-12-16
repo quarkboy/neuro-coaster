@@ -524,7 +524,7 @@ test("waterable gardens need a reachable, height-compatible path and watering pa
   const path = { ...grid.get(13, 10)!, hasPath: true, pathZ: 112 };
   grid.applyTiles([path]);
   assert.equal(garden().steps.length, 0);
-  const worker = { id: 1, name: "Alex", staffType: "handyman" as const, orders: 1, x: 0, y: 0, z: 0, patrol: [{ x: 13, y: 10 }] };
+  const worker = { id: 1, name: "Alex", staffType: "handyman" as const, orders: 1, x: 0, y: 0, patrol: [{ x: 13, y: 10 }] };
   world.staff.push(worker);
   assert.equal(garden().steps.length, 0);
   worker.orders = 7;
@@ -648,7 +648,7 @@ test("focused clearing removes one overlapping large tree and preserves a neighb
   const tower = { ...tree, x: 16, object: 8 };
   grid.applyTiles([tree, tower].map(f => ({ ...grid.get(f.x, f.y)!, features: [f], hasScenery: true })));
   const obj = { type: "large_scenery", index: 7, identifier: "rct2ww.scenery_large.ovrgrwnt", name: "Old Overgrown Tree",
-    footprint: [0, 32].map(x => ({ x, y: 0, z: 0, corners: 15, zClearance: 255 })) };
+    footprint: [0, 32].map(x => ({ x, y: 0, z: 0, zClearance: 255 })) };
   const opts = { zoneId: 1, operation: "clear_trees" as const,
     plants: { smallScenery: [], features: [obj, { ...obj, index: 8, identifier: "example.tower" }] } };
   assert.equal(planTerraformZone(grid, SAMPLE_SURFACES, world, opts).steps.length, 0);

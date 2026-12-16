@@ -39,7 +39,7 @@ function midway() {
   return grid;
 }
 function worker(id: number): StaffSummary {
-  return { id, name: "Helper " + id, x: 64, y: 256, z: 112, orders: 7, staffType: "handyman" };
+  return { id, name: "Helper " + id, x: 64, y: 256, orders: 7, staffType: "handyman" };
 }
 
 test("full midway coverage, connected patrols, no lawn, overlap or churn", () => {

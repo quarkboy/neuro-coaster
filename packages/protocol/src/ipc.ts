@@ -1,6 +1,7 @@
 import type {
   CameraFocusParams,
   CameraFocusResult,
+  EngineActionCall,
   ExecuteBatchParams,
   ExecuteBatchResult,
   GetMapTilesParams,
@@ -68,6 +69,7 @@ import type {
 import type {
   GuestsSummary,
   ParkSnapshot,
+  PatrolMode,
   PingResult,
   ResearchSummary,
   RideSummary,
@@ -79,7 +81,7 @@ import type {
  * versions reject each other, so bump this on any change to the wire: a
  * method, an event, or a field of a params, result or payload type.
  */
-export const PROTOCOL_VERSION = 20 as const;
+export const PROTOCOL_VERSION = 21 as const;
 
 type NoParams = Record<string, never>;
 
@@ -102,7 +104,7 @@ export interface IpcMethodMap {
   get_objects: { params: GetObjectsParams; result: GetObjectsResult };
   get_map_tiles: { params: GetMapTilesParams; result: GetMapTilesResult };
   get_guests_summary: { params: NoParams; result: GuestsSummary };
-  set_staff_patrol_mode: { params: { id: number; mode: "auto" | "manual" | "roam" }; result: { ok: boolean } };
+  set_staff_patrol_mode: { params: { id: number; mode: PatrolMode }; result: { ok: boolean } };
   get_staff: { params: NoParams; result: { staff: StaffSummary[] } };
   get_research: { params: NoParams; result: ResearchSummary };
   get_track_segments: { params: GetTrackSegmentsParams; result: GetTrackSegmentsResult };
@@ -128,7 +130,7 @@ export interface IpcMethodMap {
   motor_cancel: { params: NoParams; result: MotorCancelResult };
   motor_capture: { params: MotorCaptureParams; result: MotorCaptureResult };
   motor_scenery: {
-    params: { call: import("./actions.ts").EngineActionCall; viewZ: number; checkOnly?: boolean };
+    params: { call: EngineActionCall; viewZ: number; checkOnly?: boolean };
     result: { status: "sent" | "unavailable" | "changed" };
   };
   motor_placement: { params: MotorPlacementParams; result: MotorCaptureResult };

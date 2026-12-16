@@ -79,3 +79,12 @@ const PATH_ADDITION_RULES: ReadonlyArray<ObjectKindRule<PathAdditionKind>> = [
 export function pathAdditionKind(obj: Pick<LoadedObjectSummary, "identifier" | "name">): PathAdditionKind | undefined {
   return classifyObject(obj, PATH_ADDITION_RULES);
 }
+
+/**
+ * Stock large scenery that OpenRCT2's object definitions mark as a tree. The
+ * scripting API does not expose that flag, so the identifiers are listed here.
+ */
+export function isLargeTree(identifier: string): boolean {
+  return /^rct2ww\.scenery_large\.(redwood|largeju1|ovrgrwnt|3x3altre|3x3mantr|3x3atre[123]|3x3eucal)$/.test(identifier) ||
+    /^rct2tt\.scenery_large\.(melmtree|majoroak|4x4gmant|forbidft|ashnymph)$/.test(identifier);
+}

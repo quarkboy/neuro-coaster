@@ -1,5 +1,12 @@
 import type { SceneryFeature, WallSummary, OwnedDecoration, PathLayer, TileSpan, TileSpanKind, TileSummary } from "./state.ts";
 
+export interface ConstructionRules {
+  heightCap: boolean;
+  landscapeLocked: boolean;
+  landPrice: number;
+  rightsPrice: number;
+}
+
 /**
  * Columnar wire format for map tiles.
  *
@@ -9,13 +16,6 @@ import type { SceneryFeature, WallSummary, OwnedDecoration, PathLayer, TileSpan,
  * and stringify in a fraction of the time. All per-tile arrays are row-major
  * over the requested rectangle (`index = (y - y0) * width + (x - x0)`).
  */
-export interface ConstructionRules {
-  heightCap: boolean;
-  landscapeLocked: boolean;
-  landPrice: number;
-  rightsPrice: number;
-}
-
 export interface MapTilesWire {
   construction?: ConstructionRules;
   mapWidth: number;
@@ -58,12 +58,15 @@ export const TileFlag = {
   HAS_SCENERY: 32,
   HAS_ENTRANCE: 64,
   PARK_ENTRANCE: 128,
-  PATH_HAS_ADDITION: 256,
-  PATH_ADDITION_BROKEN: 512,
-  HAS_SMALL_SCENERY: 1024,
-  PATH_HAS_BIN: 2048,
-  LAND_FOR_SALE: 4096,
-  RIGHTS_FOR_SALE: 8192,
+  HAS_SMALL_SCENERY: 256,
+  LAND_FOR_SALE: 512,
+  RIGHTS_FOR_SALE: 1024,
+} as const;
+
+/** Bits in the last field of an `additions` quad. */
+const PathAdditionFlag = {
+  BROKEN: 1,
+  BIN: 2,
 } as const;
 
 const SPAN_KINDS: readonly TileSpanKind[] = [
@@ -140,7 +143,7 @@ export class MapTilesEncoder {
   }
 
   addition(z: number, index: number | undefined, bin: boolean, broken: boolean): void {
-    const flags = (bin ? TileFlag.PATH_HAS_BIN : 0) | (broken ? TileFlag.PATH_ADDITION_BROKEN : 0);
+    const flags = (bin ? PathAdditionFlag.BIN : 0) | (broken ? PathAdditionFlag.BROKEN : 0);
     (this.wire.additions ??= []).push(this.index, z, index ?? -1, flags);
   }
 
@@ -209,9 +212,6 @@ export function encodeMapTiles(header: MapTilesHeader, tiles: TileSummary[]): Ma
       (t.hasScenery ? TileFlag.HAS_SCENERY : 0) |
       (t.hasEntrance ? TileFlag.HAS_ENTRANCE : 0) |
       (t.isParkEntrance ? TileFlag.PARK_ENTRANCE : 0) |
-      (t.pathHasBin ? TileFlag.PATH_HAS_BIN : 0) |
-      (t.pathHasAddition ? TileFlag.PATH_HAS_ADDITION : 0) |
-      (t.pathAdditionBroken ? TileFlag.PATH_ADDITION_BROKEN : 0) |
       (t.hasSmallScenery ? TileFlag.HAS_SMALL_SCENERY : 0);
     enc.push(
       t.surfaceZ,
@@ -257,9 +257,6 @@ export function decodeMapTiles(wire: MapTilesWire): TileSummary[] {
     };
     if (wallEdges !== 0) tile.wallEdges = wallEdges;
     if ((flags & TileFlag.PARK_ENTRANCE) !== 0) tile.isParkEntrance = true;
-    if (flags & TileFlag.PATH_HAS_BIN) tile.pathHasBin = true;
-    if ((flags & TileFlag.PATH_HAS_ADDITION) !== 0) tile.pathHasAddition = true;
-    if ((flags & TileFlag.PATH_ADDITION_BROKEN) !== 0) tile.pathAdditionBroken = true;
     if ((flags & TileFlag.HAS_SMALL_SCENERY) !== 0) tile.hasSmallScenery = true;
     tiles[i] = tile;
   }
@@ -321,8 +318,8 @@ export function decodeMapTiles(wire: MapTilesWire): TileSummary[] {
     path.pathHasAddition = true;
     if (additions[i + 2] >= 0) path.pathAdditionIndex = additions[i + 2];
     const flags = additions[i + 3];
-    if (flags & TileFlag.PATH_HAS_BIN) path.pathHasBin = true;
-    if (flags & TileFlag.PATH_ADDITION_BROKEN) path.pathAdditionBroken = true;
+    if (flags & PathAdditionFlag.BIN) path.pathHasBin = true;
+    if (flags & PathAdditionFlag.BROKEN) path.pathAdditionBroken = true;
   }
   return tiles;
 }

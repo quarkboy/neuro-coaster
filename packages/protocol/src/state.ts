@@ -26,7 +26,6 @@ export interface ScenarioInfo {
 }
 
 export interface WeatherSummary {
-  climate: string;
   current: string;
   temperature: number;
 }
@@ -40,7 +39,6 @@ export interface PingResult {
   gameSpeed: number;
   paused: boolean;
   parkName: string;
-  networkMode?: "none" | "server" | "client";
   players?: Array<{ id: number; name: string }>;
 }
 
@@ -98,8 +96,6 @@ export interface RetentionSummary {
 
 export interface ParkSnapshot {
   attendance?: AttendanceSummary;
-  hasUi: boolean;
-  gameMode: string;
   gameSpeed: number;
   paused: boolean;
   date: ParkDate;
@@ -135,8 +131,6 @@ export interface ParkSnapshot {
   mapSize: { x: number; y: number };
   scenario: ScenarioInfo;
   weather: WeatherSummary;
-  rideCount: number;
-  pluginTicks: number;
 }
 
 export interface RideSummary {
@@ -203,7 +197,6 @@ export interface LoadedObjectSummary {
   type: string;
   index: number;
   identifier: string;
-  legacyIdentifier?: string;
   name: string;
   rideTypes?: number[];
   shopItem?: number;
@@ -215,7 +208,7 @@ export interface LoadedObjectSummary {
   availableToBuild?: boolean;
   isSign?: boolean;
   /** Native world-unit offsets, in sequence order. */
-  footprint?: Array<{ x: number; y: number; z: number; zClearance: number; corners: number }>;
+  footprint?: Array<{ x: number; y: number; z: number; zClearance: number }>;
   sceneryGroups?: string[];
   items?: string[];
 }
@@ -343,16 +336,18 @@ export interface LitterSummary extends TileXY {
   vomit?: boolean;
 }
 
+/** How a staff member's patrol is decided: by the planner, as an explicit area, or not at all (they roam). */
+export type PatrolMode = "auto" | "manual" | "roam";
+
 export interface StaffSummary {
   id: number;
   name: string;
   staffType: "handyman" | "mechanic" | "security" | "entertainer";
   x: number;
   y: number;
-  z: number;
   orders: number;
   patrol?: TileXY[];
-  patrolMode?: "manual" | "auto" | "roam";
+  patrolMode?: PatrolMode;
   litterSwept?: number;
   gardensWatered?: number;
   binsEmptied?: number;
@@ -365,8 +360,6 @@ export interface InventedRideInfo {
   identifier: string;
   legacyIdentifier?: string;
   name: string;
-  shopItem?: number;
-  shopItemSecondary?: number;
 }
 
 export interface ResearchSummary {
@@ -392,7 +385,6 @@ export interface TrackSegmentInfo {
 /** One placed track origin piece on the live map (`sequence === 0`). */
 export interface RideTrackPieceInfo {
   rideId: number;
-  rideType: number;
   type: number;
   /** World coordinates (`tileToWorld(tx)`). */
   x: number;

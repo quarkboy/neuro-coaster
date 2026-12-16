@@ -306,7 +306,6 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
     const ridesAfter = await client.getRides();
     assert.equal(snapAfter.cash, snapBefore.cash);
     assert.equal(snapAfter.bankLoan, snapBefore.bankLoan);
-    assert.equal(snapAfter.rideCount, snapBefore.rideCount);
     assert.deepEqual(ridesAfter, ridesBefore);
 
     // 5. .td6 export round-trip: place the closed loop on owned tiles in Crazy Castle

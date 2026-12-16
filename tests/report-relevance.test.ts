@@ -37,7 +37,7 @@ test("patrol gaps and observed backlog are independent, including when all paths
 
 test("keep actionable zero activity for stalled workers and hide empty optional fields", () => {
   const w = makeStubWorld();
-  w.staff = [{ id: 7, name: "Pat", staffType: "handyman", orders: 1, x: 32, y: 32, z: 0, patrol: [{ x: 1, y: 1 }] }];
+  w.staff = [{ id: 7, name: "Pat", staffType: "handyman", orders: 1, x: 32, y: 32, patrol: [{ x: 1, y: 1 }] }];
   w.sanitation = { persistent: 3, unassigned: 1, hotspots: [],
     workers: new Map([[7, { persistent: 2, sweeps: 0, bins: 0, elapsed: 4096 }]]) };
   const staff = formatInspectReport("staff", w);
@@ -90,7 +90,7 @@ test("later report pages carry usable records without repeating park summaries",
 
 test("rebalance compares actual masks, preserves roaming and only offers help for sustained pressure", () => {
   const w = makeStubWorld();
-  const pat = { id: 17, name: "Pat", staffType: "handyman" as const, orders: 1, x: 32, y: 32, z: 0, patrol: [{ x: 1, y: 1 }] };
+  const pat = { id: 17, name: "Pat", staffType: "handyman" as const, orders: 1, x: 32, y: 32, patrol: [{ x: 1, y: 1 }] };
   w.staff = [pat, { ...pat, id: 524, patrolMode: "roam", patrol: [] }];
   assert.match(rebalanceSummary(w.staff,w.staff), /No routes changed.*1 automatic worker, 1 roaming excluded/);
   assert.match(rebalanceSummary(w.staff,[{ ...pat, patrol: [{ x: 2, y: 1 }] }]), /#17 rerouted/);

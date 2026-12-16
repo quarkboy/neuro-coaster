@@ -64,7 +64,7 @@ orchestrator (Node 22, runs TypeScript directly)
      ├─ world/world-model        map cache kept fresh by plugin dirty events (with actor attribution)
      ├─ bridge/ipc-client        typed NDJSON client; bridge/launcher starts the game
      └─ console/*                streamer web console and overlay (single & Versus multi-agent)
-        │ TCP 127.0.0.1:11753, NDJSON, protocol v20
+        │ TCP 127.0.0.1:11753, NDJSON, protocol v21
         ▼
 plugin (packages/plugin, bundled to dist/plugin/neuro-coaster.js, ES2020)
   main.ts handler table ─ reader.ts ─ executor.ts ─ dirty.ts ─ multiplayer.ts ─ hud.ts ─ camera.ts ─ motor.ts ─ coaster.ts

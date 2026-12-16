@@ -29,8 +29,6 @@ export function makeRainWorld() {
 export function makeStubWorld(weather = "sunny"): DirectorWorldView {
   return {
     snapshot: {
-      hasUi: false,
-      gameMode: "normal",
       gameSpeed: 1,
       paused: false,
       date: { year: 1, month: 0, day: 1, ticksElapsed: 100, monthTicks: 400 },
@@ -54,9 +52,7 @@ export function makeStubWorld(weather = "sunny"): DirectorWorldView {
         objectiveParkValue: 0,
         objectiveYear: 3,
       },
-      weather: { climate: "warm", current: weather, temperature: 21 },
-      rideCount: 1,
-      pluginTicks: 100,
+      weather: { current: weather, temperature: 21 },
     },
     rides: [
       {

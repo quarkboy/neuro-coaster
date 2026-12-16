@@ -768,10 +768,10 @@ test("computeStaffPatrolAssignments partitions active paths for handymen and rid
     },
   ];
   const staff = [
-    { id: 10, name: "Handyman 1", staffType: "handyman" as const, x: 320, y: 640, z: 112, orders: 7 },
-    { id: 11, name: "Handyman 2", staffType: "handyman" as const, x: 640, y: 640, z: 112, orders: 7 },
-    { id: 12, name: "Mechanic 1", staffType: "mechanic" as const, x: 320, y: 640, z: 112, orders: 3 },
-    { id: 13, name: "Mechanic 2", staffType: "mechanic" as const, x: 960, y: 640, z: 112, orders: 3 },
+    { id: 10, name: "Handyman 1", staffType: "handyman" as const, x: 320, y: 640, orders: 7 },
+    { id: 11, name: "Handyman 2", staffType: "handyman" as const, x: 640, y: 640, orders: 7 },
+    { id: 12, name: "Mechanic 1", staffType: "mechanic" as const, x: 320, y: 640, orders: 3 },
+    { id: 13, name: "Mechanic 2", staffType: "mechanic" as const, x: 960, y: 640, orders: 3 },
   ];
 
   const assignments = computeStaffPatrolAssignments(grid, rides, staff);
@@ -957,7 +957,7 @@ test("mechanics can leave the station area when the exit path doubles back outsi
     setTile(grid, x, 34, { hasPath: true, pathZ: 112, pathEdges: edges | (x === 58 ? 8 : 0) });
   }
   for (let y = 31; y < 34; y++) setTile(grid, 58, y, { hasPath: true, pathZ: 112, pathEdges: 10 });
-  const mechanic = { id: 55, name: "M", staffType: "mechanic" as const, orders: 3, x: 45*32, y: 30*32, z: 112 };
+  const mechanic = { id: 55, name: "M", staffType: "mechanic" as const, orders: 3, x: 45*32, y: 30*32 };
   const ride = {
     id: 8, name: "Whirligig", type: 1, classification: "ride", status: "open", price: [30],
     excitement: 0, intensity: 0, nausea: 0, runningCost: 0, totalProfit: 0, totalCustomers: 446, downtime: 0,

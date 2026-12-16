@@ -5,36 +5,21 @@
  * with `openrct2/PIN.txt` when rebasing.
  */
 
-/** `ride_type` ids for the flat rides, stalls and facilities the solver can place. */
+/** `ride_type` ids the planners name. Coaster types otherwise come from the live ride spec. */
 export const RideType = {
   MINIATURE_RAILWAY: 5,
   MONORAIL: 6,
+  BOAT_HIRE: 8,
   CAR_RIDE: 11,
   LAUNCHED_FREEFALL: 12,
   OBSERVATION_TOWER: 14,
   DINGHY_SLIDE: 16,
   CHAIRLIFT: 18,
   MAZE: 20,
+  SPIRAL_SLIDE: 21,
+  GO_KARTS: 22,
   LOG_FLUME: 23,
   RIVER_RAPIDS: 24,
-  REVERSE_FREEFALL_COASTER: 42,
-  LIFT: 43,
-  GHOST_TRAIN: 50,
-  SPLASH_BOATS: 60,
-  MINI_HELICOPTERS: 61,
-  SUSPENDED_MONORAIL: 63,
-  HEARTLINE_TWISTER_COASTER: 66,
-  ROTO_DROP: 69,
-  MONORAIL_CYCLES: 72,
-  AIR_POWERED_VERTICAL_COASTER: 75,
-  SUBMARINE_RIDE: 78,
-  RIVER_RAFTS: 79,
-  MONSTER_TRUCKS: 93,
-  BOAT_HIRE: 8,
-  GO_KARTS: 22,
-  MINI_GOLF: 67,
-  INVERTED_IMPULSE_COASTER: 86,
-  SPIRAL_SLIDE: 21,
   DODGEMS: 25,
   SWINGING_SHIP: 26,
   SWINGING_INVERTER_SHIP: 27,
@@ -49,23 +34,35 @@ export const RideType = {
   CINEMA_3D: 39,
   TOP_SPIN: 40,
   SPACE_RINGS: 41,
+  REVERSE_FREEFALL_COASTER: 42,
+  LIFT: 43,
   CASH_MACHINE: 45,
   TWIST: 46,
   HAUNTED_HOUSE: 47,
   FIRST_AID: 48,
   CIRCUS: 49,
+  GHOST_TRAIN: 50,
+  SPLASH_BOATS: 60,
+  MINI_HELICOPTERS: 61,
+  SUSPENDED_MONORAIL: 63,
+  HEARTLINE_TWISTER_COASTER: 66,
+  MINI_GOLF: 67,
+  ROTO_DROP: 69,
   FLYING_SAUCERS: 70,
   CROOKED_HOUSE: 71,
+  MONORAIL_CYCLES: 72,
+  AIR_POWERED_VERTICAL_COASTER: 75,
   MAGIC_CARPET: 77,
+  SUBMARINE_RIDE: 78,
+  RIVER_RAFTS: 79,
   ENTERPRISE: 81,
+  INVERTED_IMPULSE_COASTER: 86,
+  MONSTER_TRUCKS: 93,
 } as const;
 
 /** `TrackElemType` values from OpenRCT2 `TrackElemType.h`. */
 export const TrackElemType = {
-  MINI_GOLF_HOLE_A: 201,
-  MINI_GOLF_HOLE_B: 202,
-  MINI_GOLF_HOLE_C: 203,
-  // Station & flat
+  // Station and flat
   FLAT: 0,
   END_STATION: 1,
   BEGIN_STATION: 2,
@@ -84,13 +81,6 @@ export const TrackElemType = {
   DOWN_25_TO_DOWN_60: 13,
   DOWN_60_TO_DOWN_25: 14,
   DOWN_25_TO_FLAT: 15,
-
-  REVERSE_FREEFALL_SLOPE: 124,
-  REVERSE_FREEFALL_VERTICAL: 125,
-  HEARTLINE_TRANSFER_UP: 197,
-  HEARTLINE_TRANSFER_DOWN: 198,
-  LEFT_HEARTLINE_ROLL: 199,
-  RIGHT_HEARTLINE_ROLL: 200,
   UP_90: 126,
   DOWN_90: 127,
   UP_60_TO_UP_90: 128,
@@ -101,7 +91,7 @@ export const TrackElemType = {
   LEFT_CURVED_LIFT_HILL: 209,
   RIGHT_CURVED_LIFT_HILL: 210,
 
-  // Turns & banking
+  // Turns and banking
   LEFT_QUARTER_TURN_5_TILES: 16,
   RIGHT_QUARTER_TURN_5_TILES: 17,
   FLAT_TO_LEFT_BANK: 18,
@@ -122,12 +112,18 @@ export const TrackElemType = {
   RIGHT_QUARTER_TURN_1_TILE: 51,
 
   // Inversions
-  HALF_LOOP_UP: 56,
-  HALF_LOOP_DOWN: 57,
+  LEFT_VERTICAL_LOOP: 40,
+  RIGHT_VERTICAL_LOOP: 41,
   LEFT_TWIST_DOWN_TO_UP: 52,
   RIGHT_TWIST_DOWN_TO_UP: 53,
   LEFT_TWIST_UP_TO_DOWN: 54,
   RIGHT_TWIST_UP_TO_DOWN: 55,
+  HALF_LOOP_UP: 56,
+  HALF_LOOP_DOWN: 57,
+  LEFT_CORKSCREW_UP: 58,
+  RIGHT_CORKSCREW_UP: 59,
+  LEFT_CORKSCREW_DOWN: 60,
+  RIGHT_CORKSCREW_DOWN: 61,
   LEFT_BARREL_ROLL_UP_TO_DOWN: 174,
   RIGHT_BARREL_ROLL_UP_TO_DOWN: 175,
   LEFT_BARREL_ROLL_DOWN_TO_UP: 176,
@@ -140,12 +136,6 @@ export const TrackElemType = {
   RIGHT_ZERO_G_ROLL_UP: 276,
   LEFT_ZERO_G_ROLL_DOWN: 277,
   RIGHT_ZERO_G_ROLL_DOWN: 278,
-  LEFT_VERTICAL_LOOP: 40,
-  RIGHT_VERTICAL_LOOP: 41,
-  LEFT_CORKSCREW_UP: 58,
-  RIGHT_CORKSCREW_UP: 59,
-  LEFT_CORKSCREW_DOWN: 60,
-  RIGHT_CORKSCREW_DOWN: 61,
 
   // Helices
   LEFT_HALF_BANKED_HELIX_UP_SMALL: 87,
@@ -161,11 +151,22 @@ export const TrackElemType = {
   LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN: 104,
   RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN: 105,
 
-  // Speed control & specials
+  // Speed control and photo
   BRAKES: 99,
   BOOSTER: 100,
   ON_RIDE_PHOTO: 114,
   BLOCK_BRAKES: 216,
+
+  // Pieces of particular rides
+  REVERSE_FREEFALL_SLOPE: 124,
+  REVERSE_FREEFALL_VERTICAL: 125,
+  HEARTLINE_TRANSFER_UP: 197,
+  HEARTLINE_TRANSFER_DOWN: 198,
+  LEFT_HEARTLINE_ROLL: 199,
+  RIGHT_HEARTLINE_ROLL: 200,
+  MINI_GOLF_HOLE_A: 201,
+  MINI_GOLF_HOLE_B: 202,
+  MINI_GOLF_HOLE_C: 203,
 
   // Flat ride bases
   FLAT_TRACK_1X4_A: 257,
@@ -184,6 +185,12 @@ export const RideFlag = {
   CRASHED: 1 << 10,
   HAS_STALLED_VEHICLE: 1 << 11,
   INDESTRUCTIBLE_TRACK: 1 << 15,
+} as const;
+
+/** `flags` bits common to every `GameAction` (`OpenRCT2::GameActions::CommandFlag`). */
+export const CommandFlag = {
+  NO_SPEND: 1 << 5,
+  GHOST: 1 << 6,
 } as const;
 
 /** `ridesetstatus.status`. */
@@ -361,23 +368,23 @@ export const ClearableItemFlag = {
 /** `SmallSceneryObject.flags` bits (`OpenRCT2::SmallSceneryFlag`). */
 export const SmallSceneryFlag = {
   FULL_TILE: 1 << 0,
+  REQUIRES_FLAT: 1 << 2,
   ROTATABLE: 1 << 3,
+  CAN_WITHER: 1 << 5,
+  CAN_BE_WATERED: 1 << 6,
   DIAGONAL: 1 << 8,
+  PRIMARY: 1 << 10,
+  IS_FOUNTAIN: 1 << 11,
+  IS_CUPID_FOUNTAIN: 1 << 12,
+  IS_STACKABLE: 1 << 17,
+  SECONDARY: 1 << 19,
   NO_SUPPORTS: 1 << 20,
   SUPPORTS_ABOVE: 1 << 23,
   HALF_TILE: 1 << 24,
   THREE_QUARTERS: 1 << 25,
-  REQUIRES_FLAT: 1 << 2,
-  CAN_WITHER: 1 << 5,
-  CAN_BE_WATERED: 1 << 6,
-  PRIMARY: 1 << 10,
-  SECONDARY: 1 << 19,
-  TERTIARY: 1 << 29,
-  IS_FOUNTAIN: 1 << 11,
-  IS_CUPID_FOUNTAIN: 1 << 12,
-  IS_STACKABLE: 1 << 17,
   /** Added by OpenRCT2; every stock tree carries it. */
   IS_TREE: 1 << 28,
+  TERTIARY: 1 << 29,
 } as const;
 
 /** `ridesetsetting` value bits when `setting === RideSetSetting.DEPARTURE` (`Ride.h`). */
@@ -440,10 +447,3 @@ export const RctColour = {
   BRIGHT_PINK: 30,
   LIGHT_PINK: 31,
 } as const;
-
-// Stock large scenery marked isTree in OpenRCT2's object definitions.
-// Older scripting APIs omit LargeSceneryFlag, so never infer this from the display name.
-export function isLargeTree(identifier: string): boolean {
-  return /^rct2ww\.scenery_large\.(redwood|largeju1|ovrgrwnt|3x3altre|3x3mantr|3x3atre[123]|3x3eucal)$/.test(identifier) ||
-    /^rct2tt\.scenery_large\.(melmtree|majoroak|4x4gmant|forbidft|ashnymph)$/.test(identifier);
-}

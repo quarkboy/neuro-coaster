@@ -21,6 +21,7 @@ import {
   type InventedRideInfo,
   type LoadedObjectSummary,
   type ParkSnapshot,
+  type PatrolMode,
   type PingResult,
   type QueryObjectType,
   type ResearchSummary,
@@ -36,27 +37,21 @@ import { readFeature } from "./feature.ts";
 import { readWall } from "./wall.ts";
 import { ownedDecorations } from "./decoration.ts";
 import { takeTrackDirty } from "./dirty.ts";
-import { getRideOwner, readNetworkInfo } from "./multiplayer.ts";
+import { getRideOwner, readPlayers } from "./multiplayer.ts";
 
 export const PLUGIN_VERSION = "0.2.0";
 
-function hasGuiUi(): boolean {
-  return typeof ui !== "undefined";
-}
-
 export function readPingResult(): PingResult {
-  const net = readNetworkInfo();
   return {
     protocolVersion: PROTOCOL_VERSION,
     pluginVersion: PLUGIN_VERSION,
     apiVersion: context.apiVersion,
-    hasUi: hasGuiUi(),
+    hasUi: typeof ui !== "undefined",
     gameMode: context.mode,
     gameSpeed: context.gameSpeed,
     paused: context.paused,
     parkName: park.name,
-    networkMode: net.networkMode,
-    players: net.players,
+    players: readPlayers(),
   };
 }
 
@@ -78,7 +73,7 @@ function readLedger() {
   }));
 }
 
-export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
+export function readParkSnapshot(): ParkSnapshot {
   const obj = scenario.objective;
   const money = !park.getFlag("noMoney");
   const both = park.getFlag("unlockAllPrices");
@@ -86,8 +81,6 @@ export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
   const flags: ParkFlags[] = ["forbidHighConstruction", "forbidLandscapeChanges", "forbidMarketingCampaigns",
     "forbidTreeRemoval", "preferLessIntenseRides", "preferMoreIntenseRides"];
   return {
-    hasUi: hasGuiUi(),
-    gameMode: context.mode,
     gameSpeed: context.gameSpeed,
     paused: context.paused,
     date: {
@@ -129,12 +122,9 @@ export function readParkSnapshot(pluginTicks: number): ParkSnapshot {
       objectiveMonthlyIncome: obj.monthlyIncome,
     },
     weather: {
-      climate: climate.type,
       current: climate.current.weather,
       temperature: climate.current.temperature,
     },
-    rideCount: map.rides.length,
-    pluginTicks,
   };
 }
 
@@ -206,7 +196,7 @@ function readRideOperation(ride: Ride): RideOperation {
       id = car.nextCarOnTrain;
     }
     if (cars > 0) operation.numCarsPerTrain = cars;
-  } catch (_e) {
+  } catch {
     // The trains are not on the map (being rebuilt); the count is simply unknown.
   }
   return operation;
@@ -219,7 +209,6 @@ export function readLoadedObjects(objectType: QueryObjectType): LoadedObjectSumm
       type: obj.type,
       index: obj.index,
       identifier: obj.identifier,
-      legacyIdentifier: obj.legacyIdentifier,
       name: obj.name,
     };
     if (objectType === "ride") {
@@ -236,7 +225,7 @@ export function readLoadedObjects(objectType: QueryObjectType): LoadedObjectSumm
       base.sceneryGroups = [...feature.sceneryGroups];
       if (objectType === "large_scenery") {
         base.footprint = (obj as LargeSceneryObject).tiles.map(t => ({
-          x: t.offset.x, y: t.offset.y, z: t.offset.z, zClearance: t.zClearance, corners: t.corners,
+          x: t.offset.x, y: t.offset.y, z: t.offset.z, zClearance: t.zClearance,
         }));
       }
     } else if (objectType === "wall") {
@@ -393,10 +382,7 @@ export function readMapTiles(params: GetMapTilesParams, agentId?: string): GetMa
   return enc.finish();
 }
 
-let observations = new LitterObservations();
-export function resetGuestObservations() {
-  observations = new LitterObservations();
-}
+const litterObservations = new LitterObservations();
 
 export function readGuestsSummary(): GuestsSummary {
   const guests = map.getAllEntities("guest") as Guest[];
@@ -434,8 +420,6 @@ export function readGuestsSummary(): GuestsSummary {
     const tileY = worldToTile(g.y);
     let onOwnedLand = false;
     if (
-      g.x >= 0 &&
-      g.y >= 0 &&
       tileX >= 0 &&
       tileX < map.size.x &&
       tileY >= 0 &&
@@ -506,7 +490,7 @@ export function readGuestsSummary(): GuestsSummary {
   );
 
   const litter = map.getAllEntities("litter");
-  const seen = observations.observe(litter, date.ticksElapsed);
+  const seen = litterObservations.observe(litter, date.ticksElapsed);
   const sampleGuests = [...priorityGuests, ...otherGuests].slice(0, 8);
 
   return {
@@ -540,7 +524,7 @@ function signature(s: Staff) {
   );
 }
 
-export function savePatrolMode(id: number, mode: "manual" | "auto" | "roam") {
+export function savePatrolMode(id: number, mode: PatrolMode) {
   const s = map.getEntity(id);
   if (mode !== "auto" && s?.type !== "staff") return false;
   context.getParkStorage().set("patrol_" + id, mode === "auto" ? null : { mode, tiles: signature(s as Staff) });
@@ -552,7 +536,7 @@ export function readStaffSummaries(): StaffSummary[] {
   const out: StaffSummary[] = [];
   for (const s of staff) {
     if (typeof s.id !== "number") continue;
-    const saved = context.getParkStorage().get<{ mode: "manual" | "roam"; tiles: string }>("patrol_" + s.id);
+    const saved = context.getParkStorage().get<{ mode: Exclude<PatrolMode, "auto">; tiles: string }>("patrol_" + s.id);
     out.push({
       id: s.id,
       name: s.name,
@@ -568,7 +552,6 @@ export function readStaffSummaries(): StaffSummary[] {
         : {}),
       x: s.x,
       y: s.y,
-      z: s.z,
       orders: s.orders,
     });
   }
@@ -592,8 +575,6 @@ export function readResearchSummary(): ResearchSummary {
         identifier: obj.identifier,
         legacyIdentifier: obj.legacyIdentifier,
         name: obj.name,
-        shopItem: obj.shopItem,
-        shopItemSecondary: obj.shopItemSecondary,
       });
     } catch {
       // Skip unloaded/invalid object slots.
@@ -641,7 +622,6 @@ function readTrackPiecesAt(tx: number, ty: number): RideTrackPieceInfo[] {
     if (el.sequence !== null && el.sequence !== 0) continue;
     pieces.push({
       rideId: el.ride,
-      rideType: el.rideType,
       type: el.trackType,
       x: tileToWorld(tx),
       y: tileToWorld(ty),

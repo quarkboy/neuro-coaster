@@ -232,7 +232,6 @@ test("scanSpatialAttractors takes loop eyes and near-misses from each piece's re
 
   const piece = (rideId: number, type: number, x: number, y: number, z: number): RideTrackPieceInfo => ({
     rideId,
-    rideType: 52,
     type,
     x: tileToWorld(x),
     y: tileToWorld(y),

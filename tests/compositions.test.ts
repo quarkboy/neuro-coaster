@@ -17,7 +17,7 @@ test("a plaza shares one quote, tile reservations and density limit across categ
   const tree: LoadedObjectSummary = { type: "small_scenery", name: "Tree", identifier: "custom.tree",
     availableToBuild: true, index: 1, height: 16, flags: SmallSceneryFlag.IS_TREE | SmallSceneryFlag.FULL_TILE };
   const statue = { ...tree, type: "large_scenery", identifier: "custom.statue", name: "Statue", flags: 1,
-    isSign: false, footprint: [0,32,64].map(x => ({ x, y: 0, z: 0, corners: 15, zClearance: 32 })) };
+    isSign: false, footprint: [0,32,64].map(x => ({ x, y: 0, z: 0, zClearance: 32 })) };
   const fence = { ...tree, name: "Fence", type: "wall", identifier: "custom.fence", flags: 0, isSign: false };
   const cost = (name: string) => name === "largesceneryplace" ? 300 : 50;
   const plan = (budget: number) => validateDecorations({

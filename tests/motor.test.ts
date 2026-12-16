@@ -469,15 +469,13 @@ test("MotorStage walks the cursor through build steps, glides the camera, and fa
     assert.deepEqual(moves.map((m) => m.cursor ?? null), ["entrance_down", null, "path_down"]);
     assert.deepEqual(moves.map((m) => m.then ?? null), [null, "click", "click"], "paths are clicked in one quick gesture");
 
-    // A deliberate focus glides; one that changes zoom uses the plain camera call.
+    // A deliberate focus glides.
     plugin.requests.length = 0;
     await stage.focus({ x: 640, y: 640 });
     const pan = plugin.requests.find((r) => r.method === "motor_pan")!.params as IpcParams<"motor_pan">;
     assert.equal(pan.durationMs, 700);
     assert.equal("z" in pan, false, "the plugin supplies the land height");
     assert.equal(stage.canAutoPan(), false);
-    await stage.focus({ x: 640, y: 640, zoom: 1 });
-    assert.deepEqual(plugin.focuses, [{ x: 640, y: 640, zoom: 1 }]);
 
     // An aborted build step rejects with the signal's reason.
     const abort = new AbortController();

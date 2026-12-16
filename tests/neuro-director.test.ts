@@ -991,7 +991,7 @@ test("live/management resolves ride_breakdown, vehicle_crash, zone patrol hiring
   assert.ok(executed.some(c => c.action === "staffhire"));
   executed.length = 0;
   const event = {eventId:2, kind:"ride_breakdown" as const, summary:"Broke", options:[], defaultChoice:1, rideId:7};
-  world.staff = [{ id:1, name:"Joe", staffType:"mechanic", orders:2, x:100,y:100,z:112 }];
+  world.staff = [{ id:1, name:"Joe", staffType:"mechanic", orders:2, x:100,y:100 }];
   await liveManagement.resolveCrisis(ctx,event,1,world);
   assert.ok(!executed.some(c=>c.action==="staffhire"));
   world.staff = [];

@@ -1,4 +1,3 @@
-import { sampleAttendance, resetAttendance } from "./attendance.ts";
 import {
   PROTOCOL_VERSION,
   type IpcMethod,
@@ -6,9 +5,7 @@ import {
   type IpcResponse,
   type IpcResult,
 } from "@neuro-coaster/protocol";
-import { noteFeature } from "./feature.ts";
-import { noteWall } from "./wall.ts";
-import { noteDecoration } from "./decoration.ts";
+import { sampleAttendance } from "./attendance.ts";
 import { focusCamera, setHighlight } from "./camera.ts";
 import {
   coasterCapabilities,
@@ -16,13 +13,13 @@ import {
   coasterRideSpec,
   coasterSimulate,
 } from "./coaster.ts";
+import { noteDecoration } from "./decoration.ts";
 import { markAllDirty, noteActionExecuted, takeDirty } from "./dirty.ts";
 import { runExecuteBatch, runQueryBatch, sceneryChanged } from "./executor.ts";
 import { BadParamsError } from "./errors.ts";
+import { noteFeature } from "./feature.ts";
 import { ensureHudWindow, tickHud, updateHud } from "./hud.ts";
 import {
-  clearAllReservations,
-  clearRideOwners,
   getClientActor,
   listReservations,
   noteRideAction,
@@ -60,7 +57,7 @@ import {
 } from "./motor.ts";
 import {
   PLUGIN_VERSION,
-  readGuestsSummary, resetGuestObservations,
+  readGuestsSummary,
   readLoadedObjects,
   readMapTiles,
   readParkSnapshot,
@@ -73,6 +70,7 @@ import {
   readTrackSegments,
 } from "./reader.ts";
 import { PluginTransport } from "./transport.ts";
+import { noteWall } from "./wall.ts";
 
 const DEFAULT_IPC_PORT = 11753;
 
@@ -92,7 +90,7 @@ let pluginTicks = 0;
 /** Exhaustive over `IpcMethodMap`: a new protocol method fails to compile until handled here. */
 const handlers: { [M in IpcMethod]: Handler<M> } = {
   ping: (_p, respond) => respond(readPingResult()),
-  get_snapshot: (_p, respond) => respond(readParkSnapshot(pluginTicks)),
+  get_snapshot: (_p, respond) => respond(readParkSnapshot()),
   get_rides: (_p, respond) => respond({ rides: readRideSummaries() }),
   get_objects: (p, respond) => {
     if (!p.objectType) {
@@ -237,14 +235,10 @@ function main(): void {
     }
   };
 
-  // Remote plugins restart for each map. Only intransient plugins may
-  // subscribe to map.changed on OpenRCT2 0.5.7.
-  pluginTicks = 0;
-  resetGuestObservations();
-  resetAttendance();
+  // OpenRCT2 gives a remote plugin a fresh script context for each map, so all
+  // module state starts empty here. Only intransient plugins may subscribe to
+  // map.changed on 0.5.7.
   markAllDirty();
-  clearRideOwners();
-  clearAllReservations();
 
   initMotor((payload) => transport.broadcastEvent("motor_done", payload));
 

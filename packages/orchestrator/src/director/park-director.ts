@@ -758,12 +758,10 @@ export class ParkDirector {
   async syncHud(status = this.lastHudStatus, toastMessage?: string, toastTitle = "Neuro-Coaster"): Promise<void> {
     this.lastHudStatus = status;
     if (!this.hudEnabled || !this.world || this.stopped) return;
-    const snap = this.world.snapshot;
     try {
       await this.engine.updateHud({
         mode: this.menus.mode,
         status,
-        kpiLine: `${snap.parkName} | ${formatDollars(snap.cash)} | G:${snap.guests} | R:${snap.rating}`,
         lines: this.recentFeed.slice(0, HUD_FEED_LINES),
         menuLines: this.menus.menuLines(),
         visible: this.settings.get().hudVisible,

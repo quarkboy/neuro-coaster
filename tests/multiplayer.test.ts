@@ -496,7 +496,6 @@ test("live headless OpenRCT2 plugin tracks multi-client attribution, ride owners
       label: "Carousel",
       ttlMs: 30_000,
     });
-    assert.equal(rNeuro.reserved, true);
     assert.equal(rNeuro.conflicts.length, 0);
 
     const evilList = await evil.listReservations(true);
