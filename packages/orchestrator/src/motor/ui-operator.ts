@@ -14,7 +14,7 @@ import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
 import { centre, clickItem, hasRect, REACT_MS, UiFlowError } from "./ui-gestures.ts";
-import { WorldSight, type WorldSightOptions } from "./world-sight.ts";
+import { WorldSight } from "./world-sight.ts";
 
 /** A click that runs a game action shows up in the action log within this, or did nothing. */
 const ACTION_MS = 1500;
@@ -35,7 +35,7 @@ const OPERATOR_WINDOWS: readonly MotorWindowKind[] = [
 
 export { UiFlowError };
 
-export interface OpenWindow {
+interface OpenWindow {
   kind: MotorWindowKind;
   number?: number;
 }
@@ -410,14 +410,6 @@ export class UiOperator {
       if (err instanceof UiFlowError) return null;
       throw err;
     }
-  }
-
-  /** Resolves occlusion/visibility around `point` and clicks it when clear. */
-  async clickWorld(point: WorldXYZ, signal: AbortSignal, options: WorldSightOptions = {}): Promise<ScreenXY | null> {
-    const res = await this.sight.sight(point, signal, options);
-    if (!res.clear) return null;
-    await this.clickAt(res.at, signal);
-    return res.at;
   }
 
   /** Clicks a spot of the main view with the plain pointer. */

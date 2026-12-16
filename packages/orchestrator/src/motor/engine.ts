@@ -29,14 +29,14 @@ export interface MotorLink {
   onEvent(listener: (evt: IpcEvent) => void): () => void;
 }
 
-export interface MotorEngineOptions {
+interface MotorEngineOptions {
   client: MotorLink;
   /** Live `motorSpeed` setting: 1 is normal, 2 twice as fast, 0 skips all motion. */
   getSpeed: () => number;
   rng?: Rng;
 }
 
-export interface MoveCursorOptions {
+interface MoveCursorOptions {
   targetWidth?: number;
   cursor?: MotorCursor;
   then?: MotorCursorParams["then"];
@@ -62,7 +62,7 @@ const POLL_MS = 30;
  *   sequences can never fight over the cursor.
  * - The methods below it are the steps a task is made of. Each one that
  *   animates sends a single request and waits for the plugin's `motor_done`.
- * - `cancel()` stops the running task and drops the queued ones.
+ * - `dispose()` stops the running task and drops the queued ones.
  *
  * When the game has no motor (stock build, headless) or the speed is 0, every
  * step resolves at once without animating, so callers need no special case.
@@ -77,7 +77,7 @@ export class MotorEngine {
   private nextId = 1;
   private readonly waiters = new Map<number, Waiter>();
   private tail: Promise<unknown> = Promise.resolve();
-  private epoch = new AbortController();
+  private readonly disposal = new AbortController();
   private cursor: ScreenXY = { x: 0, y: 0 };
   private capturing = false;
   /** Tasks queued or running. */
@@ -115,7 +115,7 @@ export class MotorEngine {
   dispose(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
-    this.epoch.abort(new Error("Motor disposed"));
+    this.disposal.abort(new Error("Motor disposed"));
     for (const waiter of this.waiters.values()) waiter.resolve(true);
     this.waiters.clear();
   }
@@ -187,13 +187,13 @@ export class MotorEngine {
 
   /**
    * Queues a task. It receives a signal that fires if `signal` does or if the
-   * engine is cancelled; every step it calls should be given that signal.
+   * engine is disposed; every step it calls should be given that signal.
    */
   run<T>(task: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     // Real work never waits behind idle motion.
     this.idleTask?.abort(new Error("Motor needed"));
-    const epoch = this.epoch.signal;
-    const combined = signal ? AbortSignal.any([signal, epoch]) : epoch;
+    const disposed = this.disposal.signal;
+    const combined = signal ? AbortSignal.any([signal, disposed]) : disposed;
     this.pending++;
     this.started++;
     const result = this.tail
@@ -217,7 +217,7 @@ export class MotorEngine {
     if (this.busy || this.idleTask || !this.animating) return false;
     const controller = new AbortController();
     this.idleTask = controller;
-    const signal = AbortSignal.any([controller.signal, this.epoch.signal]);
+    const signal = AbortSignal.any([controller.signal, this.disposal.signal]);
     const result = this.tail.then(() => {
       signal.throwIfAborted();
       return task(signal);
@@ -232,15 +232,6 @@ export class MotorEngine {
     } finally {
       this.idleTask = null;
     }
-  }
-
-  /** Stops the running task where it is and discards everything queued behind it. */
-  async cancel(reason = "Motor cancelled"): Promise<void> {
-    this.epoch.abort(new Error(reason));
-    this.epoch = new AbortController();
-    if (!this.available) return;
-    const result = await this.client.request("motor_cancel", {});
-    if (result.cursor) this.cursor = result.cursor;
   }
 
   /** Moves the cursor to a screen point along a human-looking path. */

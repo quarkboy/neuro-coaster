@@ -11,7 +11,7 @@ import type { MotorWindowKind } from "@neuro-coaster/protocol";
  * patch has that is not described here.
  */
 
-export type ControlRole =
+type ControlRole =
   /** Gets around: tabs, close boxes, lists that open something. */
   | "nav"
   /** Changes only what is shown. */
@@ -21,7 +21,7 @@ export type ControlRole =
   /** Arms a tool that is then used in the world. */
   | "tool";
 
-export type ControlWidget =
+type ControlWidget =
   | "button"
   | "tab"
   | "checkbox"
@@ -33,7 +33,7 @@ export type ControlWidget =
   | "text"
   | "toggle";
 
-export interface ControlSpec {
+interface ControlSpec {
   key: string;
   widget: ControlWidget;
   role: ControlRole;
@@ -52,7 +52,7 @@ export interface ControlSpec {
   partOf?: string;
 }
 
-export interface WindowSpec {
+interface WindowSpec {
   kind: MotorWindowKind;
   title: string;
   /** Page names, in order, for windows with tabs. */
@@ -700,7 +700,7 @@ export const WINDOW_SPECS: readonly WindowSpec[] = [
 ];
 
 /** Windows of the game that have no widget keys at all yet. */
-export const UNKEYED_WINDOWS: ReadonlyArray<{ title: string; holds: string }> = [
+const UNKEYED_WINDOWS: ReadonlyArray<{ title: string; holds: string }> = [
   { title: "Options", holds: "Display, audio, controls and gameplay settings of the game itself (not of the park)." },
   { title: "Cheats", holds: "Money, guest, ride and park cheats." },
   { title: "Scenario options / objective", holds: "Scenario editor settings." },
@@ -711,7 +711,7 @@ export const UNKEYED_WINDOWS: ReadonlyArray<{ title: string; holds: string }> = 
   { title: "Bottom toolbar (cash, guests, date, news ticker)", holds: "Shortcuts into Finances, Guests, Park and Recent messages." },
 ];
 
-export function findWindowSpec(kind: MotorWindowKind): WindowSpec | undefined {
+function findWindowSpec(kind: MotorWindowKind): WindowSpec | undefined {
   return WINDOW_SPECS.find((spec) => spec.kind === kind);
 }
 

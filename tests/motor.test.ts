@@ -22,11 +22,9 @@ import {
   distance,
   fittsDurationMs,
   hoverDwellMs,
-  minimumJerk,
   OVERSHOOT_MIN_DISTANCE,
   pathDurationMs,
   planCursorPath,
-  quadraticBezier,
   scaleMs,
 } from "../packages/orchestrator/src/motor/trajectories.ts";
 import { parseMotorSpeed, SettingsStore } from "../packages/orchestrator/src/settings.ts";
@@ -168,24 +166,13 @@ async function makeEngine(plugin: FakeMotorPlugin, speed: () => number = () => 1
   return engine;
 }
 
-test("cursor kinematics: Fitts durations, minimum-jerk easing and Bezier arcs", () => {
+test("cursor kinematics: Fitts durations, bowed arcs and overshoot", () => {
   // Bounded at both ends, and never shorter for a farther or smaller target.
   assert.equal(fittsDurationMs(0, 24), 140);
   assert.equal(fittsDurationMs(1e12, 1), 440);
   assert.ok(fittsDurationMs(800, 24) > fittsDurationMs(200, 24));
   assert.ok(fittsDurationMs(400, 8) > fittsDurationMs(400, 64));
   assert.ok(Math.abs(fittsDurationMs(600, 24) - (130 + 18 * Math.log2(26))) < 1e-9);
-
-  // Starts and ends at rest, symmetric about the midpoint, clamped outside [0, 1].
-  assert.equal(minimumJerk(0), 0);
-  assert.equal(minimumJerk(1), 1);
-  assert.equal(minimumJerk(0.5), 0.5);
-  assert.ok(Math.abs(minimumJerk(0.25) + minimumJerk(0.75) - 1) < 1e-12);
-  assert.ok(minimumJerk(0.01) < 0.0001, "no initial jump");
-  assert.equal(minimumJerk(-3), 0);
-  assert.equal(minimumJerk(3), 1);
-
-  assert.deepEqual(quadraticBezier({ x: 0, y: 0 }, { x: 50, y: 100 }, { x: 100, y: 0 }, 0.5), { x: 50, y: 50 });
 
   // One arc: bowed to one side by 4-12% of the distance, perpendicular to travel.
   const from = { x: 0, y: 0 };
@@ -310,7 +297,7 @@ test("MotorEngine runs tasks one at a time, tracks the cursor and follows the li
   engine.dispose();
 });
 
-test("MotorEngine cancels through an AbortSignal and through cancel()", async () => {
+test("MotorEngine stops for an AbortSignal and on dispose()", async () => {
   // A caller's signal stops its own task mid-move and tells the plugin to stop.
   {
     const plugin = new FakeMotorPlugin();
@@ -337,7 +324,7 @@ test("MotorEngine cancels through an AbortSignal and through cancel()", async ()
     engine.dispose();
   }
 
-  // cancel() stops the running task and drops everything queued behind it.
+  // dispose() stops the running task and drops everything queued behind it.
   {
     const plugin = new FakeMotorPlugin();
     plugin.timeScale = 1;
@@ -353,14 +340,10 @@ test("MotorEngine cancels through an AbortSignal and through cancel()", async ()
     running.catch(() => {});
     queued.catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 20));
-    await engine.cancel("stop everything");
-    await assert.rejects(running, /stop everything/);
-    await assert.rejects(queued, /stop everything/);
-    assert.deepEqual(ran, ["running"]);
-
-    plugin.timeScale = 0.02;
-    assert.equal(await engine.run(async () => "next"), "next", "new work is accepted after a cancel");
     engine.dispose();
+    await assert.rejects(running, /Motor disposed/);
+    await assert.rejects(queued, /Motor disposed/);
+    assert.deepEqual(ran, ["running"]);
   }
 });
 
@@ -377,13 +360,10 @@ test("without a motor every step resolves at once and nothing is animated", asyn
     await engine.pan({ x: 1, y: 1 }, 5000, signal);
     await choreographer.clickWorld({ x: 320, y: 320, z: 0 }, "path_down", {}, signal);
     assert.equal(await choreographer.clickWidget("finances", undefined, "loan_increase", {}, signal), false);
-    assert.equal(await choreographer.openWindow("finances"), null);
     await choreographer.closeWindow("finances", undefined, signal);
     await engine.setIdle({ enabled: true });
   });
   assert.deepEqual(plugin.methods(), ["motor_capabilities"], "the plugin is never asked to animate");
-  await engine.cancel();
-  assert.deepEqual(plugin.methods(), ["motor_capabilities"]);
   engine.dispose();
 });
 

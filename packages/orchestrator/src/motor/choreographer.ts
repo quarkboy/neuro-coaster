@@ -1,7 +1,6 @@
 import type {
   MotorCursor,
   MotorWidgetInfo,
-  MotorWindowInfo,
   MotorWindowKind,
   ScreenXY,
   WorldXYZ,
@@ -10,9 +9,9 @@ import type { MotorEngine } from "./engine.ts";
 import { distance, hoverDwellMs, MOTOR_TIMING, panDurationMs, type Rng } from "./trajectories.ts";
 
 /** Share of each screen edge the cursor should not have to work in; the camera moves first. */
-export const FRAME_MARGIN = 0.18;
+const FRAME_MARGIN = 0.18;
 
-export interface ClickOptions {
+interface ClickOptions {
   /**
    * Skip the hover and release pauses. For runs of clicks that belong to one
    * gesture, such as laying a track piece by piece.
@@ -20,7 +19,7 @@ export interface ClickOptions {
   quick?: boolean;
 }
 
-export interface WidgetClickOptions {
+interface WidgetClickOptions {
   /** Run the window's own click handlers too, with whatever game action is behind them. */
   activate?: boolean;
 }
@@ -77,14 +76,6 @@ export class Choreographer {
     await this.engine.wait(MOTOR_TIMING.pressMs + MOTOR_TIMING.releaseMs, signal);
   }
 
-  /** Moves to a world position and rests there without clicking. */
-  async hoverWorld(point: WorldXYZ, cursor: MotorCursor, signal?: AbortSignal): Promise<void> {
-    const target = await this.frameWorld(point, signal);
-    if (target) {
-      await this.engine.moveCursor(target, { cursor, targetWidth: 32 }, signal);
-    }
-  }
-
   /**
    * Moves to a named widget of an open window and clicks it. Returns false,
    * without moving, when the widget cannot be clicked right now.
@@ -128,16 +119,6 @@ export class Choreographer {
     );
     await this.dwell(signal);
     return true;
-  }
-
-  /** Clicks a top toolbar button for show; what it would open is opened by the caller. */
-  clickToolbar(key: string, signal?: AbortSignal): Promise<boolean> {
-    return this.clickWidget("top_toolbar", undefined, key, {}, signal);
-  }
-
-  /** Opens a window (or brings it forward), optionally on a given page. */
-  openWindow(kind: MotorWindowKind, options: { id?: number; tab?: number } = {}): Promise<MotorWindowInfo | null> {
-    return this.engine.openWindow({ kind, ...options });
   }
 
   /** Reads the window for a moment, then clicks its X. Falls back to closing it directly. */

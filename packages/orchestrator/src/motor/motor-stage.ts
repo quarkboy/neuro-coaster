@@ -21,7 +21,7 @@ import { UiLandscaping } from "./ui-landscaping.ts";
 import { UiManagement } from "./ui-management.ts";
 import { UiOperator } from "./ui-operator.ts";
 
-export interface MotorStageOptions extends ViewportStageOptions {
+interface MotorStageOptions extends ViewportStageOptions {
   rng?: Rng;
   /** Told when a build stops using the game's windows and why. */
   onNote?: (message: string) => void;

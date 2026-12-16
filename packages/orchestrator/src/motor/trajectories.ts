@@ -28,20 +28,6 @@ export function scaleMs(ms: number, speed: number): number {
   return speed > 0 ? ms / speed : 0;
 }
 
-/** Minimum-jerk position profile: starts and ends with zero velocity and acceleration. */
-export function minimumJerk(t: number): number {
-  const c = Math.min(1, Math.max(0, t));
-  return c * c * c * (10 - 15 * c + 6 * c * c);
-}
-
-export function quadraticBezier(from: ScreenXY, control: ScreenXY, to: ScreenXY, t: number): ScreenXY {
-  const inv = 1 - t;
-  return {
-    x: inv * inv * from.x + 2 * inv * t * control.x + t * t * to.x,
-    y: inv * inv * from.y + 2 * inv * t * control.y + t * t * to.y,
-  };
-}
-
 export function distance(a: ScreenXY, b: ScreenXY): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
@@ -53,7 +39,7 @@ export function fittsDurationMs(dist: number, targetWidth: number): number {
   return Math.min(440, Math.max(140, raw));
 }
 
-export interface CursorPathOptions {
+interface CursorPathOptions {
   /** Size of the thing being aimed at, in pixels. */
   targetWidth?: number;
   speed: number;

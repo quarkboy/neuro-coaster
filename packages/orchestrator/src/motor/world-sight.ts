@@ -17,7 +17,7 @@ import { hoverItem, REACT_MS, UiFlowError } from "./ui-gestures.ts";
 const DEFAULT_MAX_TURNS = 4;
 
 /** Left-edge dock where open tool/construction windows stay out of the park center. */
-export const WINDOW_HOME: ScreenXY = { x: 2, y: 30 };
+const WINDOW_HOME: ScreenXY = { x: 2, y: 30 };
 
 /** Tool/utility windows that flows keep open across steps and move aside rather than closing. */
 export const DEFAULT_KEEP_OPEN: ReadonlySet<MotorWindowKind> = new Set<MotorWindowKind>([
@@ -34,7 +34,7 @@ export const DEFAULT_KEEP_OPEN: ReadonlySet<MotorWindowKind> = new Set<MotorWind
 ]);
 
 /** Things that stand on a tile and hide what is behind them. */
-export const SOLID_TYPES: ReadonlySet<string> = new Set([
+const SOLID_TYPES: ReadonlySet<string> = new Set([
   "ride",
   "park_entrance",
   "scenery",
@@ -45,10 +45,10 @@ export const SOLID_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /** Smaller scenery items where view rotation rarely helps; prefer see-through first. */
-export const SMALL_TYPES: ReadonlySet<string> = new Set(["scenery", "wall", "banner", "path_addition"]);
+const SMALL_TYPES: ReadonlySet<string> = new Set(["scenery", "wall", "banner", "path_addition"]);
 
 /** Which View menu see-through options hide each kind of blocker, best guess first. */
-export const SEE_THROUGH_FOR: Record<string, readonly MotorSeeThrough[]> = {
+const SEE_THROUGH_FOR: Record<string, readonly MotorSeeThrough[]> = {
   ride: ["rides", "supports"],
   park_entrance: ["rides"],
   scenery: ["vegetation", "scenery"],
@@ -61,17 +61,17 @@ export const SEE_THROUGH_FOR: Record<string, readonly MotorSeeThrough[]> = {
 
 export { UiFlowError };
 
-export interface WorldSightConfig {
+interface WorldSightConfig {
   keepOpen?: ReadonlySet<MotorWindowKind>;
   ownTiles?: ReadonlySet<string>;
   maxTurns?: number;
 }
 
-export interface WorldAimOptions {
+interface WorldAimOptions {
   keepOpen?: ReadonlySet<MotorWindowKind>;
 }
 
-export interface WorldSightOptions {
+interface WorldSightOptions {
   /** Require the pixel under the cursor to belong to the target tile itself (`terrain` / hills count as blockers). */
   strict?: boolean;
   /** Optional predicate on the picked world element (e.g. footpath vs entity). */
