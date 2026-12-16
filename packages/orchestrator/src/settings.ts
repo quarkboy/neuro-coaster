@@ -33,7 +33,7 @@ export function parseMotorSpeed(value: unknown): number | undefined {
     : undefined;
 }
 
-export const DEFAULT_SETTINGS: SessionSettings = {
+const DEFAULT_SETTINGS: SessionSettings = {
   chaosEnabled: false,
   autoCamera: true,
   hudVisible: true,
@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS: SessionSettings = {
   motorSpeed: 1,
 };
 
-export type SettingsListener = (
+type SettingsListener = (
   next: Readonly<SessionSettings>,
   changed: ReadonlySet<keyof SessionSettings>,
   source: "settings" | "speed_override",

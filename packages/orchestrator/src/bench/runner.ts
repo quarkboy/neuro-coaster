@@ -8,7 +8,7 @@ import { createSession } from "../session/session.ts";
 import { rideDoors } from "../world/analyzer.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
 
-export interface BenchmarkOptions {
+interface BenchmarkOptions {
   scenarioPath?: string;
   targetDays?: number;
   targetTicks?: number;
@@ -20,13 +20,13 @@ export interface BenchmarkOptions {
   jsonOutPath?: string;
 }
 
-export interface BenchmarkCheck {
+interface BenchmarkCheck {
   name: string;
   passed: boolean;
   detail: string;
 }
 
-export interface BenchmarkScorecard {
+interface BenchmarkScorecard {
   scenario: string;
   parkName: string;
   passed: boolean;

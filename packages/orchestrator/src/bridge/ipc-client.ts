@@ -45,7 +45,7 @@ import {
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
 
-export interface IpcClientOptions {
+interface IpcClientOptions {
   host?: string;
   port: number;
   requestTimeoutMs?: number;
@@ -57,7 +57,7 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
-export type EventListener = (evt: IpcEvent) => void;
+type EventListener = (evt: IpcEvent) => void;
 
 export class IpcClient {
   private readonly host: string;
@@ -237,10 +237,6 @@ export class IpcClient {
         }
       });
     });
-  }
-
-  isConnected(): boolean {
-    return this.socket !== null && !this.socket.destroyed;
   }
 
   ping(): Promise<PingResult> {

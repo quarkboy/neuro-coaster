@@ -25,13 +25,13 @@ export interface MotorStatus {
   management?: boolean;
 }
 
-export interface AgentActiveMenuSnapshot {
+interface AgentActiveMenuSnapshot {
   menuId: number;
   itemName: string;
   proposals: Array<{ choice: number; summary: string }>;
 }
 
-export type AgentCoasterDraftSnapshot = Pick<
+type AgentCoasterDraftSnapshot = Pick<
   CoasterBuilderView,
   | "stepId"
   | "rideId"
@@ -44,13 +44,13 @@ export type AgentCoasterDraftSnapshot = Pick<
   | "options"
 > & { diagnostics: ReturnType<typeof presentDraft>["diagnostics"] } & Partial<Pick<CoasterBuilderView, "headSpeedMph" | "sim">>;
 
-export interface AgentCrisisSnapshot {
+interface AgentCrisisSnapshot {
   eventId: number;
   summary: string;
   options: Array<{ choice: number; label: string }>;
 }
 
-export interface AgentConsoleState {
+interface AgentConsoleState {
   actionTimings: ReturnType<ParkDirector["getActionTimings"]>;
   tokenUsage: ReturnType<ParkDirector["getTokenUsage"]>;
   id: string;
@@ -190,7 +190,7 @@ export interface ConsoleBackend {
   dispose?(): void;
 }
 
-export interface ManagedAgent {
+interface ManagedAgent {
   id: string;
   name: string;
   accent?: string;
@@ -199,7 +199,7 @@ export interface ManagedAgent {
   neuro: NeuroClient;
 }
 
-export interface SessionControllerOptions {
+interface SessionControllerOptions {
   director: ParkDirector;
   settings: SettingsStore;
   neuro: NeuroClient;

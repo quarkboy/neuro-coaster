@@ -19,13 +19,13 @@ import type { SessionSettings } from "../settings.ts";
 import { createMultiAgentSession } from "./multi-session.ts";
 import { createSession } from "./session.ts";
 
-export interface ManagedRuntime {
+interface ManagedRuntime {
   readonly controller: ConsoleBackend;
   stop(): Promise<void>;
   onUnexpectedExit?(listener: (code: number | null) => void): void;
 }
 
-export interface StreamManagerOptions {
+interface StreamManagerOptions {
   config: AppConfig;
   initialConfig?: Partial<StreamLaunchConfig>;
   attachOnly?: boolean;
@@ -147,14 +147,6 @@ export class StreamManager implements ConsoleBackend {
     this.onShutdownRequested = options.onShutdownRequested;
     this.customCreateRuntime = options.createRuntime;
     this.launchConfig = defaultLaunchConfig(this.config, options.initialConfig);
-  }
-
-  getLaunchConfig(): Readonly<StreamLaunchConfig> {
-    return { ...this.launchConfig };
-  }
-
-  getPhase(): StreamPhase {
-    return this.phase;
   }
 
   private getLifecycleSnapshot(): StreamLifecycleSnapshot {

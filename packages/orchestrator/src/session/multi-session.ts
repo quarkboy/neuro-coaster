@@ -36,7 +36,7 @@ import {
 import { WorldModel } from "../world/world-model.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 
-export interface AgentSpec {
+interface AgentSpec {
   id: string;
   name: string;
   accent?: string;
@@ -44,7 +44,7 @@ export interface AgentSpec {
   settings?: Partial<Pick<SessionSettings, "chaosEnabled" | "autoPauseOnModal">>;
 }
 
-export interface MultiAgentSessionOptions {
+interface MultiAgentSessionOptions {
   config: AppConfig;
   headless: boolean;
   agents: AgentSpec[];
@@ -57,7 +57,7 @@ export interface MultiAgentSessionOptions {
   onLog?: (scope: "neuro" | "director" | "session", agentId: string, message: string) => void;
 }
 
-export interface ManagedAgentHandle {
+interface ManagedAgentHandle {
   readonly id: string;
   readonly name: string;
   readonly accent: string;
@@ -70,7 +70,7 @@ export interface ManagedAgentHandle {
   readonly director: ParkDirector;
 }
 
-export interface MultiAgentSession {
+interface MultiAgentSession {
   readonly config: AppConfig;
   readonly launcher: OpenRct2Launcher;
   readonly motor: MotorEngine;

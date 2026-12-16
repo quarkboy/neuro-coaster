@@ -17,7 +17,7 @@ import { type Stage } from "../stage/stage.ts";
 import { WorldModel } from "../world/world-model.ts";
 import { SettingsStore, type SessionSettings } from "../settings.ts";
 
-export interface SessionOptions {
+interface SessionOptions {
   config: AppConfig;
   /** Headless sessions run `openrct2-cli` and use a stage that draws and waits for nothing. */
   headless: boolean;
@@ -43,7 +43,7 @@ export interface SessionOptions {
  * place these parts are constructed and wired together; the CLI, the benchmark
  * and the live tests all start from it.
  */
-export interface Session {
+interface Session {
   readonly config: AppConfig;
   readonly launcher: OpenRct2Launcher;
   readonly ipc: IpcClient;

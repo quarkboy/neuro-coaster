@@ -9,7 +9,7 @@ import type {
   NeuroForcePriority,
 } from "./types.ts";
 
-export type ActionHandler = (call: NeuroActionCall) => void | Promise<void>;
+type ActionHandler = (call: NeuroActionCall) => void | Promise<void>;
 
 interface ActiveForce {
   actionNames: string[];
@@ -409,10 +409,6 @@ export class NeuroClient {
 
   hasActiveForce(): boolean {
     return this.activeForce !== null || this.sentForce !== null;
-  }
-
-  getActiveActionNames(): string[] {
-    return [...this.activeActions.keys()];
   }
 
   close(): void {

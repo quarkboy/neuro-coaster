@@ -6,7 +6,7 @@ import { errorText } from "../errors.ts";
 import type { ConsoleBackend, OverrideCommand } from "./controller.ts";
 import { renderConsoleHtml, renderOverlayHtml } from "./ui.html.ts";
 
-export interface ConsoleServerOptions {
+interface ConsoleServerOptions {
   host?: string;
   port: number;
   controller: ConsoleBackend;
