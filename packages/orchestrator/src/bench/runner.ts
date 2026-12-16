@@ -5,6 +5,7 @@ import { loadConfig } from "../config.ts";
 import { MockDirector, type MockDirectorStats } from "../director/mock.ts";
 import { formatDate, formatDollars } from "../director/presenter.ts";
 import { createSession } from "../session/session.ts";
+import { rideDoors } from "../world/analyzer.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
 
 export interface BenchmarkOptions {
@@ -115,11 +116,10 @@ export async function runBenchmark(options: BenchmarkOptions = {}): Promise<Benc
     ]);
 
     const openRides = rides.filter((r) => r.status === "open").length;
-    const unconnectedRides = rides.filter(
-      (r) =>
-        r.classification === "ride" &&
-        r.stations.some((s) => !s.hasEntrance || !s.hasExit),
-    ).length;
+    const unconnectedRides = rides.filter((r) => {
+      const doors = rideDoors(r);
+      return r.classification === "ride" && (!doors.entrance || !doors.exit);
+    }).length;
     const transportRides = rides.filter(
       (r) => r.status === "open" && r.stations.length >= 2 && r.stations.every((s) => s.hasEntrance && s.hasExit),
     ).length;

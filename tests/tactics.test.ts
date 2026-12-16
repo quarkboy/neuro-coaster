@@ -560,9 +560,9 @@ test("Live headless OpenRCT2 refuses a transport route or coaster station whose 
       assert.fail("Could not place a blocking footpath on any station tile");
     };
 
-    const openMenu = async (category: string) => {
+    const openMenu = async (category: string, options: { keep_running?: boolean } = {}) => {
       const idx = srv.frames.length;
-      srv.sendAction(`propose-${category}`, "start_build", { category, item_number: 1 });
+      srv.sendAction(`propose-${category}`, "start_build", { category, item_number: 1, ...options });
       await srv.waitForFrame((f) => f.command === "actions/force", idx, 20_000);
       return session.director.getActiveMenu()!;
     };
@@ -591,11 +591,13 @@ test("Live headless OpenRCT2 refuses a transport route or coaster station whose 
       const idx = srv.frames.length;
       srv.sendAction("cancel-tr", "cancel_build", {});
       await srv.waitForFrame((f) => f.command === "action/result", idx, 10_000);
-      await session.director.idle();
     }
+    // The failure is reported before the build has finished cleaning up.
+    await session.director.idle();
 
     // 2. Custom coaster station: block a station tile (the first four proposal tiles).
-    const ccMenu = await openMenu("custom_coaster");
+    // Drafting pauses the game by default, which would refuse the other player's path too.
+    const ccMenu = await openMenu("custom_coaster", { keep_running: true });
     await buildOn(ccMenu.proposals[0]!.tiles.slice(0, 4));
     await chooseExpectingGone(ccMenu, "Blocked Coaster");
   });
