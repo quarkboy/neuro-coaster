@@ -9,7 +9,7 @@ import { withRideOptions } from "../packages/orchestrator/src/solver/build-plan.
 import { planFlatRideAt, planFlatRideOrStallAtSite, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
 import { planPathExpansions } from "../packages/orchestrator/src/solver/path-expansion.ts";
 import { aboveScenery, layoutTd6, td6TrackZIntervals } from "../packages/orchestrator/src/solver/td6-placement.ts";
-import { td6TrackType, scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
+import { parseTd6, td6TrackType, scanTd6Directory, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
 import { advanceHead } from "../packages/orchestrator/src/solver/track-walker.ts";
@@ -496,6 +496,24 @@ test("saved track retains trees only when every crossing clears their canopy", (
   setTile(grid, 3, 3, { spans: [{ kind: "large_scenery", baseZ: 112, clearanceZ: 208 }] });
   assert.equal(aboveScenery(grid, 3, 3, [high]), true);
   assert.equal(aboveScenery(grid, 3, 3, [high, low]), false);
+});
+
+test("saved designs keep the engine's brake, booster and block brake speeds", () => {
+  const parse = (version: number, elements: number[]) => {
+    const header = new Array<number>(0xa3).fill(0);
+    header[0x07] = version << 2;
+    const data = [...header, ...elements, 0xff, 0xff, 0xff];
+    const packed: number[] = [];
+    for (let i = 0; i < data.length; i += 128) {
+      const run = data.slice(i, i + 128);
+      packed.push(run.length - 1, ...run);
+    }
+    return parseTd6(new Uint8Array([...packed, 0, 0, 0, 0]), "test")
+      .trackElements.map((el) => [el.type, el.brakeBoosterSpeed]);
+  };
+  const { BRAKES, BOOSTER, BLOCK_BRAKES } = TrackElemType;
+  assert.deepEqual(parse(2, [BRAKES, 5, BOOSTER, 7, BLOCK_BRAKES, 4]), [[BRAKES, 10], [BOOSTER, 14], [BLOCK_BRAKES, 2]]);
+  assert.deepEqual(parse(3, [BLOCK_BRAKES, 0, 4]), [[BLOCK_BRAKES, 8]]);
 });
 
 test("legacy TD6 aliases depend on ride family", () => {

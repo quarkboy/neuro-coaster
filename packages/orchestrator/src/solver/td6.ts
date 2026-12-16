@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { TrackElemType } from "@neuro-coaster/protocol";
 
 /**
  * TD6 / RCT2 track design parser modeled directly after OpenRCT2's
@@ -61,16 +62,12 @@ export function td6TrackType(raw: number, rideType: number): number {
 }
 
 /** Track element types that carry a brake/booster speed in TD6 flags. */
-const TRACK_TYPES_WITH_SPEED = new Set<number>([
-  99,  // brakes
-  100, // booster
-  172, // blockBrakes (TD7 only; TD6 uses default)
-]);
+const TRACK_TYPES_WITH_SPEED = new Set<number>([TrackElemType.BRAKES, TrackElemType.BOOSTER, TrackElemType.BLOCK_BRAKES]);
+/** RCT2 block brakes had one fixed speed, so only TD7 files store it (`kRCT2DefaultBlockBrakeSpeed`). */
+const DEFAULT_BLOCK_BRAKE_SPEED = 2;
 
 const STATION_TRACK_TYPES = new Set<number>([
-  1, // endStation
-  2, // beginStation
-  3, // middleStation
+  TrackElemType.END_STATION, TrackElemType.BEGIN_STATION, TrackElemType.MIDDLE_STATION,
 ]);
 
 function decodeSawyerRle(fileBytes: Uint8Array): Uint8Array {
@@ -244,14 +241,14 @@ function decodeElement(
   version: "td6" | "td7",
 ): Td6TrackElement {
   let stationIndex = 0;
-  let brakeBoosterSpeed = 30;
+  let brakeBoosterSpeed = DEFAULT_BLOCK_BRAKE_SPEED;
   let seatRotation = 4;
 
   if (STATION_TRACK_TYPES.has(type)) {
     stationIndex = flags & 0x0f;
   } else {
     const speedOrRot = flags & 0x0f;
-    if (TRACK_TYPES_WITH_SPEED.has(type) && (type !== 172 || version === "td7")) {
+    if (TRACK_TYPES_WITH_SPEED.has(type) && (type !== TrackElemType.BLOCK_BRAKES || version === "td7")) {
       brakeBoosterSpeed = speedOrRot << 1;
     } else {
       seatRotation = speedOrRot;
