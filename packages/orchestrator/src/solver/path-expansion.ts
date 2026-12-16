@@ -5,7 +5,7 @@ import { findPath, canSupportPathAt, DEFAULT_PATH_HEIGHT, pathTileToActionCall, 
 
 const MAX_EXTENSION_TILES = 3;
 
-export interface PathExpansionPlan {
+interface PathExpansionPlan {
   plan: BuildPlan;
   /** Existing path tile the extension grows from. */
   from: { x: number; y: number };

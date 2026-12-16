@@ -75,7 +75,7 @@ export interface CustomCoasterStationSite {
 }
 
 /** Where one hut stands beside a station: next to which station tile, and on which side. */
-export interface HutOffset {
+interface HutOffset {
   stationIdx: number;
   /** Quarter turns from the station's direction: 1 is its right, 3 its left. */
   sideOffset: 1 | 3;
@@ -111,7 +111,7 @@ interface HutSpot {
 }
 
 /** The two tiles a hut layout would use. */
-export interface HutGround {
+interface HutGround {
   entrance: HutSpot;
   exit: HutSpot;
 }

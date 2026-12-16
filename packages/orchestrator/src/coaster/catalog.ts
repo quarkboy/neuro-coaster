@@ -13,7 +13,7 @@ import { terrainBand, volumeFree, type TileGrid } from "../world/tile-grid.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 
 /** Maximum absolute world Z allowed by OpenRCT2 `TrackPlaceAction` (`254 * kCoordsZStep`). */
-export const MAX_TRACK_WORLD_Z = 254 * 8;
+const MAX_TRACK_WORLD_Z = 254 * 8;
 
 export interface MacroPieceSpec {
   type: number;
@@ -51,7 +51,7 @@ export interface DraftSection {
   endIndex: number;
 }
 
-export interface ZSpan {
+interface ZSpan {
   lowZ: number;
   highZ: number;
 }
@@ -94,15 +94,6 @@ function repeat<T>(count: number, make: () => T): T[] {
   return Array.from({ length: count }, make);
 }
 
-/**
- * Converts a target speed in mph into OpenRCT2's `TrackPlaceAction` `brakeSpeed`
- * integer (`0..30`, even steps of ~4.5 mph).
- */
-export function mphToBrakeSpeed(mph: number): number {
-  const step = Math.round(mph / 4.5) * 2;
-  return Math.max(4, Math.min(30, step));
-}
-
 /** Maximum height above ground surface in world Z units allowed for `spec`. */
 export function maxTrackHeightZ(spec: CoasterRideSpec): number {
   return Math.max(0, spec.maxHeight) * LAND_STEP_Z;
@@ -122,7 +113,7 @@ function inversion(id: string, label: string, minEntrySpeedMph: number, ...types
  * Full library of flat-to-flat macro elements. Filtered at runtime against each
  * ride's `CoasterRideSpec` and loaded `TrackSegmentInfo` map.
  */
-export const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
+const MACRO_ELEMENT_CATALOG: readonly MacroElementDef[] = [
   // Lifts
   {
     id: "lift_short",

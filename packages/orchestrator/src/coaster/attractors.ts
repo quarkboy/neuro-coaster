@@ -21,7 +21,7 @@ import {
 } from "./catalog.ts";
 import { canCloseCircuit } from "./router.ts";
 
-export type AttractorKind =
+type AttractorKind =
   | "interlocking_loop"
   | "loop_eye"
   | "midway_headchopper"
@@ -40,14 +40,14 @@ export interface SpatialAttractor {
   rideId?: number;
 }
 
-export interface AttractorHit {
+interface AttractorHit {
   kind: AttractorKind;
   badge: string;
   score: number;
   estExcitement: number;
 }
 
-export interface AttractorApproach {
+interface AttractorApproach {
   kind: AttractorKind;
   badge: string;
   label: string;

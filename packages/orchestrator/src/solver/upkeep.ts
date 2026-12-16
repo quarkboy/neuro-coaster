@@ -52,7 +52,7 @@ const CHOICES: Record<Exclude<FurnishItemKind, "repair_vandalism">, PathAddition
   lamps: ["lamp"], queue_tvs: ["queueTv"], fountains: ["fountain"],
 };
 
-export interface PathAdditionPalette {
+interface PathAdditionPalette {
   fountain?: number;
   bench?: number;
   bin?: number;
@@ -68,7 +68,7 @@ export interface AreaScope {
   rideTiles: TileXY[];
 }
 
-export interface FurnishPlan extends AreaPlan {
+interface FurnishPlan extends AreaPlan {
   /** Number of distinct addition placements/repairs represented by `steps`. */
   itemCount: number;
 }

@@ -12,7 +12,7 @@ export interface RelativeTileOffset {
   dy: number;
 }
 
-export interface FootprintSearchOptions {
+interface FootprintSearchOptions {
   /** Rectangle size, used when `tileMask` is omitted (default 1x1). */
   width?: number;
   height?: number;

@@ -122,7 +122,7 @@ export interface StaffPatrolBox {
   y2: number;
 }
 
-export interface StaffPatrolAssignment {
+interface StaffPatrolAssignment {
   staffId: number;
   staffType: "handyman" | "mechanic";
   boxes: StaffPatrolBox[];
@@ -212,7 +212,7 @@ export function computeZonePatrolBox(grid: TileGrid, zone: ZoneSummary): StaffPa
 // Dispatch checks the exit tile, but pathfinding cannot leave a patrol once inside.
 // Leave the mechanic unrestricted if the box cuts a path network into separate parts.
 // Compare actual path layers so an overpass cannot create a phantom junction.
-export function connectedMechanicBox(grid: TileGrid, box: StaffPatrolBox): boolean {
+function connectedMechanicBox(grid: TileGrid, box: StaffPatrolBox): boolean {
   const paths = new Map<string, PathLayer[]>();
   const firstX = worldToTile(box.x1), firstY = worldToTile(box.y1);
   const lastX = worldToTile(box.x2), lastY = worldToTile(box.y2);

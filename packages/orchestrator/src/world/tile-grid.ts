@@ -381,17 +381,6 @@ export class TileGrid {
     return reachable;
   }
 
-  getAdjacentPaths(tx: number, ty: number): TileSummary[] {
-    const out: TileSummary[] = [];
-    for (const { dx, dy } of DIR_DELTAS) {
-      const nb = this.get(tx + dx, ty + dy);
-      if (nb && nb.hasPath) {
-        out.push(nb);
-      }
-    }
-    return out;
-  }
-
   /**
    * Returns true if placing a regular (non-queue) footpath at (tx, ty)
    * would complete any 2x2 block of regular footpaths (which degrades RCT2 guest pathfinding).

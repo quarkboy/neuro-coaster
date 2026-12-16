@@ -6,7 +6,7 @@ import path from "node:path";
  * `SawyerCoding.cpp`, `RCT2.h`, `TD46.cpp`, and `T6Importer.cpp`.
  */
 
-export interface Td6TrackElement {
+interface Td6TrackElement {
   type: number;
   flags: number;
   hasChain: boolean;
@@ -73,7 +73,7 @@ const STATION_TRACK_TYPES = new Set<number>([
   3, // middleStation
 ]);
 
-export function decodeSawyerRle(fileBytes: Uint8Array): Uint8Array {
+function decodeSawyerRle(fileBytes: Uint8Array): Uint8Array {
   if (fileBytes.length < 5) {
     throw new Error("TD6 file too small");
   }

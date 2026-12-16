@@ -5,7 +5,7 @@ import { cleaningGraph, key } from "./handyman.ts";
 import { guestEdgeOpen, pathEdgesMeet, type TileGrid } from "./tile-grid.ts";
 
 export type Gate = TileXY & { z: number; direction: number };
-export type Detour = {
+type Detour = {
   id: string; count: number; gates: Gate[];
   cells: string[];
   tiles: Array<TileXY & { z: number }>;

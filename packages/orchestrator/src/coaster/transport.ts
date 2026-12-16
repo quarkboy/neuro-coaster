@@ -43,7 +43,7 @@ export const TRANSPORT_DEFAULT_PRICE_TENTHS = 5;
 const TRANSPORT_Z_OFFSETS = [32, 16, 0, 48] as const;
 
 /** One planned station of a transport route: its track, huts and where it sits. */
-export interface TransportStationCandidate {
+interface TransportStationCandidate {
   origin: TrackHead;
   end: TrackHead;
   stationTiles: TileXY[];
@@ -56,7 +56,7 @@ export interface TransportStationCandidate {
   queuePenalty?: number;
 }
 
-export interface TransportRouteProposal {
+interface TransportRouteProposal {
   plan: BuildPlan;
   summary: string;
   station1: TileXY;

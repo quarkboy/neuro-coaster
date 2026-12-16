@@ -108,7 +108,7 @@ export interface CoasterBuilderView {
   >;
 }
 
-export interface FinishCoasterOptions {
+interface FinishCoasterOptions {
   name: string;
   priceTenths?: number;
   colorTheme?: ColorTheme;
@@ -130,7 +130,7 @@ export interface DraftResult {
   draft?: CoasterBuilderView;
 }
 
-export interface CoasterDraftDeps {
+interface CoasterDraftDeps {
   onRideCreated?: (rideId: number) => void;
   /** The live director can place the initial station through its normal build executor. */
   buildStation?: (plan: BuildPlan) => Promise<{ ok: boolean; rideId?: number; error?: string; cost: number }>;

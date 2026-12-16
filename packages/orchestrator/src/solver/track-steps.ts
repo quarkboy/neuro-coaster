@@ -28,7 +28,7 @@ import {
  */
 
 /** A hut beside a station: tile position, station height, and the direction facing into the station. */
-export interface HutPlacement {
+interface HutPlacement {
   x: number;
   y: number;
   z: number;

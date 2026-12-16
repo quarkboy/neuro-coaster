@@ -9,7 +9,7 @@ import type { BuildStep } from "./build-plan.ts";
 export const COLOR_THEMES = ["classic", "neon", "pastel", "goth", "wood", "random"] as const;
 export type ColorTheme = (typeof COLOR_THEMES)[number];
 
-export interface RideColorPalette {
+interface RideColorPalette {
   trackMain: number;
   trackAdditional: number;
   trackSupports: number;

@@ -18,7 +18,7 @@ export interface CoasterDraftSnapshot {
   spec: CoasterRideSpec;
 }
 
-export type CoasterFixKind =
+type CoasterFixKind =
   | "bank_turn"
   | "widen_turn"
   | "add_trim_brakes"
@@ -38,13 +38,13 @@ export interface CoasterFix {
   preservesGeometry: boolean;
 }
 
-export interface CoasterAnalysisResult {
+interface CoasterAnalysisResult {
   diagnostics: CoasterDiagnostic[];
   fixes: CoasterFix[];
   summaryLines: string[];
 }
 
-export interface AppliedCoasterFix {
+interface AppliedCoasterFix {
   sections: DraftSection[];
   pieces: CoasterSimPieceInput[];
   liftSpeed: number;

@@ -50,7 +50,7 @@ export interface TrackTimedPoint {
   z: number;
 }
 
-export interface DuelingNearMissHit {
+interface DuelingNearMissHit {
   draftPieceIndex: number;
   partnerPieceIndex: number;
   tSeconds: number;

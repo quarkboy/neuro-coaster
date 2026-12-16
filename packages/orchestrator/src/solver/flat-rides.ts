@@ -25,7 +25,7 @@ import {
 import { queuePenalty, queueTarget, rankQueueSites } from "./queue-length.ts";
 import { hutDoorstep, hutStep, pathSteps } from "./track-steps.ts";
 
-export interface FlatRideSpec {
+interface FlatRideSpec {
   trackType: number;
   tileMask: RelativeTileOffset[];
   /** False for walk-up stalls and facilities, which have no entrance/exit huts. */
@@ -87,7 +87,7 @@ const SIDES_1X4_B = { "-1,0": SIDE_SE, "0,0": SIDE_SE };
 
 const T = TrackElemType;
 
-export const FACILITY_RIDE_TYPES: ReadonlySet<number> = new Set([
+const FACILITY_RIDE_TYPES: ReadonlySet<number> = new Set([
   RideType.INFORMATION_KIOSK,
   RideType.TOILETS,
   RideType.CASH_MACHINE,
@@ -136,25 +136,25 @@ export const FLAT_RIDE_SPECS: Record<number, FlatRideSpec> = {
 /** Maximum height a ride base or hut may sit above the land beneath it. */
 const MAX_SUPPORT_HEIGHT = 64;
 
-export interface HutSpot extends TileXY {
+interface HutSpot extends TileXY {
   /** Direction pointing from the hut tile into the ride. */
   direction: number;
 }
 
-export interface HutPair {
+interface HutPair {
   entrance: HutSpot;
   exit: HutSpot;
 }
 
 /** Tiles a site needs to carry for planning; a `CandidateSite` satisfies it. */
-export interface FlatRideSite extends TileXY {
+interface FlatRideSite extends TileXY {
   baseZ: number;
   nearestPathZ?: number;
   tiles: TileXY[];
 }
 
 /** Outcome of planning one flat ride or stall at one site (pure geometry, no actions yet). */
-export interface FlatRidePlan {
+interface FlatRidePlan {
   baseZ: number;
   /** Facing of a walk-up stall; unused for rides with huts. */
   stallDir: number;
@@ -370,7 +370,7 @@ function planStallFacing(
 }
 
 /** Turns a site plan into the ordered actions that build, price and open the attraction. */
-export function flatRideBuildPlan(
+function flatRideBuildPlan(
   site: FlatRideSite,
   item: InventedRideInfo,
   plan: FlatRidePlan,
@@ -441,7 +441,7 @@ export interface SiteSearchContext {
   heatCells?: GuestHeatCell[];
 }
 
-export interface PlannedFlatSite {
+interface PlannedFlatSite {
   site: CandidateSite;
   plan: BuildPlan;
   /** True when the ride sits above the natural ground (sloped or stepped-up site). */

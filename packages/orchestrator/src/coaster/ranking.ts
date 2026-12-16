@@ -3,7 +3,7 @@ import type { TrackHead } from "../solver/track-walker.ts";
 import type { MacroElementDef, WalkedMacro } from "./catalog.ts";
 
 /** Where the draft stands when the next elements are ranked. */
-export interface RankingState {
+interface RankingState {
   /** Sections added after the station. */
   userSections: number;
   /** Simulated speed at the track head. */

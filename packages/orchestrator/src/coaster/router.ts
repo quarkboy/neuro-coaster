@@ -16,9 +16,9 @@ import {
   type TrackClearanceOptions,
 } from "./catalog.ts";
 
-export type SlopeState = -1 | 0 | 1;
+type SlopeState = -1 | 0 | 1;
 
-export interface ReturnRouteOptions {
+interface ReturnRouteOptions {
   /** Surface fallback if the native simulator rejects a tunnel. */
   surfaceOnly?: boolean;
   /** Maximum A* node expansions before giving up (default `6000`). */

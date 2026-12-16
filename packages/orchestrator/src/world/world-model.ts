@@ -10,7 +10,7 @@ import {
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import { TileGrid } from "./tile-grid.ts";
 
-export interface WorldModelOptions {
+interface WorldModelOptions {
   /**
    * Rows per request when loading the whole map. A request is answered on a
    * game tick (~25 ms each), so the default reads a typical map in one go and

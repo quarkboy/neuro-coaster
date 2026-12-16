@@ -23,7 +23,6 @@ import {
   findReturnToStationPath,
   getSupportedMacroElements,
   isCustomCoasterEligible,
-  mphToBrakeSpeed,
   rankMacroCandidates,
   walkMacroElement,
   walkMacroSpecs,
@@ -183,9 +182,6 @@ test("coaster catalog filters macros by ride spec and verifies flat-to-flat inva
     .filter(m => m.id.startsWith("drop_gentle_long_")).map(m => walkMacroElement(crest, m, segs)!);
   assert.deepEqual(descents.map(d => zToFeet(d.dZ)), [-39, -34, -30]);
   assert.equal(descents[0].next.z, origin.z);
-  assert.equal(mphToBrakeSpeed(9), 4);
-  assert.equal(mphToBrakeSpeed(18), 8);
-  assert.equal(mphToBrakeSpeed(200), 30);
 });
 
 test("3D A* router closes elevated layouts, avoids obstacles & self-spans, and injects brake runs", () => {

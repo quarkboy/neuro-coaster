@@ -43,7 +43,7 @@ export type TrackDesign = ParsedTd6 | CustomRideLayout;
 /** Extra heights tried above the lowest fitting origin, to clear obstacles for paths. */
 const ORIGIN_Z_OFFSETS = [0, 16, 32];
 
-export interface Td6Hut {
+interface Td6Hut {
   /** Tile offset from the design origin (or absolute tile once placed). */
   x: number;
   y: number;
@@ -59,7 +59,7 @@ export interface Td6Hut {
  * Translating it to a site is pure arithmetic, so a design is walked once per
  * rotation however many sites are tried.
  */
-export interface Td6Layout {
+interface Td6Layout {
   rotation: number;
   pieces: WalkedPiece[];
   generated?: boolean;
@@ -163,7 +163,7 @@ export function aboveScenery(grid: TileGrid, x: number, y: number, intervals: ZI
   return objects.length > 0 && objects.every(s => intervals.every(t => t.lowZ >= s.clearanceZ));
 }
 
-export interface Td6SitePlan {
+interface Td6SitePlan {
   diversion?: Diversion;
   originZ: number;
   /** Lowest origin height at which the whole design clears the terrain. */
@@ -347,7 +347,7 @@ export function matchTd6ToInventedRide(
 }
 
 /** Default ticket price (tenths of a dollar) derived from a design's stored excitement. */
-export function defaultTd6Price(td6: ParsedTd6): number {
+function defaultTd6Price(td6: ParsedTd6): number {
   return Math.max(20, Math.round(td6.excitement / 15));
 }
 
@@ -546,7 +546,7 @@ export function planTd6At(
   return sitePlan ? td6BuildPlan(td6, rideItem, layout, site, sitePlan, pathStyle) : null;
 }
 
-export interface PlannedTd6Site {
+interface PlannedTd6Site {
   pieces: WalkedPiece[];
   site: CandidateSite;
   rotation: number;

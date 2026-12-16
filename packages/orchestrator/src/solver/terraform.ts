@@ -32,7 +32,7 @@ export type TerraformOperation = (typeof TERRAFORM_OPERATIONS)[number];
 export const GROUND_STYLES = ["grass", "sand", "rock", "dirt", "ice", "checkerboard"] as const;
 export type GroundStyle = (typeof GROUND_STYLES)[number];
 
-export interface TerraformPlan extends AreaPlan {
+interface TerraformPlan extends AreaPlan {
   /** What was done, for the result message. Empty when there is nothing to do. */
   description: string;
 }
