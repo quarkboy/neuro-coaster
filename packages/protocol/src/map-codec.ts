@@ -185,7 +185,7 @@ export function encodeMapTiles(header: MapTilesHeader, tiles: TileSummary[]): Ma
   for (const t of tiles) {
     for (const f of t.features ?? []) enc.feature(f);
     for (const wall of t.walls ?? []) enc.wall(wall);
-    for (const item of t.decorations ?? (t.decoration ? [t.decoration] : [])) enc.decoration(item);
+    for (const item of t.decorations ?? []) enc.decoration(item);
     for (const index of t.smallSceneryIndices ?? []) enc.smallScenery(index);
     for (const s of t.spans ?? []) {
       enc.span(s.kind, s.baseZ, s.clearanceZ, s.mask, s.object);
@@ -262,13 +262,7 @@ export function decodeMapTiles(wire: MapTilesWire): TileSummary[] {
   }
   for (const [i, f] of wire.features ?? []) if (tiles[i]) (tiles[i].features ??= []).push(f);
   for (const [i, wall] of wire.walls ?? []) if (tiles[i]) (tiles[i].walls ??= []).push(wall);
-  for (const [i, item] of wire.decorations ?? []) {
-    const t = tiles[i];
-    if (!t) continue;
-    (t.decorations ??= []).push(item);
-    if (t.decorations.length === 1) t.decoration = item;
-    else delete t.decoration;
-  }
+  for (const [i, item] of wire.decorations ?? []) if (tiles[i]) (tiles[i].decorations ??= []).push(item);
   const scenery = wire.smallScenery ?? [];
   for (let i = 0; i + 1 < scenery.length; i += 2) {
     const tile = tiles[scenery[i]];

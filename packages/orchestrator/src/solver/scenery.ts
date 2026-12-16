@@ -1,25 +1,29 @@
 import { arrange, blocksExpansion, nearExisting, surveyScenerySites, type Site } from "./scenery-sites.ts";
 import {
+  CommandFlag,
   SmallSceneryFlag,
+  classifyObject,
+  identifierStem,
+  isStockObject,
   manhattan,
-  tileToWorld,
   tileKey,
+  tileToWorld,
   type EngineActionCall,
   type LoadedObjectSummary,
+  type ObjectKindRule,
   type TileXY,
 } from "@neuro-coaster/protocol";
 import { constructionPart, sceneryRole, stackBase } from "./scenery-roles.ts";
 import { featureCategory, planFeatures, availableFeatures, featureStyles } from "./features.ts";
 import { planBorders, wallPalettes, wallStyles } from "./walls.ts";
-import { isPlatform, sceneryHeight, sceneryPoses, type DecoratePlacement } from "./scenery-space.ts";
+import { isPlatform, quartersUsed, sceneryHeight, sceneryPoses, type DecoratePlacement } from "./scenery-space.ts";
 import { resolveColorTheme, siteColorSeed, type ColorTheme } from "./color-themes.ts";
 import { sceneryContext, spareBuildSite } from "./scenery-context.ts";
-import { classifyObject, identifierStem, isStockObject, type ObjectKindRule } from "./object-kinds.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import type { TileGrid } from "../world/tile-grid.ts";
 import { areaStep, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
 import type { BuildStep } from "./build-plan.ts";
-import { type AreaScope, mapCentre, resolveAreaScope, scopeCentre, targetNotFound } from "./upkeep.ts";
+import { mapCentre, resolveAreaScope, scopeCentre, targetNotFound, type AreaScope } from "./area-scope.ts";
 
 export const DECORATE_TARGET_TYPES = ["ride", "zone", "entrance"] as const;
 export type DecorateTargetType = (typeof DECORATE_TARGET_TYPES)[number];
@@ -256,10 +260,10 @@ export function planDecorateArea(
     });
   }
   const theme = opts.colorTheme ? resolveColorTheme(opts.colorTheme, siteColorSeed(scope.center)) : undefined;
-  const colours = {
-    primaryColour: theme?.trackMain ?? ride?.colourScheme?.main ?? 0,
-    secondaryColour: theme?.trackAdditional ?? ride?.colourScheme?.additional ?? 0,
-    tertiaryColour: theme?.trackSupports ?? ride?.colourScheme?.supports ?? 0,
+  const colours = theme ? themeColours(theme) : {
+    primaryColour: ride?.colourScheme?.main ?? 0,
+    secondaryColour: ride?.colourScheme?.additional ?? 0,
+    tertiaryColour: ride?.colourScheme?.supports ?? 0,
   };
   const features = (limit: number) => planFeatures(grid, scope, opts, styleUsed, availableStyles, context, colours, limit);
   if (featureStyles.some(s => s === styleUsed)) return features(maxItems);
@@ -273,8 +277,7 @@ export function planDecorateArea(
   if (items && template === "flowerbed" && !exact) items = items.filter(o => sceneryRole(o) === "flowers");
   if (items && !items.length && (mode === "add" || mode === "restyle")) return fail("No matching objects for this layout and style.");
   if (!items) {
-    const reason = availableStyles.length ? `Scenery style "${palette}" is unavailable.` : "No verified buildable small scenery.";
-    return { ...emptyAreaPlan(scope.label, scopeCentre(scope), reason), styleUsed, availableStyles };
+    return fail(availableStyles.length ? `Scenery style "${palette}" is unavailable.` : "No verified buildable small scenery.");
   }
   const { coverage } = DENSITY_LIMITS[opts.density];
   const minSpacing = template === "flowerbed" || template === "grove" ? 1 : DENSITY_LIMITS[opts.density].minSpacing;
@@ -288,7 +291,7 @@ export function planDecorateArea(
   const platformIds = new Set(platforms.map(o => o.index));
   const pedestal = stackBase(platforms);
   if (placement === "stacked" && !pedestal) {
-    return { ...emptyAreaPlan(scope.label, scopeCentre(scope), "No unlocked support block for a stack."), styleUsed, availableStyles };
+    return fail("No unlocked support block for a stack.");
   }
   if (!exact && theme && palette === "auto" && placement !== "water") {
     const flowers = palettes.get("gardens")?.filter(tintable) ?? [];
@@ -377,8 +380,7 @@ export function planDecorateArea(
     const choices = [...new Set([pick, tint || preferred, ...pool])].filter(fits);
     const paint = creativity === "eccentric" && ordinal % 4 === 3 && !opts.colorTheme && tintable(pick)
       ? resolveColorTheme("neon", siteColorSeed(at)) : undefined;
-    const siteColours = paint ? { primaryColour: paint.trackMain, secondaryColour: paint.trackAdditional,
-      tertiaryColour: paint.trackSupports } : colours;
+    const siteColours = paint ? themeColours(paint) : colours;
     if (!choices.length) continue;
     let count = site.count;
     // Reserve every planned volume immediately. Engine queries see only the pre-job map.
@@ -391,7 +393,7 @@ export function planDecorateArea(
       if (count === site.count) tiles.push(at);
       occupied.push(volume);
       count++;
-      const fraction = [1, 2, 4, 8].filter(bit => bit & volume.mask!).length / 4;
+      const fraction = quartersUsed(volume.mask!) / 4;
       const single = base || !obj.height || hasFlag(obj, SmallSceneryFlag.IS_TREE) || role === "feature";
       remaining -= single ? 1 : Math.max(1 / perTile, fraction);
       if (single) count = perTile;
@@ -420,7 +422,11 @@ export function planDecorateArea(
   };
 }
 
-type Colours = { primaryColour: number; secondaryColour: number; tertiaryColour: number };
+export type Colours = { primaryColour: number; secondaryColour: number; tertiaryColour: number };
+
+function themeColours(theme: ReturnType<typeof resolveColorTheme>): Colours {
+  return { primaryColour: theme.trackMain, secondaryColour: theme.trackAdditional, tertiaryColour: theme.trackSupports };
+}
 
 /** Probe in stable order. Only the caller reserves accepted volumes and density. */
 function choosePlacement(site: Site, choices: LoadedObjectSummary[], occupied: NonNullable<Site["tile"]["spans"]>,
@@ -473,7 +479,7 @@ function editDecorations(job: EditJob): DecoratePlan {
 
   // Remove top-down. Never replace across another quarter or deck.
   existing.sort((a, b) => manhattan(a, scope.center) - manhattan(b, scope.center));
-  const edits = existing.flatMap(t => (t.decorations ?? (t.decoration ? [t.decoration] : []))
+  const edits = existing.flatMap(t => (t.decorations ?? [])
     .map(old => ({ t, old })).sort((a, b) => b.old.z - a.old.z));
   for (const { t, old } of edits) {
     if (steps.length >= maxItems) break;
@@ -502,7 +508,7 @@ function editDecorations(job: EditJob): DecoratePlan {
       const next = (themed && replacements.find(tintable)) || replacements[0];
       if (!next) continue;
       call = { action: "smallsceneryplace", args: {
-        ...loc, z: 0, object: next.index, direction: old.direction, flags: 1 << 7, ...colours,
+        ...loc, z: 0, object: next.index, direction: old.direction, flags: CommandFlag.TRACK_DESIGN, ...colours,
       } };
     } else {
       if (!matches || !themed || !tintable(obj)) continue;

@@ -176,7 +176,7 @@ Feature edits carry `expectedFeature` to check the live object before execution.
 
 Patch 0005 exposes wall height in world units, price in tenths, wall flags with disabled primary paint masked out, and `isSign` for scrolling signs. `get_objects` accepts `wall`. Each wall on the map records its object, base Z, direction, colors and ownership. `wallEdges` still describes walking-level obstructions. Border placement uses `edge` and automatic terrain height. Recoloring and removal use `direction` and the recorded height and carry an `expectedWall` guard.
 
-Multiple `decorations` entries can share a tile. The decoder exposes all owned elements in `decorations` and sets the legacy `decoration` field only for a single owned element. Guarded edits match the exact element again before execution. The patched graphical motor preserves height, rotation, quadrant and wall edge for `exactScenery` calls through `motor_scenery`.
+Multiple `decorations` entries can share a tile. The decoder exposes all owned elements in `decorations`. Guarded edits match the exact element again before execution. The patched graphical motor preserves height, rotation, quadrant and wall edge for `exactScenery` calls through `motor_scenery`.
 
 `spans` lists every non-surface element on a tile with its Z extent (path, track, scenery, entrance, wall, banner), which is what 3D searches (bridges, tunnels, track routing) need; the flag bits are the 2D summary. `encodeMapTiles` / `decodeMapTiles` / `MapTilesEncoder` in `packages/protocol/src/map-codec.ts` are the only code that knows this layout.
 

@@ -191,6 +191,7 @@ export const RideFlag = {
 export const CommandFlag = {
   NO_SPEND: 1 << 5,
   GHOST: 1 << 6,
+  TRACK_DESIGN: 1 << 7,
 } as const;
 
 /** `ridesetstatus.status`. */
@@ -391,6 +392,24 @@ export const SmallSceneryFlag = {
   /** Added by OpenRCT2; every stock tree carries it. */
   IS_TREE: 1 << 28,
   TERTIARY: 1 << 29,
+} as const;
+
+/** Wall flags (`WallSceneryEntry.h`). Their bits differ from small scenery. */
+export const WallSceneryFlag = {
+  PRIMARY: 1 << 0,
+  CANNOT_BUILD_ON_SLOPE: 1 << 2,
+  IS_DOOR: 1 << 4,
+  SECONDARY: 1 << 6,
+  TERTIARY: 1 << 7,
+} as const;
+
+/** Large scenery flags (`LargeSceneryEntry.h`). */
+export const LargeSceneryFlag = {
+  PRIMARY: 1 << 0,
+  SECONDARY: 1 << 1,
+  TERTIARY: 1 << 6,
+  HIDE_PRIMARY: 1 << 7,
+  HIDE_SECONDARY: 1 << 8,
 } as const;
 
 /** `ridesetsetting` value bits when `setting === RideSetSetting.DEPARTURE` (`Ride.h`). */

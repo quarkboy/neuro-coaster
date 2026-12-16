@@ -1,22 +1,28 @@
-import { plantEdits, type PlantCatalog } from "./vegetation.ts";
 import {
   ClearableItemFlag,
   LAND_STEP_Z,
   MapSelectType,
   OBJECT_ENTRY_INDEX_NULL,
+  classifyObject,
+  identifierStem,
+  isStockObject,
+  manhattan,
   tileToWorld,
   type CameraFocusParams,
   type LoadedObjectSummary,
+  type TileRect,
   type TileSummary,
   type TileXY,
   type ZoneSummary,
+  type ObjectKindRule,
 } from "@neuro-coaster/protocol";
-import { classifyObject, identifierStem, isStockObject, type ObjectKindRule } from "./object-kinds.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
-import { hasWater, type TileGrid } from "../world/tile-grid.ts";
+import { SECTOR_SIZE } from "../world/sectors.ts";
+import { hasWater, type TileBounds, type TileGrid } from "../world/tile-grid.ts";
 import { areaStep, areaStepAtWorld, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
 import type { BuildStep } from "./build-plan.ts";
-import { mapCentre } from "./upkeep.ts";
+import { mapCentre } from "./area-scope.ts";
+import { plantEdits, type PlantCatalog } from "./vegetation.ts";
 
 export const TERRAFORM_OPERATIONS = [
   "flatten_for_building",
@@ -37,7 +43,7 @@ interface TerraformPlan extends AreaPlan {
   description: string;
 }
 
-const SECTOR_HALF_TILES = 8;
+const SECTOR_HALF_TILES = SECTOR_SIZE / 2;
 /** Most edits one call plans; a large zone takes several calls. */
 const MAX_TILE_OPS = 36;
 /** Land steps one tile is moved per call when flattening. */
@@ -55,10 +61,7 @@ const GROUND_STYLE_RULES: ReadonlyArray<ObjectKindRule<GroundStyle>> = [
   { kind: "checkerboard", stems: ["chequerboard"], words: /\b(che(ck|qu)er\w*|grid)\b/i },
 ];
 
-function zoneBounds(
-  zone: ZoneSummary,
-  grid: TileGrid,
-): { minX: number; maxX: number; minY: number; maxY: number } {
+function zoneBounds(zone: ZoneSummary, grid: TileGrid): TileBounds {
   return {
     minX: Math.max(1, zone.centerX - SECTOR_HALF_TILES),
     maxX: Math.min(grid.width - 2, zone.centerX + SECTOR_HALF_TILES - 1),
@@ -95,11 +98,11 @@ function isProtectedTile(t: TileSummary): boolean {
 
 function findClearPatch(
   grid: TileGrid,
-  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  bounds: TileBounds,
   size: number,
   center: TileXY,
-): { x0: number; y0: number; x1: number; y1: number; tiles: TileXY[] } | null {
-  let bestPatch: { x0: number; y0: number; x1: number; y1: number; tiles: TileXY[]; dist: number } | null = null;
+): (TileRect & { tiles: TileXY[] }) | null {
+  let bestPatch: (TileRect & { tiles: TileXY[]; dist: number }) | null = null;
 
   for (let y0 = bounds.minY; y0 + size - 1 <= bounds.maxY; y0++) {
     for (let x0 = bounds.minX; x0 + size - 1 <= bounds.maxX; x0++) {
@@ -122,9 +125,8 @@ function findClearPatch(
         }
       }
       if (!ok) continue;
-      const cx = x0 + Math.floor(size / 2);
-      const cy = y0 + Math.floor(size / 2);
-      const dist = Math.abs(cx - center.x) + Math.abs(cy - center.y);
+      const half = Math.floor(size / 2);
+      const dist = manhattan({ x: x0 + half, y: y0 + half }, center);
       if (!bestPatch || dist < bestPatch.dist) {
         bestPatch = { x0, y0, x1: x0 + size - 1, y1: y0 + size - 1, tiles, dist };
       }
@@ -144,10 +146,7 @@ function matchSurfaceStyle(surfaces: readonly LoadedObjectSummary[], style: Grou
   return surfaces.find((s) => classifyObject(s, GROUND_STYLE_RULES) === style);
 }
 
-/**
- * Plans macro zone-level terraforming or landscaping actions while strictly
- * protecting owned tracks, footpaths, and ride/park entrances.
- */
+/** Plans one terrain edit across a zone. Paths, track and entrances are never touched. */
 export function planTerraformZone(
   grid: TileGrid,
   terrainSurfaces: readonly LoadedObjectSummary[],

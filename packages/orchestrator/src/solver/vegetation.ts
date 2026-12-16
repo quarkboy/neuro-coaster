@@ -2,7 +2,6 @@ import {
   pointKey,
   ClearableItemFlag,
   isLargeTree,
-  rotateXY,
   tileToWorld,
   type LoadedObjectSummary,
   type TileXY,
@@ -12,6 +11,7 @@ import type { TileGrid } from "../world/tile-grid.ts";
 import { areaStep } from "./area-plan.ts";
 import type { BuildStep } from "./build-plan.ts";
 import { sceneryRole } from "./scenery-roles.ts";
+import { largeSceneryTiles } from "./scenery-space.ts";
 
 export interface PlantEdit {
   step: BuildStep;
@@ -25,7 +25,6 @@ const protectedTile = (t: TileSummary) =>
   t.isParkEntrance ||
   t.hasEntrance ||
   t.wallEdges ||
-  t.decoration ||
   t.decorations?.length;
 
 export function plantEdits(grid: TileGrid, catalog: PlantCatalog, reserved = new Set<string>()): PlantEdit[] {
@@ -62,12 +61,9 @@ export function plantEdits(grid: TileGrid, catalog: PlantCatalog, reserved = new
       }
       for (const f of t.features ?? []) {
         if (f.type !== "large_scenery" || f.owned || f.bannerId != null) continue;
-        const offsets = trees.get(f.object)?.footprint;
-        if (!offsets?.length) continue;
-        const points = offsets.map((p) => {
-          const off = rotateXY(p.x / 32, p.y / 32, f.direction);
-          return { x: f.x + off.x, y: f.y + off.y };
-        });
+        const tree = trees.get(f.object);
+        if (!tree?.footprint?.length) continue;
+        const points = largeSceneryTiles(tree, f, f.direction);
         if (
           points.some((p) => {
             const part = grid.get(p.x, p.y);

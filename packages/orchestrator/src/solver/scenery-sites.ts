@@ -1,8 +1,8 @@
-import { DIR_DELTAS, manhattan, tileKey, type LoadedObjectSummary, type TileSummary, type TileXY } from "@neuro-coaster/protocol";
+import { DIR_DELTAS, boundsOfTiles, manhattan, tileKey, type LoadedObjectSummary, type TileSummary, type TileXY } from "@neuro-coaster/protocol";
 import type { TileGrid } from "../world/tile-grid.ts";
-import type { AreaScope } from "./upkeep.ts";
+import { scopeAnchors, type AreaScope } from "./area-scope.ts";
 import type { sceneryContext } from "./scenery-context.ts";
-import { sceneryHeight, sceneryLevel, type SceneryLevel } from "./scenery-space.ts";
+import { quartersUsed, sceneryHeight, sceneryLevel, type SceneryLevel } from "./scenery-space.ts";
 import type { ConcreteLayout, DecorateLayout, DecorationOptions } from "./scenery.ts";
 
 function landscaped(t: TileSummary): boolean {
@@ -167,28 +167,17 @@ export function surveyScenerySites(
 ) {
   const placement = opts.placement ?? "auto";
   const mode = opts.mode ?? "add";
-  const anchors = scope.rideTiles.length > 0 ? scope.rideTiles : [scope.center];
-  const trackHugging = opts.targetType === "ride" && anchors.length > 1;
-  const maxAnchorDist = trackHugging ? 4 : scope.radius;
-  const minX = trackHugging
-    ? Math.max(1, Math.min(...anchors.map((a) => a.x)) - maxAnchorDist)
-    : Math.max(1, scope.center.x - scope.radius);
-  const maxX = trackHugging
-    ? Math.min(grid.width - 2, Math.max(...anchors.map((a) => a.x)) + maxAnchorDist)
-    : Math.min(grid.width - 2, scope.center.x + scope.radius);
-  const minY = trackHugging
-    ? Math.max(1, Math.min(...anchors.map((a) => a.y)) - maxAnchorDist)
-    : Math.max(1, scope.center.y - scope.radius);
-  const maxY = trackHugging
-    ? Math.min(grid.height - 2, Math.max(...anchors.map((a) => a.y)) + maxAnchorDist)
-    : Math.min(grid.height - 2, scope.center.y + scope.radius);
+  const { anchors, radius } = scopeAnchors(scope);
+  const bounds = boundsOfTiles(anchors, radius)!;
+  const minX = Math.max(1, bounds.x0), maxX = Math.min(grid.width - 2, bounds.x1);
+  const minY = Math.max(1, bounds.y0), maxY = Math.min(grid.height - 2, bounds.y1);
 
   const perTile = opts.density === "light" ? 1 : opts.density === "medium" ? 2 : 4;
   let area = 0, covered = 0;
   const existing: TileSummary[] = [];
   const layoutUsed: DecorateLayout = opts.layout && opts.layout !== "auto" ? opts.layout :
     placement === "water" || placement === "above" || placement === "under" ? "clusters" :
-    opts.targetType === "entrance" ? "centerpiece" : trackHugging ? "border" : "clusters";
+    opts.targetType === "entrance" ? "centerpiece" : anchors.length > 1 ? "border" : "clusters";
   const candidates: Site[] = [];
 
   for (let y = minY; y <= maxY; y++) {
@@ -205,7 +194,7 @@ export function surveyScenerySites(
           nearest = a;
         }
       }
-      if ((best === 0 && opts.targetType !== "zone" && !t.hasTrack) || best > maxAnchorDist) continue;
+      if ((best === 0 && opts.targetType !== "zone" && !t.hasTrack) || best > radius) continue;
       const occupied = landscaped(t);
       if (occupied) existing.push(t);
       if (mode !== "add") continue;
@@ -216,13 +205,12 @@ export function surveyScenerySites(
       }
       area++;
       const props = t.spans?.filter(s => s.kind === "small_scenery" || s.kind === "large_scenery") ?? [];
-      // Old map snapshots without geometry must never be treated as free.
+      // Scenery without known geometry is never treated as free space.
       if (occupied && !props.length) { covered++; continue; }
       const layer = props.filter(s => s.clearanceZ > (level.z || t.surfaceZ) &&
         (!level.z || s.baseZ <= level.z));
       const mask = layer.reduce((bits, s) => bits | (s.mask ?? 15), 0);
-      const units = [1, 2, 4, 8].filter(bit => bit & mask).length;
-      const used = Math.max(units / 4, layer.length / perTile);
+      const used = Math.max(quartersUsed(mask) / 4, layer.length / perTile);
       covered += Math.min(1, used);
       if (used >= 1) continue;
       if (placement === "stacked") level.z = t.surfaceZ + sceneryHeight(pedestal!);

@@ -1,6 +1,6 @@
 import {
-  SmallSceneryFlag as F, sceneryGround, sceneryShape,
-  type LoadedObjectSummary, type TileSpan, type TileSummary,
+  HEIGHT_UNIT_Z, SmallSceneryFlag as F, rotateXY, sceneryGround, sceneryShape, worldToTile,
+  type LoadedObjectSummary, type TileSpan, type TileSummary, type TileXY,
 } from "@neuro-coaster/protocol";
 
 export const DECORATE_PLACEMENTS = ["auto", "ground", "under", "above", "water", "stacked"] as const;
@@ -14,8 +14,22 @@ export interface SceneryLevel {
   overhead?: boolean;
 }
 
+/** Space an object takes up, in whole height units. */
 export function sceneryHeight(obj: LoadedObjectSummary) {
-  return Math.max(8, Math.ceil((obj.height ?? 8) / 8) * 8);
+  return Math.max(1, Math.ceil((obj.height ?? 0) / HEIGHT_UNIT_Z)) * HEIGHT_UNIT_Z;
+}
+
+/** How many quarters of a tile an occupancy mask covers. */
+export function quartersUsed(mask: number) {
+  return [1, 2, 4, 8].filter(bit => bit & mask).length;
+}
+
+/** Tiles covered by large scenery whose first tile stands at `at`. */
+export function largeSceneryTiles(obj: LoadedObjectSummary, at: TileXY, direction: number): TileXY[] {
+  return (obj.footprint ?? []).map(t => {
+    const off = rotateXY(worldToTile(t.x), worldToTile(t.y), direction);
+    return { x: at.x + off.x, y: at.y + off.y };
+  });
 }
 
 export function isPlatform(obj: LoadedObjectSummary) {
@@ -47,7 +61,7 @@ export function sceneryLevel(t: TileSummary, placement: DecoratePlacement, platf
     .sort((a, b) => a.baseZ - b.baseZ)[0]?.baseZ;
   if (placement === "under" && ceiling === undefined) return;
   if (ceiling !== undefined && ceiling <= Math.max(t.surfaceZ, t.waterHeight)) return;
-  if (water && placement === "auto") return; // avoid placing arbitrary plants in lakes
+  if (water && placement === "auto") return; // Land plants do not belong in lakes.
   return { z: 0, ceiling };
 }
 
@@ -74,7 +88,7 @@ export function* sceneryPoses(t: TileSummary, obj: LoadedObjectSummary, level: S
       const land = sceneryGround(t, full, quadrant);
       if (level.z === 0 && t.waterHeight > land && !(flags & F.IS_STACKABLE)) continue;
       const target = level.z || Math.max(land, t.waterHeight);
-      const baseZ = Math.floor(target / 8) * 8;
+      const baseZ = Math.floor(target / HEIGHT_UNIT_Z) * HEIGHT_UNIT_Z;
       const clearanceZ = baseZ + sceneryHeight(obj);
       if (level.ceiling !== undefined && clearanceZ > level.ceiling) continue;
       const volume: TileSpan = { kind: "small_scenery", baseZ, clearanceZ, mask, object: obj.index };

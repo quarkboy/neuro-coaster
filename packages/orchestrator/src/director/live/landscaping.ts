@@ -1,7 +1,7 @@
 import { validateDecorations } from "./decoration-budget.ts";
 export { validateDecorations } from "./decoration-budget.ts";
-import { signNameCall, featurePaint } from "../../solver/features.ts";
-import { wallPaint } from "../../solver/walls.ts";
+import { signNameCall, featurePaintable } from "../../solver/features.ts";
+import { wallPaintable } from "../../solver/walls.ts";
 import type { DecoratePlacement } from "../../solver/scenery-space.ts";
 import { sceneryContext } from "../../solver/scenery-context.ts";
 import type { ColorTheme } from "../../solver/color-themes.ts";
@@ -128,8 +128,9 @@ async function runWithinBudget(
   if (groupSize === 2 && exec.completedCount % 2 === 1) {
     const base = chosen[exec.completedCount - 1]!;
     const tile = base.tile!;
-    const current = (await ctx.world.getGrid()).get(tile.x, tile.y)?.decoration;
-    if (current && current.object === base.call.args.object && current.z === base.z) {
+    const current = (await ctx.world.getGrid()).get(tile.x, tile.y)
+      ?.decorations?.find(d => d.object === base.call.args.object && d.z === base.z);
+    if (current) {
       const undo = await executeStagedSteps(ctx.client, ctx.stage, [{ ...base, call: {
         action: "smallsceneryremove", expectedDecoration: current,
         args: { x: base.call.args.x, y: base.call.args.y, z: current.z, object: current.object, quadrant: current.quadrant },
@@ -301,8 +302,8 @@ export async function decorateArea(
     call.action === "largescenerysetcolour" || call.action === "bannersetcolour" ||
     (call.action === "largesceneryplace" || call.action === "bannerplace" ?
       catalog.features.some(o => o.type === (call.action === "bannerplace" ? "banner" : "large_scenery") &&
-        o.index === call.args.object && featurePaint(o)) :
-    call.action === "wallplace" ? catalog.walls.some(o => o.index === call.args.object && ((o.flags ?? 0) & wallPaint)) :
+        o.index === call.args.object && featurePaintable(o)) :
+    call.action === "wallplace" ? catalog.walls.some(o => o.index === call.args.object && wallPaintable(o)) :
     catalog.smallScenery.some(o => o.index === call.args.object && ((o.flags ?? 0) & paints))));
   return {
     ok: true,

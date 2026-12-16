@@ -1,5 +1,4 @@
-import { SmallSceneryFlag as F, type LoadedObjectSummary } from "@neuro-coaster/protocol";
-import { identifierStem } from "./object-kinds.ts";
+import { SmallSceneryFlag as F, identifierStem, type LoadedObjectSummary } from "@neuro-coaster/protocol";
 import { isPlatform } from "./scenery-space.ts";
 
 /** Geometry describes what can support another object. It doesn't say

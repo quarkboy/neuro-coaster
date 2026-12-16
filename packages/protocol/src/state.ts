@@ -269,8 +269,6 @@ export interface TileSummary extends PathLayer {
   smallSceneryIndices?: number[];
   /** Agent-owned elements, independently addressable by height, quadrant and object. */
   decorations?: OwnedDecoration[];
-  /** Convenience alias when exactly one decoration is owned. */
-  decoration?: OwnedDecoration;
   features?: SceneryFeature[];
   walls?: WallSummary[];
   wallEdges?: number;

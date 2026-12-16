@@ -577,7 +577,7 @@ test("live decoration can repaint, replace and remove its own props and refuses 
       const grid = await world.getGrid();
       const result = [];
       for (let x = 0; x < grid.width; x++) for (let y = 0; y < grid.height; y++) {
-        const d = grid.get(x, y)?.decoration;
+        const d = grid.get(x, y)?.decorations?.[0];
         if (d) result.push({ x, y, d });
       }
       return result;
@@ -590,7 +590,7 @@ test("live decoration can repaint, replace and remove its own props and refuses 
       await other.connect();
       await other.registerAgent({ agentId: "evil", agentName: "Evil" });
       const wire = await other.getMapTiles({ x0: x, y0: y, width: 1, height: 1 });
-      assert.equal(decodeMapTiles(wire)[0]?.decoration, undefined);
+      assert.equal(decodeMapTiles(wire)[0]?.decorations, undefined);
       const attempt = await other.queryBatch([{ action: "smallsceneryremove", expectedDecoration: d,
         args: { x: x * 32, y: y * 32, z: d.z, quadrant: d.quadrant, object: d.object } }]);
       assert.equal(attempt.results[0]?.ok, false);

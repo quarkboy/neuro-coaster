@@ -130,7 +130,7 @@ test("live stacked landscaping fills four raised corners and removes them withou
     for (let i = 0; i < 3; i++) await engine.decorateArea({ ...opts, mode: "remove" });
     const bases = await gather();
     assert.equal(bases.length, initial.length);
-    assert.ok(bases.every(t => t.decorations!.length === 1 && t.decoration!.z === t.surfaceZ));
+    assert.ok(bases.every(t => t.decorations!.length === 1 && t.decorations![0]!.z === t.surfaceZ));
     await engine.decorateArea({ ...opts, mode: "remove", style: "structures" });
     assert.equal((await gather()).length, 0);
   });

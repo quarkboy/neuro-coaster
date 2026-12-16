@@ -3,7 +3,6 @@ import {
   identifierStem,
   pathAdditionKind,
   manhattan,
-  tileKey,
   tileToWorld,
   worldToTile,
   type CameraFocusParams,
@@ -17,6 +16,7 @@ import { cleaningGraph } from "../world/handyman.ts";
 import { pathLayers, type TileGrid } from "../world/tile-grid.ts";
 import { areaStep, emptyAreaPlan, type AreaPlan } from "./area-plan.ts";
 import { furnishingDemand, queueKey, walkPaths, type PathSite } from "./furnishing-demand.ts";
+import { mapCentre, resolveAreaScope, scopeCentre, targetNotFound, type AreaScope } from "./area-scope.ts";
 import type { BuildStep } from "./build-plan.ts";
 import type { DecorateDensity } from "./scenery.ts";
 
@@ -62,21 +62,12 @@ interface PathAdditionPalette {
   queueTv?: number;
 }
 
-export interface AreaScope {
-  kind: FurnishTargetType | "entrance";
-  center: TileXY;
-  radius: number;
-  label: string;
-  rideTiles: TileXY[];
-}
-
 interface FurnishPlan extends AreaPlan {
   /** Number of distinct addition placements/repairs represented by `steps`. */
   itemCount: number;
 }
 
 const DEFAULT_MAX_PLACEMENTS = 36;
-const LOCAL_RADIUS = 8;
 
 // Order within a family matters. Resolve each category independently so a
 // missing themed bin doesn't prevent the park from getting themed benches.
@@ -105,94 +96,6 @@ export function classifyPathAdditions(
     if (kind !== undefined && palette[kind] === undefined) palette[kind] = obj.index;
   }
   return palette;
-}
-
-/** Resolves a ride, zone, entrance, or whole_park scope on `grid` / `world`. */
-export function resolveAreaScope(
-  targetType: FurnishTargetType | "entrance",
-  targetId: number | undefined,
-  world: DirectorWorldView,
-  grid: TileGrid,
-  rideTrackTiles?: readonly TileXY[],
-): AreaScope | null {
-  if (targetType === "ride") {
-    if (targetId === undefined) return null;
-    const ride = world.rides.find((r) => r.id === targetId);
-    if (!ride) return null;
-    const st = ride.stations[0];
-    if (!st) return null;
-    const seen = new Set<string>();
-    const rideTiles: TileXY[] = [];
-    for (const s of ride.stations) {
-      const tx = worldToTile(s.x);
-      const ty = worldToTile(s.y);
-      const k = tileKey(tx, ty);
-      if (!seen.has(k)) {
-        seen.add(k);
-        rideTiles.push({ x: tx, y: ty });
-      }
-    }
-    if (rideTrackTiles) {
-      for (const t of rideTrackTiles) {
-        const k = tileKey(t.x, t.y);
-        if (!seen.has(k)) {
-          seen.add(k);
-          rideTiles.push({ x: t.x, y: t.y });
-        }
-      }
-    }
-    const center =
-      rideTiles.length > 0
-        ? {
-            x: Math.round(rideTiles.reduce((sum, t) => sum + t.x, 0) / rideTiles.length),
-            y: Math.round(rideTiles.reduce((sum, t) => sum + t.y, 0) / rideTiles.length),
-          }
-        : { x: worldToTile(st.x), y: worldToTile(st.y) };
-    return {
-      kind: "ride",
-      center,
-      radius: LOCAL_RADIUS,
-      label: `${ride.name} (#${ride.id})`,
-      rideTiles,
-    };
-  }
-
-  if (targetType === "zone") {
-    if (targetId === undefined) return null;
-    const zone = world.analysis.zones.find((z) => z.id === targetId);
-    if (!zone) return null;
-    return {
-      kind: "zone",
-      center: { x: zone.centerX, y: zone.centerY },
-      radius: LOCAL_RADIUS,
-      label: `Zone #${zone.id} (${zone.name})`,
-      rideTiles: [],
-    };
-  }
-
-  if (targetType === "entrance") {
-    const ent = grid.getParkEntranceTile();
-    if (!ent) return null;
-    return {
-      kind: "entrance",
-      center: { x: ent.x, y: ent.y },
-      radius: LOCAL_RADIUS,
-      label: "Park Entrance",
-      rideTiles: [],
-    };
-  }
-
-  const bounds = grid.getOwnedBounds() ?? { minX: 0, maxX: grid.width - 1, minY: 0, maxY: grid.height - 1 };
-  return {
-    kind: "whole_park",
-    center: {
-      x: Math.floor((bounds.minX + bounds.maxX) / 2),
-      y: Math.floor((bounds.minY + bounds.maxY) / 2),
-    },
-    radius: Infinity,
-    label: world.snapshot.parkName,
-    rideTiles: [],
-  };
 }
 
 function inScope(tile: TileXY, scope: AreaScope): boolean {
@@ -420,19 +323,6 @@ function pushPlace(steps: BuildStep[], tiles: TileXY[], tile: PathSite, object: 
     ),
   );
   tiles.push(pt);
-}
-
-/** Camera target for the middle of the map, used when a target cannot be found. */
-export function mapCentre(grid: TileGrid): CameraFocusParams {
-  return { x: tileToWorld(Math.floor(grid.width / 2)), y: tileToWorld(Math.floor(grid.height / 2)) };
-}
-
-export function scopeCentre(scope: AreaScope): CameraFocusParams {
-  return { x: tileToWorld(scope.center.x), y: tileToWorld(scope.center.y) };
-}
-
-export function targetNotFound(targetType: string, targetId: number | undefined): string {
-  return `Target ${targetType}${targetId !== undefined ? ` #${targetId}` : ""} was not found.`;
 }
 
 function focusFromTiles(tiles: readonly TileXY[], fallback: TileXY): CameraFocusParams {
