@@ -66,7 +66,7 @@ const SLOPE_DIAGONAL_FLAG = 0x10;
 /** The scenario's height limit, above the land (ConstructionClearance in OpenRCT2). */
 const HEIGHT_CAP_Z = 18 * HEIGHT_UNIT_Z;
 /** Construction rights allow building below ground, or from this far above it. */
-const RIGHTS_CLEARANCE_Z = 3 * HEIGHT_UNIT_Z;
+export const RIGHTS_CLEARANCE_Z = 3 * HEIGHT_UNIT_Z;
 
 /** Object collisions only. Callers check land, water and ownership separately. */
 export function volumeFree(tile: TileSummary, lowZ: number, highZ: number): boolean {

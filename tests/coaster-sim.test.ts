@@ -403,7 +403,7 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
     assert.equal(exportRes.ok, true, exportRes.error);
     assert.equal(fs.existsSync(td6Path), true);
 
-    const parsed = parseTd6(fs.readFileSync(td6Path), "neuro-test", td6Path);
+    const parsed = parseTd6(fs.readFileSync(td6Path), "neuro-test");
     assert.equal(parsed.rideType, chosen.spec.rideType);
     assert.equal(parsed.trackElements.length, closedTrack.length);
   } finally {

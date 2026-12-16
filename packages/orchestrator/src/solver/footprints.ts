@@ -1,5 +1,8 @@
 import {
   HEAT_CELL_TILES,
+  HEIGHT_UNIT_Z,
+  manhattan,
+  tileKey,
   worldToTile,
   type GuestHeatCell,
   type RideSummary,
@@ -13,11 +16,8 @@ export interface RelativeTileOffset {
 }
 
 interface FootprintSearchOptions {
-  /** Rectangle size, used when `tileMask` is omitted (default 1x1). */
-  width?: number;
-  height?: number;
-  /** Exact relative tiles (e.g. a flat ride mask or a TD6 footprint); overrides width/height. */
-  tileMask?: RelativeTileOffset[];
+  /** Tiles the ride covers, relative to the site (e.g. a flat ride mask or a TD6 footprint). */
+  tileMask: RelativeTileOffset[];
   allowScenery?: boolean;
   /** Score supported platforms at deck level, not on the lake bed. */
   allowDeck?: boolean;
@@ -54,21 +54,11 @@ export interface CandidateSite {
   tiles: TileXY[];
 }
 
-function buildRectMask(width: number, height: number): RelativeTileOffset[] {
-  const mask: RelativeTileOffset[] = [];
-  for (let dy = 0; dy < height; dy++) {
-    for (let dx = 0; dx < width; dx++) {
-      mask.push({ dx, dy });
-    }
-  }
-  return mask;
-}
-
 export function findCandidateSites(
   grid: TileGrid,
   options: FootprintSearchOptions,
 ): CandidateSite[] {
-  const mask = options.tileMask ?? buildRectMask(options.width ?? 1, options.height ?? 1);
+  const mask = options.tileMask;
   const maxPathDist = options.maxPathDistance ?? 14;
   const limit = options.limit ?? 15;
   const minSpacing = options.minSpacing ?? 4;
@@ -82,10 +72,10 @@ export function findCandidateSites(
 
   const heatLookup = new Map<string, number>();
   for (const hc of options.heatCells ?? []) {
-    heatLookup.set(`${hc.cellX},${hc.cellY}`, hc.count);
+    heatLookup.set(tileKey(hc.cellX, hc.cellY), hc.count);
   }
 
-  const sameTypeCoords: Array<{ x: number; y: number }> = [];
+  const sameTypeCoords: TileXY[] = [];
   if (options.rideType !== undefined && options.existingRides) {
     for (const r of options.existingRides) {
       if (r.type === options.rideType && r.stations[0]) {
@@ -107,7 +97,7 @@ export function findCandidateSites(
       let maxEffGroundZ = -Infinity;
       let minGroundZ = Infinity;
       let sceneryCount = 0;
-      const footprintTiles: Array<{ x: number; y: number }> = [];
+      const footprintTiles: TileXY[] = [];
 
       for (const off of mask) {
         const cx = tx + off.dx;
@@ -140,7 +130,7 @@ export function findCandidateSites(
       let nearestPathZ = baseZ;
 
       for (const pt of pathTiles) {
-        const d = Math.abs(pt.x - tx) + Math.abs(pt.y - ty);
+        const d = manhattan(pt, { x: tx, y: ty });
         if (d < nearestPathDist) {
           nearestPathDist = d;
           nearestPathZ = pt.pathZ;
@@ -151,17 +141,17 @@ export function findCandidateSites(
 
       const cellX = Math.floor(tx / HEAT_CELL_TILES);
       const cellY = Math.floor(ty / HEAT_CELL_TILES);
-      const localHeat = heatLookup.get(`${cellX},${cellY}`) ?? 0;
+      const localHeat = heatLookup.get(tileKey(cellX, cellY)) ?? 0;
 
       let duplicatePenalty = 0;
       for (const dup of sameTypeCoords) {
-        const d = Math.abs(dup.x - tx) + Math.abs(dup.y - ty);
+        const d = manhattan(dup, { x: tx, y: ty });
         if (d < 20) duplicatePenalty += (20 - d) * 4;
       }
 
-      const heightDiffPenalty = Math.abs(baseZ - nearestPathZ) / 8;
+      const heightDiffPenalty = Math.abs(baseZ - nearestPathZ) / HEIGHT_UNIT_Z;
       const relief = (options.allowDeck ? maxGroundZ : maxEffGroundZ) - minGroundZ;
-      const reliefPenalty = (relief / 8) * 3;
+      const reliefPenalty = (relief / HEIGHT_UNIT_Z) * 3;
       const access = options.accessDistance?.({ x: tx, y: ty }) ?? nearestPathDist;
       if (access < 0) continue;
       const score =
@@ -202,10 +192,7 @@ export function findCandidateSites(
   }
   const selected: CandidateSite[] = [];
   for (const cand of rawCandidates) {
-    const tooClose = selected.some(
-      (s) => Math.abs(s.x - cand.x) + Math.abs(s.y - cand.y) < minSpacing,
-    );
-    if (tooClose) continue;
+    if (selected.some((s) => manhattan(s, cand) < minSpacing)) continue;
     selected.push(cand);
     if (selected.length >= limit) break;
   }

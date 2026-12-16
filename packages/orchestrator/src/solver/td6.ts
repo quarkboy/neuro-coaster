@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { TrackElemType } from "@neuro-coaster/protocol";
+import { RideType, TrackElemType, worldToTile } from "@neuro-coaster/protocol";
 
 /**
  * TD6 / RCT2 track design parser modeled directly after OpenRCT2's
@@ -9,11 +9,9 @@ import { TrackElemType } from "@neuro-coaster/protocol";
 
 interface Td6TrackElement {
   type: number;
-  flags: number;
   hasChain: boolean;
   isInverted: boolean;
   colourScheme: number;
-  stationIndex: number;
   brakeBoosterSpeed: number;
   seatRotation: number;
 }
@@ -28,7 +26,6 @@ export interface Td6EntranceElement {
 
 export interface ParsedTd6 {
   name: string;
-  filePath?: string;
   rideType: number;
   rideMode: number;
   vehicleObjectId: string;
@@ -53,11 +50,14 @@ export interface ParsedTd6 {
 }
 
 const TD6_HEADER_SIZE = 0xa3;
-// TD6 stores a byte. OpenRCT2 expands two legacy aliases on import.
-// TD7 already carries the full track type.
+
+/** Ride types (steel and spinning) whose rotation control shares the booster's id. */
+const WILD_MOUSE_TYPES = new Set([54, 94]);
+
+/** TD6 stores a byte. OpenRCT2 expands two legacy aliases on import. TD7 already carries the full track type. */
 export function td6TrackType(raw: number, rideType: number): number {
-  if (raw === 101) return 255; // inverted quarter loop
-  if (raw === 100 && (rideType === 54 || rideType === 94)) return 256; // spinning control
+  if (raw === 101) return TrackElemType.INVERTED_UP_90_TO_FLAT_QUARTER_LOOP;
+  if (raw === 100 && WILD_MOUSE_TYPES.has(rideType)) return TrackElemType.ROTATION_CONTROL_TOGGLE;
   return raw;
 }
 
@@ -114,7 +114,7 @@ function readLegacyObjectIdentifier(buf: Uint8Array, offset: number): string {
   return raw.trim();
 }
 
-export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string): ParsedTd6 {
+export function parseTd6(fileBytes: Uint8Array, name: string): ParsedTd6 {
   const data = decodeSawyerRle(fileBytes);
   if (data.length < TD6_HEADER_SIZE + 2) {
     throw new Error(`Decompressed TD6 "${name}" smaller than header`);
@@ -147,8 +147,7 @@ export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string)
   const liftHillSpeed = liftAndCircuits & 0x1f;
   const numCircuits = liftAndCircuits >> 5;
 
-  // RIDE_TYPE_MAZE = 20
-  const isMaze = rideType === 20;
+  const isMaze = rideType === RideType.MAZE;
   let pos = TD6_HEADER_SIZE;
   const trackElements: Td6TrackElement[] = [];
   const entranceElements: Td6EntranceElement[] = [];
@@ -199,8 +198,8 @@ export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string)
       pos += 6;
 
       entranceElements.push({
-        tileX: Math.trunc(px / 32),
-        tileY: Math.trunc(py / 32),
+        tileX: worldToTile(px),
+        tileY: worldToTile(py),
         zUnits: zByte === -128 ? -1 : zByte,
         direction: dirByte & 0x03,
         isExit: (dirByte >> 7) !== 0,
@@ -210,7 +209,6 @@ export function parseTd6(fileBytes: Uint8Array, name: string, filePath?: string)
 
   return {
     name,
-    filePath,
     rideType,
     rideMode,
     vehicleObjectId,
@@ -240,28 +238,21 @@ function decodeElement(
   flags: number,
   version: "td6" | "td7",
 ): Td6TrackElement {
-  let stationIndex = 0;
+  const speedOrRotation = flags & 0x0f;
   let brakeBoosterSpeed = DEFAULT_BLOCK_BRAKE_SPEED;
   let seatRotation = 4;
 
-  if (STATION_TRACK_TYPES.has(type)) {
-    stationIndex = flags & 0x0f;
-  } else {
-    const speedOrRot = flags & 0x0f;
-    if (TRACK_TYPES_WITH_SPEED.has(type) && (type !== TrackElemType.BLOCK_BRAKES || version === "td7")) {
-      brakeBoosterSpeed = speedOrRot << 1;
-    } else {
-      seatRotation = speedOrRot;
-    }
+  if (TRACK_TYPES_WITH_SPEED.has(type) && (type !== TrackElemType.BLOCK_BRAKES || version === "td7")) {
+    brakeBoosterSpeed = speedOrRotation << 1;
+  } else if (!STATION_TRACK_TYPES.has(type)) {
+    seatRotation = speedOrRotation; // Station pieces hold their station number here instead.
   }
 
   return {
     type,
-    flags,
     hasChain: (flags & 0x80) !== 0,
     isInverted: (flags & 0x40) !== 0,
     colourScheme: (flags & 0x30) >> 4,
-    stationIndex,
     brakeBoosterSpeed,
     seatRotation,
   };
@@ -279,7 +270,7 @@ export function scanTd6Directory(tracksDir: string): ParsedTd6[] {
     const fullPath = path.join(tracksDir, ent.name);
     try {
       const bytes = fs.readFileSync(fullPath);
-      const parsed = parseTd6(bytes, ent.name.replace(/\.td[67]$/i, ""), fullPath);
+      const parsed = parseTd6(bytes, ent.name.replace(/\.td[67]$/i, ""));
       if (!parsed.isMaze && parsed.trackElements.length > 0 && parsed.entranceElements.length >= 2) {
         results.push(parsed);
       }

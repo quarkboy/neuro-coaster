@@ -1,7 +1,8 @@
 import { CLEARANCE_Z, DIR_DELTAS, LAND_STEP_Z, tileKey } from "@neuro-coaster/protocol";
 import type { TileGrid } from "../world/tile-grid.ts";
 import type { BuildPlan } from "./build-plan.ts";
-import { findPath, canSupportPathAt, DEFAULT_PATH_HEIGHT, pathTileToActionCall, type FootpathStyleConfig, type PlannedPathTile } from "./pathfinder.ts";
+import { findPath, canSupportPathAt, pathTileToActionCall, type FootpathStyleConfig, type PlannedPathTile } from "./pathfinder.ts";
+import { DEFAULT_PATH_HEIGHT } from "./path-scoring.ts";
 
 const MAX_EXTENSION_TILES = 3;
 

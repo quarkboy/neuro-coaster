@@ -1,10 +1,11 @@
-import { dirDelta, RideType as R, type TrackSegmentInfo } from "@neuro-coaster/protocol";
+import { CLEARANCE_Z, RideType as R, TrackElemType as E, dirDelta, manhattan, pointKey, tileKey, worldToTile, type TrackSegmentInfo } from "@neuro-coaster/protocol";
 import { addStationDoors, stationPieces, chairlift, layout, maze, tower, towerTypes, type CustomRideLayout } from "./custom-rides.ts";
 import { MinHeap } from "./min-heap.ts";
 import { walkTrack } from "./track-walker.ts";
 
 // Tokens name the actual construction buttons. Each sloped piece specifies
 // its incoming and outgoing pitch. A section can be as short as two ramps.
+// The ids are TrackElemType values.
 type Piece = [id: number, from?: number, to?: number];
 const pieces: Record<string, Piece> = {
   flat:[0], up:[6,0,1], climb:[4,1,1], crest:[9,1,0], down:[12,0,-1], drop:[10,-1,-1], valley:[15,-1,0],
@@ -30,13 +31,24 @@ export const slidePieces = [0,4,5,6,7,8,9,10,11,12,13,14,15,16,17,38,39,42,43];
 const railRides = new Set<number>([R.MINIATURE_RAILWAY, R.MONORAIL, R.SUSPENDED_MONORAIL]);
 const largeCurveRides = new Set<number>([...railRides, R.BOAT_HIRE, R.GO_KARTS]);
 
+const DIAGONAL_PIECES = new Set<number>([
+  E.LEFT_EIGHTH_TO_DIAG, E.RIGHT_EIGHTH_TO_DIAG, E.LEFT_EIGHTH_TO_ORTHOGONAL, E.RIGHT_EIGHTH_TO_ORTHOGONAL, E.DIAG_FLAT,
+]);
+const GOLF_HOLES = new Set<number>([
+  E.MINI_GOLF_HOLE_A, E.MINI_GOLF_HOLE_B, E.MINI_GOLF_HOLE_C, E.MINI_GOLF_HOLE_D, E.MINI_GOLF_HOLE_E,
+]);
+/** Level pieces tried when closing a circuit, smallest turns first. */
+const RETURN_PIECES = [
+  E.FLAT, E.RIGHT_QUARTER_TURN_1_TILE, E.LEFT_QUARTER_TURN_1_TILE, E.RIGHT_QUARTER_TURN_3_TILES,
+  E.LEFT_QUARTER_TURN_3_TILES, E.RIGHT_QUARTER_TURN_5_TILES, E.LEFT_QUARTER_TURN_5_TILES, E.S_BEND_LEFT, E.S_BEND_RIGHT,
+];
+
 function palette(type: number, supported: readonly number[]): Map<string, Piece> {
   const result = new Map<string, Piece>();
   for (const [key, piece] of Object.entries(pieces)) {
     // OpenRCT2 groups these descriptors under flat, but only enables
     // the large-curve buttons on these five non-coaster types.
-    const diagonal = [133,134,135,136,141].includes(piece[0]);
-    if (diagonal ? !largeCurveRides.has(type) : !supported.includes(piece[0])) continue;
+    if (DIAGONAL_PIECES.has(piece[0]) ? !largeCurveRides.has(type) : !supported.includes(piece[0])) continue;
     result.set(key.toLowerCase(), piece);
     const index = slidePieces.indexOf(piece[0]);
     if (type === R.DINGHY_SLIDE && index >= 0) result.set("tube-" + key.toLowerCase(), [68 + index, piece[1], piece[2]]);
@@ -53,7 +65,7 @@ export function designHelp(type: number, supported: readonly number[]): string {
       "Return to the start heading west, level at station height. Append auto for a straight/turn return.",
     railRides.has(type) ? "Use stop once on a level straight to add a second station." : "",
     type === R.BOAT_HIRE ? "Use station3 alone for a free-roaming dock." : "",
-    supported.includes(6) ? "Example hill: up climb crest down drop valley. Use climb/drop between ramps." : "",
+    supported.includes(E.FLAT_TO_UP_25) ? "Example hill: up climb crest down drop valley. Use climb/drop between ramps." : "",
     "Pieces: " + [...palette(type, supported).keys()].join(" "),
   ].filter(Boolean).join(" ");
 }
@@ -64,16 +76,15 @@ const origin = { x: 0, y: 0, z: 0, direction: 0 };
 /** Search only level track. Keep the authored prefix and both doorways clear. */
 function closeCircuit(design: CustomRideLayout, supported: readonly number[], segments: Segments): void {
   const prefix = walkTrack(design.trackElements.map(p => p.type), segments, origin)!;
-  const key = (x: number, y: number) => x + "," + y;
-  const blocked = new Set(design.entranceElements.map(h => key(h.tileX,h.tileY)));
+  const blocked = new Set(design.entranceElements.map(h => tileKey(h.tileX, h.tileY)));
   for (const hut of design.entranceElements) {
     const {dx,dy} = dirDelta(hut.direction);
-    blocked.add(key(hut.tileX - dx, hut.tileY - dy));
+    blocked.add(tileKey(hut.tileX - dx, hut.tileY - dy));
   }
   for (const piece of prefix.pieces) for (const t of piece.tiles) {
-    if (t.lowZ < 32 && t.highZ > 0) blocked.add(key(t.x,t.y));
+    if (t.lowZ < CLEARANCE_Z && t.highZ > 0) blocked.add(pointKey(t));
   }
-  const choices = [0,51,50,43,42,17,16,38,39].filter(t => supported.includes(t));
+  const choices = RETURN_PIECES.filter(t => supported.includes(t));
   const start = { head: prefix.end, route: [] as number[], occupied: blocked, f: 0 };
   const queue = new MinHeap<typeof start>();
   queue.push(start);
@@ -84,15 +95,15 @@ function closeCircuit(design: CustomRideLayout, supported: readonly number[], se
       design.trackElements.push(...route.map(type => ({type})));
       return;
     }
-    const state = key(head.x,head.y) + "," + head.direction;
+    const state = pointKey(head) + "," + head.direction;
     if (seen.has(state) || route.length >= 48) continue;
     seen.add(state);
     for (const type of choices) {
       const next = walkTrack([type], segments, head);
       if (!next) continue;
-      const tiles = next.pieces[0]!.tiles.map(t => key(t.x,t.y));
+      const tiles = next.pieces[0]!.tiles.map(pointKey);
       if (tiles.some(tile => occupied.has(tile))) continue;
-      const distance = Math.abs(next.end.x) + Math.abs(next.end.y);
+      const distance = manhattan(next.end, origin);
       queue.push({ f: route.length + 1 + distance / 48, head: next.end, route: [...route,type], occupied: new Set([...occupied,...tiles]) });
     }
   }
@@ -146,15 +157,15 @@ export function designRide(type: number, input: string, supported: readonly numb
     return id;
   });
   if (!partial && (pitch || diagonal)) throw new Error("Finish level and facing a cardinal direction.");
-  if (!partial && type === R.MINI_GOLF && !route.some(t => t >= 201 && t <= 205)) throw new Error("Include a golf hole.");
-  if (route.filter(t => t === 114).length > 1) throw new Error("Only one photo section per ride.");
+  if (!partial && type === R.MINI_GOLF && !route.some(t => GOLF_HOLES.has(t))) throw new Error("Include a golf hole.");
+  if (route.filter(t => t === E.ON_RIDE_PHOTO).length > 1) throw new Error("Only one photo section per ride.");
   const design = layout(type, "Custom course", length, route);
   const walked = walkTrack(design.trackElements.map(p => p.type), segments, origin);
   if (!walked) throw new Error("Missing track geometry.");
   const { x,y,z,direction } = walked.end;
   if (stop >= 0) {
     const second = walked.pieces[length + stop]!;
-    addStationDoors(design,second.x/32,second.y/32,second.z,second.direction,length);
+    addStationDoors(design,worldToTile(second.x),worldToTile(second.y),second.z,second.direction,length);
   }
   // The designer can cross an earlier track at height, but cannot build
   // another track through a tile already occupied at the same elevation.
@@ -169,10 +180,10 @@ export function designRide(type: number, input: string, supported: readonly numb
     }
   }
   if (partial) return design;
-  if (type === R.CHAIRLIFT) return chairlift(route,x/32,y/32,z,direction,length);
+  if (type === R.CHAIRLIFT) return chairlift(route,worldToTile(x),worldToTile(y),z,direction,length);
   if (!route.length) return design;
   if (z) throw new Error(`Balance climbs and drops. Current height difference is ${z}.`);
   if (auto) closeCircuit(design,supported,segments);
-  else if (x || y || direction) throw new Error(`End at (${x/32},${y/32}) facing ${"WSEN"[direction]}. Return to (0,0) west or append auto.`);
+  else if (x || y || direction) throw new Error(`End at (${worldToTile(x)},${worldToTile(y)}) facing ${"WSEN"[direction]}. Return to (0,0) west or append auto.`);
   return design;
 }

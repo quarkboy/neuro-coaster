@@ -1,5 +1,5 @@
 import {
-  DIR_DELTAS, dirDelta, tileKey, RideType, TrackElemType as E, type TileXY,
+  DIR_DELTAS, HEIGHT_UNIT_Z, dirDelta, tileKey, RideType, TrackElemType as E, type TileXY,
 } from "@neuro-coaster/protocol";
 import { groundTopZ, hasWater, type TileGrid } from "../world/tile-grid.ts";
 import type { Td6EntranceElement } from "./td6.ts";
@@ -44,20 +44,46 @@ export function customRideLayouts(rideType: number): CustomRideLayout[] {
     case RideType.GO_KARTS: {
       const bend = E.RIGHT_QUARTER_TURN_3_TILES;
       const side = [flat, flat, flat];
-      const chicane = [E.S_BEND_LEFT];
       return [
         layout(rideType, "Go Karts - Sprint", 4, [
           turn, ...side, turn, flat, flat, flat, flat, turn, ...side, turn,
         ]),
         layout(rideType, "Go Karts - Chicane", 4, [
-          bend, ...chicane, bend, flat, flat, flat, flat, bend, ...chicane, bend,
+          bend, E.S_BEND_LEFT, bend, flat, flat, flat, flat, bend, E.S_BEND_LEFT, bend,
         ]),
       ];
     }
     case RideType.BOAT_HIRE:
       return [3, 5].map((length) => layout(rideType, `Boat Hire - ${length} tile dock`, length, []));
-    default:
-      return otherLayouts(rideType);
+    case RideType.MAZE:
+      return [maze("eeesswwwsseee")];
+    case RideType.CHAIRLIFT:
+      return [chairlift(Array<number>(6).fill(flat), -9, 0, 0, 0)];
+  }
+  if (towerTypes.has(rideType)) return [tower(rideType, rideType === RideType.LIFT ? 1 : 5)];
+  const parts = circuitParts(rideType);
+  if (!parts) return [];
+  const [bend, side] = parts;
+  return [layout(rideType, rideLabel(rideType) + " circuit", 4, [
+    bend, ...side, bend, flat, flat, flat, flat, bend, ...side, bend,
+  ])];
+}
+
+/** The smallest useful turn on each ride, and its two side straights. A paired
+ * climb and drop keeps the station level, including on powered water rides. */
+function circuitParts(rideType: number): [turn: number, side: number[]] | undefined {
+  const straight = [E.FLAT, E.FLAT];
+  const hill = [E.FLAT_TO_UP_25, E.UP_25_TO_FLAT, E.FLAT_TO_DOWN_25, E.DOWN_25_TO_FLAT];
+  switch (rideType) {
+    case RideType.MINIATURE_RAILWAY: case RideType.MONORAIL: case RideType.SUSPENDED_MONORAIL: case RideType.MONORAIL_CYCLES:
+      return [E.RIGHT_QUARTER_TURN_3_TILES, straight];
+    case RideType.DINGHY_SLIDE: case RideType.LOG_FLUME: return [E.RIGHT_QUARTER_TURN_3_TILES, hill];
+    case RideType.SPLASH_BOATS: return [E.RIGHT_QUARTER_TURN_5_TILES, hill];
+    case RideType.RIVER_RAFTS: return [E.RIGHT_QUARTER_TURN_5_TILES, straight];
+    case RideType.RIVER_RAPIDS: return [E.RIGHT_QUARTER_TURN_1_TILE, [E.WATERFALL, E.RAPIDS, E.WHIRLPOOL]];
+    case RideType.CAR_RIDE: case RideType.GHOST_TRAIN: return [E.RIGHT_QUARTER_TURN_1_TILE, [E.SPINNING_TUNNEL, E.FLAT]];
+    case RideType.MONSTER_TRUCKS: case RideType.MINI_HELICOPTERS: case RideType.SUBMARINE_RIDE:
+      return [E.RIGHT_QUARTER_TURN_1_TILE, straight];
   }
 }
 
@@ -102,19 +128,20 @@ export function boatCanReturn(
   return false;
 }
 
-const R = RideType;
 function rideLabel(type: number): string {
-  const key = Object.keys(R).find(k => R[k as keyof typeof R] === type)!;
+  const key = Object.keys(RideType).find(k => RideType[k as keyof typeof RideType] === type)!;
   return key.split("_").map(word => word[0] + word.slice(1).toLowerCase()).join(" ");
 }
-export const towerTypes = new Set<number>([R.OBSERVATION_TOWER, R.LAUNCHED_FREEFALL, R.ROTO_DROP, R.LIFT]);
+export const towerTypes = new Set<number>([
+  RideType.OBSERVATION_TOWER, RideType.LAUNCHED_FREEFALL, RideType.ROTO_DROP, RideType.LIFT,
+]);
 
 export function tower(type: number, sections: number): CustomRideLayout {
-  const lift = type === R.LIFT;
-  const top = 12 + sections * 4;
+  const lift = type === RideType.LIFT;
+  const top = 12 + sections * 4; // in height units
   return {
     kind: "custom_ride", name: `${rideLabel(type)} - ${sections} section${sections === 1 ? "" : "s"}`, rideType: type,
-    trackElements: [66, ...Array<number>(sections).fill(67), ...(lift ? [66] : [])].map(type => ({ type })),
+    trackElements: [E.TOWER_BASE, ...Array<number>(sections).fill(E.TOWER_SECTION), ...(lift ? [E.TOWER_BASE] : [])].map(type => ({ type })),
     entranceElements: [
       { tileX: -1, tileY: -2, zUnits: 0, direction: 1, isExit: false },
       { tileX: 1, tileY: -2, zUnits: 0, direction: 1, isExit: true },
@@ -129,7 +156,7 @@ export function tower(type: number, sections: number): CustomRideLayout {
 /** Maze coordinates are half tiles. Revisit cells to branch off a corridor. */
 export function maze(moves: string, partial = false): CustomRideLayout {
   let x = 0, y = 0;
-  const trackElements = [{ type: 101, mazeX: x, mazeY: y, direction: 0, mode: 0, undoMode: 0 }];
+  const trackElements = [{ type: E.MAZE, mazeX: x, mazeY: y, direction: 0, mode: 0, undoMode: 0 }];
   const cells = new Map([[tileKey(0,0), new Set<string>()]]);
   let mode = 0;
   for (const move of moves) {
@@ -162,7 +189,7 @@ export function maze(moves: string, partial = false): CustomRideLayout {
     }
     x += dx;
     y += dy;
-    trackElements.push({ type: 101, mazeX: x, mazeY: y, direction, mode, undoMode });
+    trackElements.push({ type: E.MAZE, mazeX: x, mazeY: y, direction, mode, undoMode });
     mode = 0;
   }
   if (mode) throw new Error("Supply a direction after @ or -.");
@@ -177,7 +204,7 @@ export function maze(moves: string, partial = false): CustomRideLayout {
     return (tx === -1 && ty === 0) || (tx === exitX && ty === exitY);
   })) throw new Error("Leave room outside the west entrance and east exit.");
   return {
-    kind: "custom_ride", name: "Winding maze", rideType: R.MAZE, trackElements,
+    kind: "custom_ride", name: "Winding maze", rideType: RideType.MAZE, trackElements,
     entranceElements: [
       { tileX: -1, tileY: 0, zUnits: 0, direction: 2, isExit: false },
       { tileX: exitX, tileY: exitY, zUnits: 0, direction: 0, isExit: true },
@@ -186,7 +213,7 @@ export function maze(moves: string, partial = false): CustomRideLayout {
 }
 
 export function chairlift(route: number[], x: number, y: number, z: number, direction: number, length = 3): CustomRideLayout {
-  const result = layout(R.CHAIRLIFT, "Chairlift shuttle", length, [...route, ...stationPieces(length)]);
+  const result = layout(RideType.CHAIRLIFT, "Chairlift shuttle", length, [...route, ...stationPieces(length)]);
   addStationDoors(result,x,y,z,direction,length);
   return result;
 }
@@ -196,29 +223,7 @@ export function addStationDoors(result: CustomRideLayout, x: number, y: number, 
   for (const i of [0, length - 1]) {
     result.entranceElements.push({
       tileX: x + side.dx + along.dx * i, tileY: y + side.dy + along.dy * i,
-      zUnits: z / 8, direction: (direction + 1) & 3, isExit: i !== 0,
+      zUnits: z / HEIGHT_UNIT_Z, direction: (direction + 1) & 3, isExit: i !== 0,
     });
   }
-}
-
-// Pick the smallest useful turn on each ride. A paired climb and drop
-// keeps the station level, including on powered water rides.
-function otherLayouts(type: number): CustomRideLayout[] {
-  if (towerTypes.has(type)) return [tower(type, type === R.LIFT ? 1 : 5)];
-  if (type === R.MAZE) return [maze("eeesswwwsseee")];
-  if (type === R.CHAIRLIFT) return [chairlift([0,0,0,0,0,0], -9, 0, 0, 0)];
-  let turn: number;
-  let side = [0, 0];
-  switch (type) {
-    case R.MINIATURE_RAILWAY: case R.MONORAIL: case R.SUSPENDED_MONORAIL:
-    case R.MONORAIL_CYCLES: turn = 43; break;
-    case R.DINGHY_SLIDE: case R.LOG_FLUME: turn = 43; side = [6,9,12,15]; break;
-    case R.SPLASH_BOATS: turn = 17; side = [6,9,12,15]; break;
-    case R.RIVER_RAFTS: turn = 17; break;
-    case R.RIVER_RAPIDS: turn = 51; side = [112,113,120]; break;
-    case R.CAR_RIDE: case R.GHOST_TRAIN: turn = 51; side = [173,0]; break;
-    case R.MONSTER_TRUCKS: case R.MINI_HELICOPTERS: case R.SUBMARINE_RIDE: turn = 51; break;
-    default: return [];
-  }
-  return [layout(type, rideLabel(type) + " circuit", 4, [turn,...side,turn,0,0,0,0,turn,...side,turn])];
 }

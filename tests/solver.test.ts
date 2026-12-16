@@ -458,8 +458,7 @@ test("findCandidateSites prefers near-path high-traffic clear sites and penalize
     setTile(grid, x, 12, { hasPath: true, pathZ: 112, pathIsQueue: false });
   }
   const sites = findCandidateSites(grid, {
-    width: 3,
-    height: 3,
+    tileMask: [0, 1, 2].flatMap((dy) => [0, 1, 2].map((dx) => ({ dx, dy }))),
     heatCells: [{ cellX: 2, cellY: 1, count: 40 }],
     rideType: 33,
     existingRides: [
@@ -600,21 +599,17 @@ test("layoutTd6 / td6TrackZIntervals rotate multi-tile curve offsets by each seg
     trackElements: [
       {
         type: 10,
-        flags: 0,
         hasChain: false,
         isInverted: false,
         colourScheme: 0,
-        stationIndex: 0,
         brakeBoosterSpeed: 0,
         seatRotation: 0,
       },
       {
         type: 42,
-        flags: 0,
         hasChain: false,
         isInverted: false,
         colourScheme: 0,
-        stationIndex: 0,
         brakeBoosterSpeed: 0,
         seatRotation: 0,
       },

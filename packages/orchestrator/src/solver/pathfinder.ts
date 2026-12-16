@@ -1,17 +1,19 @@
-import { DEFAULT_PATH_HEIGHT, pathCost, pathHeuristic } from "./path-scoring.ts";
-export { DEFAULT_PATH_HEIGHT, distancesToPaths } from "./path-scoring.ts";
 import {
   CLEARANCE_Z,
   DIR_DELTAS,
   FOOTPATH_DIRECTION_AUTO,
   FootpathConstructFlag,
+  HEIGHT_UNIT_Z,
   LAND_STEP_Z,
+  dirDelta,
+  manhattan,
   reverseDir,
   tileToWorld,
   type EngineActionCall,
   type PathLayer,
 } from "@neuro-coaster/protocol";
-import { groundTopZ, terrainBand, volumeFree, type SimulatedPathStep, type TileGrid } from "../world/tile-grid.ts";
+import { deckKey, groundTopZ, pathLayers, terrainBand, volumeFree, type SimulatedPathStep, type TileGrid } from "../world/tile-grid.ts";
+import { DEFAULT_PATH_HEIGHT, pathCost, pathHeuristic } from "./path-scoring.ts";
 
 export interface PathEndpoint {
   x: number;
@@ -82,12 +84,7 @@ interface SearchNode {
   placedTile: PlannedPathTile | null;
 }
 
-const LAND_STEP = LAND_STEP_Z;
-
-/**
- * Computes the effective path height of an existing footpath tile when approached from `fromDir`.
- * Returns null if the existing tile cannot connect cleanly from that side.
- */
+/** Whether a walker at height `curZ` heading `moveDir` steps cleanly onto an existing path. */
 function canConnectToExistingPath(
   tile: PathLayer,
   curZ: number,
@@ -98,15 +95,9 @@ function canConnectToExistingPath(
   if (tile.pathSlopeDir === null) {
     return tile.pathZ === curZ;
   }
-  // If sloped, its low edge (at pathZ) faces reverseDir(pathSlopeDir),
-  // and its high edge (at pathZ + 16) faces pathSlopeDir.
-  if (moveDir === tile.pathSlopeDir && tile.pathZ === curZ) {
-    return true;
-  }
-  if (moveDir === reverseDir(tile.pathSlopeDir) && tile.pathZ + LAND_STEP === curZ) {
-    return true;
-  }
-  return false;
+  // A slope is entered uphill at its low edge, or downhill at its high edge.
+  return (moveDir === tile.pathSlopeDir && tile.pathZ === curZ) ||
+    (moveDir === reverseDir(tile.pathSlopeDir) && tile.pathZ + LAND_STEP_Z === curZ);
 }
 
 function hasAdjacentQueue(
@@ -119,9 +110,9 @@ function hasAdjacentQueue(
   for (const { dx, dy } of DIR_DELTAS) {
     const nb = grid.get(tx + dx, ty + dy);
     if (!nb?.hasPath) continue;
-    for (const layer of nb.upperPaths ? [nb, ...nb.upperPaths] : [nb]) {
+    for (const layer of pathLayers(nb)) {
       if (layer.pathIsQueue &&
-          (Math.abs(layer.pathZ - baseZ) <= LAND_STEP || Math.abs(layer.pathZ - exitZ) <= LAND_STEP)) return true;
+          (Math.abs(layer.pathZ - baseZ) <= LAND_STEP_Z || Math.abs(layer.pathZ - exitZ) <= LAND_STEP_Z)) return true;
     }
   }
   return false;
@@ -141,26 +132,26 @@ function touchesNonParentAncestor(
   while (ancKey) {
     const anc = nodes.get(ancKey);
     if (!anc) break;
-    const manhattan = Math.abs(anc.x - nx) + Math.abs(anc.y - ny);
+    const distance = Math.abs(anc.x - nx) + Math.abs(anc.y - ny);
     // A path can double back to a different search state on the same
     // tile. Independent placement queries cannot detect this collision.
-    if (manhattan === 0) {
+    if (distance === 0) {
       const earlier = anc.placedTile;
       const earlierZ = earlier?.baseZ ?? anc.z;
-      const earlierTop = earlierZ + CLEARANCE_Z + (earlier?.slopeType ? LAND_STEP : 0);
-      if (baseZ < earlierTop && earlierZ < baseZ + CLEARANCE_Z + (sloped ? LAND_STEP : 0)) return true;
+      const earlierTop = earlierZ + CLEARANCE_Z + (earlier?.slopeType ? LAND_STEP_Z : 0);
+      if (baseZ < earlierTop && earlierZ < baseZ + CLEARANCE_Z + (sloped ? LAND_STEP_Z : 0)) return true;
     }
-    if (!avoidAdjacent || manhattan > 1) {
+    if (!avoidAdjacent || distance > 1) {
       ancKey = anc.parentKey;
       continue;
     }
     const ancLowZ = anc.placedTile ? anc.placedTile.baseZ : anc.z;
     const ancHighZ = anc.placedTile ? anc.placedTile.exitZ : anc.z;
     if (
-      Math.abs(ancLowZ - baseZ) <= LAND_STEP ||
-        Math.abs(ancHighZ - baseZ) <= LAND_STEP ||
-        Math.abs(ancLowZ - exitZ) <= LAND_STEP ||
-        Math.abs(ancHighZ - exitZ) <= LAND_STEP
+      Math.abs(ancLowZ - baseZ) <= LAND_STEP_Z ||
+      Math.abs(ancHighZ - baseZ) <= LAND_STEP_Z ||
+      Math.abs(ancLowZ - exitZ) <= LAND_STEP_Z ||
+      Math.abs(ancHighZ - exitZ) <= LAND_STEP_Z
     ) {
       return true;
     }
@@ -191,8 +182,11 @@ function overlapsBlockedZ(
 const RAMP_TERRAIN = [12, 9, 3, 6] as const;
 
 function pathTop(tile: NonNullable<ReturnType<TileGrid["get"]>>): number {
-  return tile.pathZ + CLEARANCE_Z + (tile.pathSlopeDir === null ? 0 : LAND_STEP);
+  return tile.pathZ + CLEARANCE_Z + (tile.pathSlopeDir === null ? 0 : LAND_STEP_Z);
 }
+
+/** `kFootpathMaxHeight` in OpenRCT2. */
+const MAX_PATH_Z = 248 * HEIGHT_UNIT_Z;
 
 export function canSupportPathAt(
   grid: TileGrid,
@@ -211,11 +205,11 @@ export function canSupportPathAt(
   const tile = grid.get(tx, ty);
   if (!tile) return false;
   if (blockedTiles?.has(`${tx},${ty}`)) return false;
-  if (tile.isParkEntrance || baseZ > 248 * 8) return false;
+  if (tile.isParkEntrance || baseZ > MAX_PATH_Z) return false;
 
   const sloped = uphillDir !== null;
   const pathLowZ = baseZ;
-  const pathHighZ = baseZ + (sloped ? CLEARANCE_Z + LAND_STEP : CLEARANCE_Z);
+  const pathHighZ = baseZ + (sloped ? CLEARANCE_Z + LAND_STEP_Z : CLEARANCE_Z);
   if (!grid.permits(tile, pathLowZ, pathHighZ)) return false;
   const buried = pathHighZ <= tile.surfaceZ;
   if (!buried && (tile.hasEntrance || tile.hasScenery)) return false;
@@ -233,11 +227,11 @@ export function canSupportPathAt(
   }
 
   // Only the first ramp out of a boat station can touch the water surface.
-  const waterClearance = tile.waterHeight > 0 ? tile.waterHeight + (dockRamp ? 0 : LAND_STEP) : 0;
+  const waterClearance = tile.waterHeight > 0 ? tile.waterHeight + (dockRamp ? 0 : LAND_STEP_Z) : 0;
   const followsTerrain = sloped && tile.slope === RAMP_TERRAIN[uphillDir];
   const floor = Math.max(followsTerrain ? tile.surfaceZ : groundTopZ(tile), waterClearance);
   if (terrainBand(tile, baseZ, pathHighZ, floor) === "blocked") return false;
-  const maxTileZ = sloped ? baseZ + LAND_STEP : baseZ;
+  const maxTileZ = sloped ? baseZ + LAND_STEP_Z : baseZ;
   if (maxTileZ - Math.max(tile.surfaceZ, tile.waterHeight) > maxHeightAboveSurface) return false;
 
   // Forbid any regular path bordering an existing queue tile, and forbid queues bordering another queue.
@@ -275,7 +269,7 @@ export function findQueue(
     ? { ...first, baseZ: start.z, exitZ: start.z, slopeType: 0, slopeDirection: 0 }
     : first];
   const paths = grid.getReachablePathTiles().filter(p =>
-    grid.permits(p, p.pathZ, pathTop(p)) && Math.abs(p.pathZ - goalZ) <= LAND_STEP && Math.abs(p.x - start.x) + Math.abs(p.y - start.y) <= target + 1);
+    grid.permits(p, p.pathZ, pathTop(p)) && Math.abs(p.pathZ - goalZ) <= LAND_STEP_Z && manhattan(p, start) <= target + 1);
   if (!paths.length) return direct;
   let best: PlannedPathTile[] = direct;
   let budget = 320;
@@ -313,15 +307,15 @@ export function findQueue(
       let distance = Infinity;
       for (const p of paths) distance = Math.min(distance, Math.abs(p.x - x) + Math.abs(p.y - y));
       if (distance > remaining) continue;
-      const step = Math.sign(goalZ - z) * LAND_STEP;
+      const step = Math.sign(goalZ - z) * LAND_STEP_Z;
       const rises = step ? [0, step] : [0];
-      if (allowBridge && step <= 0) rises.push(LAND_STEP);
-      if (allowBridge && step >= 0) rises.push(-LAND_STEP);
+      if (allowBridge && step <= 0) rises.push(LAND_STEP_Z);
+      if (allowBridge && step >= 0) rises.push(-LAND_STEP_Z);
       for (const dz of rises) {
         const exitZ = z + dz;
         const baseZ = Math.min(z, exitZ);
         const up = dz === 0 ? null : dz > 0 ? dir : reverseDir(dir);
-        if (Math.abs(exitZ - goalZ) > (remaining - 1) * LAND_STEP) continue;
+        if (Math.abs(exitZ - goalZ) > (remaining - 1) * LAND_STEP_Z) continue;
         if (!canSupportPathAt(grid, x, y, baseZ, exitZ, up, true, height, true,
             options.blockedTiles, options.blockedZIntervals)) continue;
         const tile: PlannedPathTile = { x, y, baseZ, exitZ, slopeType: dz ? 1 : 0,
@@ -350,9 +344,9 @@ export function findQueue(
     allowBridge = true;
     budget = 600;
     if (start.fromDir !== undefined && !options.requireFlatStart &&
-        canSupportPathAt(grid, start.x, start.y, start.z, start.z + LAND_STEP, start.fromDir,
+        canSupportPathAt(grid, start.x, start.y, start.z, start.z + LAND_STEP_Z, start.fromDir,
           true, height, true, options.blockedTiles, options.blockedZIntervals)) {
-      route[0] = { ...first, baseZ: start.z, exitZ: start.z + LAND_STEP,
+      route[0] = { ...first, baseZ: start.z, exitZ: start.z + LAND_STEP_Z,
         slopeType: 1, slopeDirection: start.fromDir };
       extend(start.fromDir);
     }
@@ -367,8 +361,8 @@ export function findQueue(
 function pathTransitions(z: number, dir: number, flatCost: number) {
   return [
     { baseZ: z, exitZ: z, slopeType: 0, slopeDirection: 0, stepCost: flatCost },
-    { baseZ: z, exitZ: z + LAND_STEP, slopeType: 1, slopeDirection: dir, stepCost: 2.2 },
-    { baseZ: z - LAND_STEP, exitZ: z - LAND_STEP, slopeType: 1, slopeDirection: reverseDir(dir), stepCost: 2.2 },
+    { baseZ: z, exitZ: z + LAND_STEP_Z, slopeType: 1, slopeDirection: dir, stepCost: 2.2 },
+    { baseZ: z - LAND_STEP_Z, exitZ: z - LAND_STEP_Z, slopeType: 1, slopeDirection: reverseDir(dir), stepCost: 2.2 },
   ] as const;
 }
 
@@ -391,7 +385,7 @@ function startNodes(grid: TileGrid, start: PathEndpoint, options: PathPlanOption
       return null;
     }
     if (!startTile.pathIsQueue && options.connectToAnyExistingPath) {
-      if (!reachableSet.has(`${start.x},${start.y},${startTile.pathZ}`)) {
+      if (!reachableSet.has(deckKey({ x: start.x, y: start.y, pathZ: startTile.pathZ }))) {
         return null;
       }
       const connectsFromHut = options.requireFlatStart
@@ -471,15 +465,15 @@ export function findPath(
 
   const existingPaths = options.connectToAnyExistingPath ? grid.getReachablePathTiles().filter(p =>
     p.owned || grid.permits(p, p.pathZ, pathTop(p))) : [];
-  const reachableSet = new Set(existingPaths.map(p => `${p.x},${p.y},${p.pathZ}`));
+  const reachableSet = new Set(existingPaths.map(deckKey));
   const heuristicTargets = targets.length > 0 ? targets : existingPaths.map((p) => ({ x: p.x, y: p.y, z: p.pathZ }));
   if (heuristicTargets.length === 0) {
     return null;
   }
 
   if (start.fromDir !== undefined) {
-    const startDelta = DIR_DELTAS.find((d) => d.dir === (start.fromDir! & 3));
-    if (startDelta && grid.hasWallBetween(start.x - startDelta.dx, start.y - startDelta.dy, start.fromDir, start.z)) {
+    const { dx, dy } = dirDelta(start.fromDir);
+    if (grid.hasWallBetween(start.x - dx, start.y - dy, start.fromDir, start.z)) {
       return null;
     }
   }
@@ -533,9 +527,8 @@ export function findPath(
       if (!nb) continue;
 
       if (nb.hasPath) {
-        const decks = nb.upperPaths?.length ? [nb, ...nb.upperPaths] : [nb];
-        if (options.connectToAnyExistingPath && decks.some(layer =>
-            reachableSet.has(`${nx},${ny},${layer.pathZ}`) &&
+        if (options.connectToAnyExistingPath && pathLayers(nb).some(layer =>
+            reachableSet.has(deckKey({ x: nx, y: ny, pathZ: layer.pathZ })) &&
             canConnectToExistingPath(layer, current.z, dir))) {
           return reconstructPath(nodes, current);
         }

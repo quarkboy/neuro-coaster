@@ -1,8 +1,9 @@
-import { DIR_DELTAS, LAND_STEP_Z as LAND_STEP } from "@neuro-coaster/protocol";
-import type { TileGrid } from "../world/tile-grid.ts";
+import { DIR_DELTAS, LAND_STEP_Z, manhattan } from "@neuro-coaster/protocol";
+import { pathEdgeZ, type TileGrid } from "../world/tile-grid.ts";
 import type { PathEndpoint, PathPlanOptions } from "./pathfinder.ts";
 
-export const DEFAULT_PATH_HEIGHT = 64;
+/** How far above land or water paths are planned unless a job asks for more. */
+export const DEFAULT_PATH_HEIGHT = 4 * LAND_STEP_Z;
 
 // The reachable path list is replaced when the grid changes. Share one
 // horizontal distance field across site searches against the same map.
@@ -24,7 +25,7 @@ export function distancesToPaths(grid: TileGrid): Int32Array {
       if (distances[index] !== -1 || grid.hasWallBetween(t.x, t.y, dir)) continue;
       if (t.hasPath) {
         if (t.pathSlopeDir !== null && (dir & 1) !== (t.pathSlopeDir & 1)) continue;
-        const z = t.pathZ + (dir === t.pathSlopeDir ? LAND_STEP : 0);
+        const z = pathEdgeZ(t, dir);
         if (z < next.surfaceZ || z > Math.max(next.surfaceZ, next.waterHeight) + DEFAULT_PATH_HEIGHT) continue;
       }
       distances[index] = distances[t.y * grid.width + t.x]! + 1;
@@ -53,7 +54,7 @@ export function pathHeuristic(grid: TileGrid, start: PathEndpoint, heuristicTarg
     }
     let best = Infinity;
     for (const t of heuristicTargets) {
-      const dist = Math.abs(t.x - x) + Math.abs(t.y - y) + Math.abs(t.z - z) / LAND_STEP;
+      const dist = manhattan(t, { x, y }) + Math.abs(t.z - z) / LAND_STEP_Z;
       if (dist < best) best = dist;
     }
     return best;

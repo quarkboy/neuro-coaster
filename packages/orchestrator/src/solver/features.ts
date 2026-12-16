@@ -36,7 +36,7 @@ function featureTiles(origin: TileXY, obj: LoadedObjectSummary, direction: numbe
 }
 
 /** Which of an object's colours can be chosen. */
-export function featurePaint(o: LoadedObjectSummary) {
+function featurePaint(o: LoadedObjectSummary) {
   const flags = o.flags ?? 0;
   if (o.type === "banner") return { primary: !!(flags & 1), secondary: false, tertiary: false };
   if (o.type === "wall") {

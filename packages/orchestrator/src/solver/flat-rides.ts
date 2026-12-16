@@ -1,8 +1,14 @@
 import {
+  CLEARANCE_Z,
   DIR_DELTAS,
+  LAND_STEP_Z,
+  MAX_HUT_HEIGHT_Z,
+  RIDE_ENTRANCE_HEIGHT_Z,
   RideStatus,
   RideType,
   TrackElemType,
+  manhattan,
+  pointKey,
   reverseDir,
   tileKey,
   tileToWorld,
@@ -15,13 +21,13 @@ import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
 import { configureStep, type BuildPlan, type BuildStep } from "./build-plan.ts";
 import { findCandidateSites, type CandidateSite, type RelativeTileOffset } from "./footprints.ts";
 import {
-  distancesToPaths,
   findPath,
   findQueue,
   pathToSimulatedSteps,
   type FootpathStyleConfig,
   type PlannedPathTile,
 } from "./pathfinder.ts";
+import { distancesToPaths } from "./path-scoring.ts";
 import { queuePenalty, queueTarget, rankQueueSites } from "./queue-length.ts";
 import { hutDoorstep, hutStep, pathSteps } from "./track-steps.ts";
 
@@ -133,9 +139,6 @@ export const FLAT_RIDE_SPECS: Record<number, FlatRideSpec> = {
   [RideType.MAGIC_CARPET]: ride(T.FLAT_TRACK_1X4_A, MASK_1X4_CENTERED, 20, SIDES_1X4_A),
 };
 
-/** Maximum height a ride base or hut may sit above the land beneath it. */
-const MAX_SUPPORT_HEIGHT = 64;
-
 interface HutSpot extends TileXY {
   /** Direction pointing from the hut tile into the ride. */
   direction: number;
@@ -174,7 +177,7 @@ function findEntranceExitPairs(
   origin: TileXY,
   hutSides?: Record<string, number>,
 ): HutPair[] {
-  const fpSet = new Set(footprint.map((t) => tileKey(t.x, t.y)));
+  const fpSet = new Set(footprint.map((t) => pointKey(t)));
   const spots: HutSpot[] = [];
   const seen = new Set<string>();
 
@@ -188,7 +191,7 @@ function findEntranceExitPairs(
       if (grid.hasWallBetween(t.x, t.y, dir) || grid.hasWallBetween(nx, ny, dir)) continue;
       if (!grid.isClearForDeck(nx, ny, true)) continue;
       const tile = grid.get(nx, ny);
-      if (!tile || effectiveGroundZ(tile) > baseZ || baseZ - tile.surfaceZ > MAX_SUPPORT_HEIGHT) continue;
+      if (!tile || effectiveGroundZ(tile) > baseZ || baseZ - tile.surfaceZ > MAX_HUT_HEIGHT_Z) continue;
       seen.add(key);
       spots.push({ x: nx, y: ny, direction: reverseDir(dir) });
     }
@@ -199,7 +202,7 @@ function findEntranceExitPairs(
   for (let i = 0; i < spots.length; i++) {
     for (let j = 0; j < spots.length; j++) {
       if (i === j) continue;
-      const dist = Math.abs(spots[i].x - spots[j].x) + Math.abs(spots[i].y - spots[j].y);
+      const dist = manhattan(spots[i], spots[j]);
       (dist >= 2 ? separated : adjacent).push({ entrance: spots[i], exit: spots[j] });
     }
   }
@@ -218,11 +221,7 @@ function findEntranceExitPairs(
 }
 
 function blockedSet(...groups: TileXY[][]): Set<string> {
-  const s = new Set<string>();
-  for (const g of groups) {
-    for (const t of g) s.add(tileKey(t.x, t.y));
-  }
-  return s;
+  return new Set(groups.flat().map(pointKey));
 }
 
 /**
@@ -250,20 +249,20 @@ export function planFlatRideOrStallAtSite(
   }
 
   const candidateZs: number[] = [];
-  if (maxEffGroundZ - minGroundZ <= MAX_SUPPORT_HEIGHT) {
+  if (maxEffGroundZ - minGroundZ <= MAX_HUT_HEIGHT_Z) {
     candidateZs.push(maxEffGroundZ);
   }
   const nearZ = site.nearestPathZ;
   if (
     nearZ !== undefined &&
     nearZ > maxEffGroundZ &&
-    nearZ <= maxEffGroundZ + 48 &&
-    nearZ - minGroundZ <= MAX_SUPPORT_HEIGHT
+    nearZ <= maxEffGroundZ + 3 * LAND_STEP_Z &&
+    nearZ - minGroundZ <= MAX_HUT_HEIGHT_Z
   ) {
     candidateZs.push(nearZ);
   }
-  const stepUpZ = maxEffGroundZ + 16;
-  if (stepUpZ - minGroundZ <= MAX_SUPPORT_HEIGHT) {
+  const stepUpZ = maxEffGroundZ + LAND_STEP_Z;
+  if (stepUpZ - minGroundZ <= MAX_HUT_HEIGHT_Z) {
     candidateZs.push(stepUpZ);
   }
 
@@ -278,12 +277,12 @@ export function planFlatRideOrStallAtSite(
 
   const reachable = spec.needsEntranceExit
     ? null
-    : new Set(grid.getReachablePathTiles().map((p) => tileKey(p.x, p.y)));
+    : new Set(grid.getReachablePathTiles().map(pointKey));
 
   for (const z of zLevels) {
     if (site.tiles.some(p => {
       const tile = grid.get(p.x, p.y)!;
-      return tile.waterHeight ? !grid.isZRangeFree(p.x, p.y, z, z + 32) : !grid.permits(tile, z, z + 32);
+      return tile.waterHeight ? !grid.isZRangeFree(p.x, p.y, z, z + CLEARANCE_Z) : !grid.permits(tile, z, z + CLEARANCE_Z);
     })) continue;
     if (!spec.needsEntranceExit) {
       const stallPlan = planStallFacing(grid, site, z, reachable!);
@@ -296,7 +295,7 @@ export function planFlatRideOrStallAtSite(
     let viable = 0;
     let bestPenalty = Infinity;
     for (const pair of findEntranceExitPairs(grid, site.tiles, z, site, spec.hutSides)) {
-      if ([pair.entrance, pair.exit].some(p => !grid.permits(grid.get(p.x, p.y)!, z, z + 56))) continue;
+      if ([pair.entrance, pair.exit].some(p => !grid.permits(grid.get(p.x, p.y)!, z, z + RIDE_ENTRANCE_HEIGHT_Z))) continue;
       const qStart = hutDoorstep({ ...pair.entrance, z });
       const eStart = hutDoorstep({ ...pair.exit, z });
 
@@ -344,7 +343,7 @@ function planStallFacing(
       !p.pathIsQueue &&
       p.pathSlopeDir === null &&
       p.pathZ === z &&
-      reachable.has(tileKey(p.x, p.y)) &&
+      reachable.has(pointKey(p)) &&
       !grid.hasWallBetween(site.x, site.y, dir)
     ) {
       return { baseZ: z, stallDir: dir, chosenPair: null, planExit: [], planQueue: [] };
@@ -352,7 +351,7 @@ function planStallFacing(
   }
 
   // Otherwise lay a connector from the stall front to the network.
-  const blocked = new Set<string>([tileKey(site.x, site.y)]);
+  const blocked = new Set<string>([pointKey(site)]);
   for (const { dx, dy, dir } of DIR_DELTAS) {
     if (grid.hasWallBetween(site.x, site.y, dir)) continue;
     const path = findPath(grid, { x: site.x + dx, y: site.y + dy, z, fromDir: dir }, [], {
@@ -406,10 +405,9 @@ function flatRideBuildPlan(
   ];
   const huts: TileXY[] = [];
   if (plan.chosenPair) {
-    // Huts sit at the ride's own height, which is what the cursor has to aim at.
     const { entrance, exit } = plan.chosenPair;
     steps.push(hutStep({ ...entrance, z: plan.baseZ }, 0, false), hutStep({ ...exit, z: plan.baseZ }, 0, true));
-    huts.push(plan.chosenPair.entrance, plan.chosenPair.exit);
+    huts.push(entrance, exit);
   }
   steps.push(...pathSteps(plan.planExit, pathStyle), ...pathSteps(plan.planQueue, pathStyle));
   steps.push(
@@ -426,8 +424,7 @@ function flatRideBuildPlan(
     footprint: [
       ...site.tiles,
       ...huts,
-      ...plan.planExit.map((p) => ({ x: p.x, y: p.y })),
-      ...plan.planQueue.map((p) => ({ x: p.x, y: p.y })),
+      ...[...plan.planExit, ...plan.planQueue].map(({ x, y }) => ({ x, y })),
     ],
     ride: { rideType: item.rideType, rideObject: item.objectIndex },
     steps,
@@ -475,7 +472,7 @@ function* unrankedFlatRideSites(
   const common = {
     tileMask: spec.tileMask,
     allowDeck: true,
-    maxRelief: MAX_SUPPORT_HEIGHT,
+    maxRelief: MAX_HUT_HEIGHT_Z,
     existingRides: ctx.existingRides,
     rideType: item.rideType,
     heatCells: ctx.heatCells,
@@ -483,30 +480,13 @@ function* unrankedFlatRideSites(
     minSpacing: spec.needsEntranceExit ? 4 : 2,
   };
   const seen = new Set<string>();
-  const passes: Array<{ flat: boolean; sites: () => CandidateSite[] }> = [
-    {
-      flat: true,
-      sites: () =>
-        findCandidateSites(grid, {
-          ...common,
-          maxPathDistance: spec.needsEntranceExit ? 12 : 6,
-          requireFlat: true,
-        }),
-    },
-    {
-      flat: false,
-      sites: () =>
-        findCandidateSites(grid, {
-          ...common,
-          maxPathDistance: spec.needsEntranceExit ? 14 : 8,
-          requireFlat: false,
-        }),
-    },
-  ];
+  const passes = spec.needsEntranceExit
+    ? [{ requireFlat: true, maxPathDistance: 12 }, { requireFlat: false, maxPathDistance: 14 }]
+    : [{ requireFlat: true, maxPathDistance: 6 }, { requireFlat: false, maxPathDistance: 8 }];
 
   for (const pass of passes) {
-    for (const site of pass.sites()) {
-      const key = tileKey(site.x, site.y);
+    for (const site of findCandidateSites(grid, { ...common, ...pass })) {
+      const key = pointKey(site);
       if (seen.has(key)) continue;
       seen.add(key);
       const sitePlan = planFlatRideOrStallAtSite(grid, site, item);
@@ -514,7 +494,7 @@ function* unrankedFlatRideSites(
       yield {
         site,
         plan: flatRideBuildPlan(site, item, sitePlan, pathStyle),
-        elevated: !pass.flat || sitePlan.baseZ > site.baseZ,
+        elevated: !pass.requireFlat || sitePlan.baseZ > site.baseZ,
       };
     }
   }

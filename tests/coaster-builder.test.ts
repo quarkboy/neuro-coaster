@@ -417,7 +417,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     // Verify exported .td6 file parses cleanly
     const expectedTd6 = path.join(tracksOutDir, "Neuro_Express.td6");
     assert.equal(fs.existsSync(expectedTd6), true, `Expected exported .td6 at ${expectedTd6}`);
-    const parsedTd6 = parseTd6(fs.readFileSync(expectedTd6), "Neuro Express", expectedTd6);
+    const parsedTd6 = parseTd6(fs.readFileSync(expectedTd6), "Neuro Express");
     assert.ok(parsedTd6.trackElements.length >= 10);
 
     // 9. Quick scrap_coaster live check
