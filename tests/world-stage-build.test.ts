@@ -24,7 +24,7 @@ import { formatInspectReport, formatParkBrief } from "../packages/orchestrator/s
 import { makeStubWorld, StubDirectorEngine } from "./helpers/stub-engine.ts";
 import { makeGrid } from "./helpers/offline-world.ts";
 import { executeBuildPlan } from "../packages/orchestrator/src/director/build-executor.ts";
-import type { BuildPlan, BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
+import { optionalStep, type BuildPlan, type BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { HeadlessStage, type StagedBuild } from "../packages/orchestrator/src/stage/stage.ts";
 import { ViewportStage } from "../packages/orchestrator/src/stage/viewport-stage.ts";
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
@@ -491,6 +491,18 @@ test("construction suppresses only the new ride's maintenance advice until the b
   assert.equal((await engine.refreshWorld()).constructionRideId, undefined, "rollback releases the ride ID");
 });
 
+test("a design setting the ride refuses does not undo the build", async () => {
+  for (const instant of [true, false]) {
+    const game = new FakeEngineClient();
+    game.allowExecute = c => c.action !== "ridesetsetting";
+    const plan = samplePlan();
+    plan.steps.splice(-2, 0, optionalStep("ridesetsetting", { setting: 8, value: 31 }));
+    const result = await executeBuildPlan(game.client, plan, Object.assign(new HeadlessStage(), { instant }));
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(game.executed.slice(-2).map(c => c.action), ["ridesetprice", "ridesetstatus"]);
+  }
+});
+
 test("a late name collision keeps the generated name and still prices and opens the ride", async () => {
   for (const instant of [true, false]) {
     const game = new FakeEngineClient();
@@ -499,7 +511,7 @@ test("a late name collision keeps the generated name and still prices and opens 
     ] as Awaited<ReturnType<IpcClient["getRides"]>>;
     game.allowExecute = c => c.action !== "ridesetname";
     const plan = samplePlan();
-    plan.steps.splice(-2, 0, { kind: "configure", usesRide: true, call: { action: "ridesetname", args: { name: "Cobra" } } });
+    plan.steps.splice(-2, 0, { kind: "configure", usesRide: true, optional: true, call: { action: "ridesetname", args: { name: "Cobra" } } });
     const stage = Object.assign(new HeadlessStage(), { instant });
     const result = await executeBuildPlan(game.client, plan, stage);
     assert.equal(result.ok, true);
@@ -514,7 +526,7 @@ test("an optional rename failure cannot hide a later failure to open", async () 
   game.client.getRides = async () => [];
   game.allowExecute = c => c.action !== "ridesetname" && c.action !== "ridesetstatus";
   const plan = samplePlan();
-  plan.steps.splice(-2, 0, { kind: "configure", usesRide: true, call: { action: "ridesetname", args: { name: "Cobra" } } });
+  plan.steps.splice(-2, 0, { kind: "configure", usesRide: true, optional: true, call: { action: "ridesetname", args: { name: "Cobra" } } });
   const result = await executeBuildPlan(game.client, plan, new HeadlessStage());
   assert.equal(result.ok, false);
   assert.equal(result.error, "blocked ridesetstatus");

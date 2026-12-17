@@ -31,7 +31,7 @@ import {
   type StationHutSpec,
 } from "./station-sites.ts";
 import type { SiteSearchContext } from "../solver/flat-rides.ts";
-import type { BuildPlan, BuildStep } from "../solver/build-plan.ts";
+import { optionalStep, type BuildPlan, type BuildStep } from "../solver/build-plan.ts";
 import { pathToSimulatedSteps, type FootpathStyleConfig } from "../solver/pathfinder.ts";
 import { hutStep, pathSteps, trackPlaceStep } from "../solver/track-steps.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
@@ -317,7 +317,7 @@ function routeTransportLoop(
     ...pathSteps(p1.queue, pathStyle),
     ...pathSteps(p2.exitPath, pathStyle),
     ...pathSteps(p2.queue, pathStyle),
-    { kind: "configure", call: { action: "ridesetname", args: { name: rideItem.name } }, usesRide: true },
+    optionalStep("ridesetname", { name: rideItem.name }),
     {
       kind: "configure",
       call: { action: "ridesetprice", args: { price: TRANSPORT_DEFAULT_PRICE_TENTHS, isPrimaryPrice: true } },

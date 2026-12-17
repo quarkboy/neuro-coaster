@@ -26,7 +26,7 @@ import {
 import { planDiversion, type Diversion } from "./path-diversion.ts";
 import { boatCanReturn, dockHeight, towerTypes, type CustomRideLayout } from "./custom-rides.ts";
 import { RIGHTS_CLEARANCE_Z, effectiveGroundZ, groundTopZ, type TileGrid } from "../world/tile-grid.ts";
-import { configureStep, type BuildPlan, type BuildStep } from "./build-plan.ts";
+import { configureStep, optionalStep, type BuildPlan, type BuildStep } from "./build-plan.ts";
 import type { SiteSearchContext } from "./flat-rides.ts";
 import { findCandidateSites, type CandidateSite, type RelativeTileOffset } from "./footprints.ts";
 import {
@@ -473,9 +473,20 @@ export function td6BuildPlan(
     );
   }
 
+  if (!generated) {
+    // In the game's order. It also builds on when a setting is out of range for the ride.
+    for (const [setting, value] of [
+      [RideSetSetting.DEPARTURE, td6.departFlags],
+      [RideSetSetting.MIN_WAITING_TIME, td6.minWaitingTime],
+      [RideSetSetting.MAX_WAITING_TIME, td6.maxWaitingTime],
+      [RideSetSetting.LIFT_HILL_SPEED, td6.liftHillSpeed],
+      [RideSetSetting.NUM_CIRCUITS, Math.max(1, td6.numCircuits)],
+    ]) steps.push(optionalStep("ridesetsetting", { setting, value }));
+  }
+
   steps.push(...pathSteps(sitePlan.exitPath, pathStyle), ...pathSteps(sitePlan.queue, pathStyle));
   steps.push(
-    ...(generated ? [] : [configureStep("ridesetname", { name: td6.name })]),
+    ...(generated ? [] : [optionalStep("ridesetname", { name: td6.name })]),
     configureStep("ridesetprice", { price: generated ? 20 : defaultTd6Price(td6), isPrimaryPrice: true }),
     { kind: "open", call: { action: "ridesetstatus", args: { status: RideStatus.OPEN } }, usesRide: true },
   );

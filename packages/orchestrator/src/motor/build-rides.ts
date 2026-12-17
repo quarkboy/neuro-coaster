@@ -194,7 +194,9 @@ export function ridePlacement({ engine, choreographer, worldSight }: BuildTools,
     if (!where || !hutsMatch) throw new UiFlowError("design was placed differently from the plan");
 
     plan.steps.forEach((s, i) => {
-      if (s.kind === "track" || s.kind === "entrance" || s.kind === "exit") receipt.done.add(i);
+      // The game applied the design's own operating settings along with its track.
+      const setting = s.call.action === "ridesetsetting" || s.call.action === "ridesetvehicle";
+      if (setting || s.kind === "track" || s.kind === "entrance" || s.kind === "exit") receipt.done.add(i);
     });
   }
 

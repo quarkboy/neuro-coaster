@@ -45,6 +45,8 @@ export interface BuildStep {
   /** The action to run. When `usesRide` is set the executor fills in `args.ride`. */
   call: EngineActionCall;
   usesRide: boolean;
+  /** The build goes on without it when the game refuses it. */
+  optional?: boolean;
 }
 
 export type BuildPlanKind = "stall" | "flat_ride" | "td6_coaster" | "custom_ride" | "transport_ride" | "path";
@@ -127,7 +129,7 @@ export function withRideOptions(
     }
     if (step.call.action === "ridesetprice") {
       if (!named && opts.name) {
-        steps.push(configureStep("ridesetname", { name: opts.name }));
+        steps.push(optionalStep("ridesetname", { name: opts.name }));
         named = true;
       }
       steps.push(
@@ -153,4 +155,8 @@ export function withRideOptions(
 
 export function configureStep(action: string, args: Record<string, unknown>): BuildStep {
   return { kind: "configure", call: { action, args }, usesRide: true };
+}
+
+export function optionalStep(action: string, args: Record<string, unknown>): BuildStep {
+  return { ...configureStep(action, args), optional: true };
 }

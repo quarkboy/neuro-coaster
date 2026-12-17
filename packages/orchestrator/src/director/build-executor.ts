@@ -177,10 +177,9 @@ export async function runBuildPlan(
       const exec = await client.executeBatch(remaining, true);
       results.push(...exec.results);
       if (exec.completedCount === remaining.length) continue;
-      // A concurrent rename may have taken our choice. Resume after that
-      // optional step, retaining result indices for any later rollback.
-      if (exec.results.length !== exec.completedCount + 1 ||
-          remaining[exec.completedCount]?.action !== "ridesetname") {
+      // Resume after a refused optional step (a concurrent rename may have taken
+      // our name), retaining result indices for any later rollback.
+      if (exec.results.length !== exec.completedCount + 1 || !plan.steps[results.length - 1]?.optional) {
         failure = "engine";
         break;
       }
@@ -200,7 +199,7 @@ export async function runBuildPlan(
           result = (await client.executeBatch([calls[i]], true)).results[0] ?? { ok: false, error: 1, cost: 0 };
         }
         results.push(result);
-        if (!result.ok && calls[i].action !== "ridesetname") {
+        if (!result.ok && !plan.steps[i].optional) {
           failure = "engine";
           break;
         }
@@ -246,7 +245,7 @@ export async function runBuildPlan(
     if (undo.length) await client.executeBatch(undo,false);
   }
   await discardRide();
-  const required = results.filter((_, i) => calls[i]?.action !== "ridesetname");
+  const required = results.filter((_, i) => !plan.steps[i]?.optional);
   return fail(plan, failure, failure === "cancelled" ? "Build cancelled." : describeEngineError(required));
 }
 
