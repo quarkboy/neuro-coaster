@@ -26,6 +26,7 @@ import { headsMatch } from "./draft-history.ts";
 import {
   CUSTOM_STATION_TYPES,
   clearStationGround,
+  countOpenBuildTiles,
   findHutGround,
   hutClearanceSpans,
   hutPairAt,
@@ -362,7 +363,7 @@ export function planSyncedParallelStationSites(
         exit,
         queue: paths.queue,
         exitPath: paths.exitPath,
-        openBuildTiles: aheadClear * 20,
+        openBuildTiles: countOpenBuildTiles(grid, stationTiles[3]!, dir, z),
         nearestPathDist: grid.getReachablePathTiles().reduce((distance, p) =>
           Math.min(distance, Math.abs(p.x - ox) + Math.abs(p.y - oy)), Infinity),
         score: 100 - queuePenalty(paths.queue.length, CUSTOM_COASTER_QUEUE) - paths.exitPath.length * 3,

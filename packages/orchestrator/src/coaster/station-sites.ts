@@ -476,47 +476,36 @@ function hasClearParallelFlank(
   return false;
 }
 
-function countCorridorClearTiles(
-  grid: TileGrid,
-  stationStartTile: TileXY,
-  stationExitTile: TileXY,
-  dir: number,
-  stationZ: number,
-): { corridorTiles: number; aheadClear: number; behindClear: number } {
+/** Open ground in the 17x17 area ahead of a station's exit, which a layout needs room for. */
+export function countOpenBuildTiles(grid: TileGrid, stationExitTile: TileXY, dir: number, stationZ: number): number {
   const fwd = dirDelta(dir);
   const cx = stationExitTile.x + fwd.dx * 6;
   const cy = stationExitTile.y + fwd.dy * 6;
-
-  const clearRun = (from: TileXY, step: 1 | -1, max: number): number => {
-    let clear = 0;
-    while (clear < max) {
-      const tx = from.x + fwd.dx * step * (clear + 1);
-      const ty = from.y + fwd.dy * step * (clear + 1);
-      const t = grid.get(tx, ty);
-      if (!t || !grid.permits(t, stationZ, stationZ + 48) || t.isParkEntrance || t.hasPath || t.hasEntrance ||
-        t.hasTrack || t.hasScenery || effectiveGroundZ(t) > stationZ ||
-        !grid.isZRangeFree(tx, ty, stationZ, stationZ + 48)) break;
-      clear++;
-    }
-    return clear;
-  };
-  const aheadClear = clearRun(stationExitTile, 1, 6);
-  const behindClear = clearRun(stationStartTile, -1, 4);
-
-  let corridorTiles = 0;
+  let open = 0;
   for (let dy = -8; dy <= 8; dy++) {
     for (let dx = -8; dx <= 8; dx++) {
-      const tx = cx + dx;
-      const ty = cy + dy;
-      const t = grid.get(tx, ty);
+      const t = grid.get(cx + dx, cy + dy);
       if (!t || (!t.owned && !t.hasRights) || t.isParkEntrance) continue;
-      if (!t.hasPath && !t.hasTrack && !t.hasEntrance && !t.hasScenery && effectiveGroundZ(t) <= stationZ + 32) {
-        corridorTiles++;
-      }
+      if (!t.hasPath && !t.hasTrack && !t.hasEntrance && !t.hasScenery && effectiveGroundZ(t) <= stationZ + 32) open++;
     }
   }
+  return open;
+}
 
-  return { corridorTiles, aheadClear, behindClear };
+/** How many tiles in a row are clear for track from a station tile on, up to `max`. */
+function clearRunway(grid: TileGrid, from: TileXY, dir: number, stationZ: number, max: number): number {
+  const fwd = dirDelta(dir);
+  let clear = 0;
+  while (clear < max) {
+    const tx = from.x + fwd.dx * (clear + 1);
+    const ty = from.y + fwd.dy * (clear + 1);
+    const t = grid.get(tx, ty);
+    if (!t || !grid.permits(t, stationZ, stationZ + 48) || t.isParkEntrance || t.hasPath || t.hasEntrance ||
+      t.hasTrack || t.hasScenery || effectiveGroundZ(t) > stationZ ||
+      !grid.isZRangeFree(tx, ty, stationZ, stationZ + 48)) break;
+    clear++;
+  }
+  return clear;
 }
 
 /**
@@ -587,14 +576,10 @@ export function planCustomCoasterStationSites(
           const water = grid.get(end.x + k * fwd.dx, end.y + k * fwd.dy)?.waterHeight;
           if (water) runwayZ = Math.max(runwayZ, water + LAND_STEP_Z);
         }
-        const { corridorTiles, aheadClear, behindClear } = countCorridorClearTiles(
-          grid,
-          stationStartTile,
-          exitStationTile,
-          dir,
-          runwayZ,
-        );
-        if (aheadClear < 4 || behindClear < 3 || corridorTiles < MIN_CORRIDOR_CLEAR_TILES) continue;
+        const aheadClear = clearRunway(grid, exitStationTile, dir, runwayZ, 6);
+        if (aheadClear < 4 || clearRunway(grid, stationStartTile, reverseDir(dir), runwayZ, 4) < 3) continue;
+        const corridorTiles = countOpenBuildTiles(grid, exitStationTile, dir, runwayZ);
+        if (corridorTiles < MIN_CORRIDOR_CLEAR_TILES) continue;
 
         const hutOptions: Array<{ entrance: StationHutSpec; exit: StationHutSpec; zOffset: number }> = [];
 

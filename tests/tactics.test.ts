@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  dirDelta,
   RideMode,
   TrackElemType,
   manhattan,
@@ -400,6 +401,14 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
   assert.ok(parallel.length >= 1, "Expected parallel synced station site on unobstructed side");
   assert.equal(worldToTile(parallel[0]!.origin.y), 17);
   assert.equal(parallel[0]!.entrance.y, 18, "Entrance hut must face outward away from partner");
+
+  // The room Neuro is told about is counted on the map.
+  const { origin, stationTiles, openBuildTiles } = parallel[0]!;
+  const { dx, dy } = dirDelta(origin.direction);
+  const end = stationTiles.at(-1)!;
+  grid.applyTiles([7, 8, 9].map(k => ({ ...grid.get(end.x + dx * k, end.y + dy * k)!, hasTrack: true })));
+  const [crowded] = planSyncedParallelStationSites(grid, rideItem, makeOfflineSpec([...segs.keys()]), originA, segs);
+  assert.equal(crowded!.openBuildTiles, openBuildTiles - 3);
 });
 
 test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel dueling coasters", async () => {
