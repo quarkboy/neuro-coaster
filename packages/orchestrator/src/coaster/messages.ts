@@ -117,7 +117,7 @@ export const draftMessages = {
     ratings: RideRatingTuple | undefined;
     colorTheme?: string;
     syncedWith?: string;
-    /** The exported design's file name, or why the export was skipped; absent when none was asked for. */
+    /** The saved design's name, or why the export was skipped; absent when none was asked for. */
     td6?: { savedAs: string } | { skipped: string };
   }) => {
     const statusWord = f.opened ? "opened" : "placed in test mode";
@@ -128,7 +128,7 @@ export const draftMessages = {
     const td6Note = !f.td6
       ? ""
       : "savedAs" in f.td6
-        ? ` Saved design to ${f.td6.savedAs}.`
+        ? ` Saved as "${f.td6.savedAs}" in the prebuilt_coaster list.`
         : ` (.td6 export skipped: ${f.td6.skipped})`;
     return `Finished & ${statusWord} custom coaster "${f.name}" (#${f.rideId})${ratingNote}${themeNote}.${syncNote}${td6Note}`;
   },

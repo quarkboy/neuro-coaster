@@ -96,14 +96,14 @@ export class LiveDirectorEngine implements DirectorEngine {
       client,
       world,
       stage,
-      catalog: new EngineCatalog(client, options.tracksDir),
+      catalog: new EngineCatalog(client, options.tracksDir, options.savedTracksDir),
       work: this.work,
       scenes: new SceneRunner(client, stage),
       ...(options.agentId ? { agentId: options.agentId } : {}),
       ...(options.agentName ? { agentName: options.agentName } : {}),
     };
     this.menuReservationId = `menu:${options.agentId ?? "default"}`;
-    this.coaster = new CoasterDrafts(this.ctx, options.savedTracksDir);
+    this.coaster = new CoasterDrafts(this.ctx);
   }
 
   maintainPatrols() {

@@ -220,7 +220,7 @@ Each is a pure function of a `TileGrid` plus catalog data. None touches the game
 | `engine.ts` | The `DirectorEngine` interface and its shared types. |
 | `live-engine.ts` | `LiveDirectorEngine`: a facade. It builds the `LiveContext`, holds the placement-menu stage hold and the `CoasterDrafts`, and delegates every method. |
 | `live/context.ts` | `LiveContext` (client, world, stage, catalog, scenes) and `SceneRunner`: `scene()` holds the stage and settles it; `act()` runs management calls through the motor where it can. |
-| `live/catalog.ts` | `EngineCatalog`: loaded objects, track segments, path style, TD6 designs, coaster specs. Cached. |
+| `live/catalog.ts` | `EngineCatalog`: loaded objects, track segments, path style, coaster specs (cached), and the shipped and saved TD6 designs. |
 | `live/proposals.ts` | `PROPOSERS`, one entry per `BuildCategory` (`list`, `propose`); `makeProposal`; the tagged `ProposalPayload`. |
 | `live/commit.ts` | `commitBuildPlan`, plus `currentStationSite` and `stationPlacementFailure` for coaster stations. All replanning lives here. |
 | `live/coaster-drafts.ts` | `CoasterDrafts`: the one open `CoasterDraftSession`, its stage hold, and its results as engine feedback. |

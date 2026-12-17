@@ -116,7 +116,7 @@ These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct
 | `coaster_capabilities` | `{}` | `{ available, version?, reason? }` | `reason` is `"unpatched"` when running on a stock binary. |
 | `coaster_ride_spec` | `{ rideType, rideObject? }` | `{ spec }` | Supported `TrackElemType` IDs, `RideMode`s, lift speeds, car limits, height limits and capability flags. Optional `supportPrice` is tenths per support level. Optional `construction` maps track type to a list beginning with base price in tenths followed by each sequence’s clearance in world Z units. |
 | `coaster_simulate` | `CoasterSimRequest` | `CoasterSimResult` | Runs an isolated scratch `GameState_t` physics simulation (with optional terrain copy and `excludeRideId` stripping) plus `RideRating::UpdateRide` on closed circuits, returning aggregate + per-piece telemetry without mutating live park state. Optional `requirementsMet` checks ride-specific minimum rating requirements on the measured track, including open drafts. Older builds omit it. |
-| `coaster_export_td6` | `{ rideId, filePath }` | `{ ok, error? }` | Exports a live ride in the park to a `.td6` track design file via `T6Exporter`. |
+| `coaster_export_td6` | `{ rideId, filePath }` | `{ ok, error? }` | Exports a live ride in the park to a `.td6` track design file via `T6Exporter` and refreshes the game's design list. |
 
 ---
 

@@ -26,16 +26,14 @@ const NO_DRAFT: CoasterDraftFeedback = { ok: false, message: buildMessages.noDra
  */
 export class CoasterDrafts {
   private readonly ctx: LiveContext;
-  private readonly savedTracksDir: string | undefined;
   private readonly draftReservationId: string;
   private draft: CoasterDraftSession | null = null;
   private hasDraftReservation = false;
   /** Keeps the auto-camera off the draft for as long as it is open. */
   private releaseHold: (() => void) | null = null;
 
-  constructor(ctx: LiveContext, savedTracksDir?: string) {
+  constructor(ctx: LiveContext) {
     this.ctx = ctx;
-    this.savedTracksDir = savedTracksDir;
     this.draftReservationId = `draft:${ctx.agentId ?? "default"}`;
   }
 
@@ -156,10 +154,14 @@ export class CoasterDrafts {
     chaosEnabled?: boolean;
   }): Promise<CoasterDraftFeedback> {
     if (!this.draft) return NO_DRAFT;
+    const { saveTd6, ...finish } = opts;
     const { ctx } = this;
     const release = ctx.stage.hold("coaster finish");
     try {
-      const res = await this.draft.finish({ ...opts, savedTracksDir: this.savedTracksDir });
+      const res = await this.draft.finish({
+        ...finish,
+        ...(saveTd6 ? { designPath: (name) => ctx.catalog.newDesignPath(name) } : {}),
+      });
       if (!res.ok) return res;
       this.close();
       markAction("confirmed");

@@ -5,7 +5,6 @@ import {
   type CoasterModeName, type CoasterTuneOptions,
 } from "./operating-modes.ts";
 export type { CoasterModeName, CoasterTuneOptions } from "./operating-modes.ts";
-import fs from "node:fs";
 import path from "node:path";
 import {
   isStationLaunchMode,
@@ -113,8 +112,8 @@ interface FinishCoasterOptions {
   priceTenths?: number;
   colorTheme?: ColorTheme;
   openImmediately: boolean;
-  saveTd6?: boolean;
-  savedTracksDir?: string;
+  /** Given when the ride is to be saved as a track design: the file for a ride of this name. */
+  designPath?: (rideName: string) => string | undefined;
   chaosEnabled?: boolean;
 }
 
@@ -170,14 +169,6 @@ const DEFAULT_LAUNCH_OPTION = 22;
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
-}
-
-function slugifyFilename(name: string): string {
-  const cleaned = name
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return cleaned.length > 0 ? cleaned.slice(0, 40) : "NeuroCustomCoaster";
 }
 
 /**
@@ -1180,11 +1171,10 @@ export class CoasterDraftSession {
     }
 
     let td6: { savedAs: string } | { skipped: string } | undefined;
-    if (opts.saveTd6 && opts.savedTracksDir) {
-      fs.mkdirSync(opts.savedTracksDir, { recursive: true });
-      const target = path.join(opts.savedTracksDir, `${slugifyFilename(finishName)}.td6`);
+    const target = opts.designPath?.(finishName);
+    if (target) {
       const exp = await this.deps.client.coasterExportTd6({ rideId: this.rideId, filePath: target });
-      td6 = exp.ok ? { savedAs: path.basename(target) } : { skipped: exp.error ?? "unknown error" };
+      td6 = exp.ok ? { savedAs: path.basename(target, ".td6") } : { skipped: exp.error ?? "unknown error" };
     }
 
     await this.deps.stage.setHighlight([]);

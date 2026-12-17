@@ -1,6 +1,9 @@
 import { briefState } from "../packages/orchestrator/src/director/brief.ts";
 import { formatParkBrief } from "../packages/orchestrator/src/director/presenter.ts";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { makeStubWorld, makeStubCoasterDraft } from "./helpers/stub-engine.ts";
 import { CoasterTestWatch, siteRecovery } from "../packages/orchestrator/src/director/scenario.ts";
@@ -68,9 +71,9 @@ test("saved coaster numbers survive interleaving research, removals and relistin
   const design = (rideType: number, name: string) => ({
     rideType, name, vehicleObjectId: "", trackElements: [{}], excitement: 610, spaceRequiredX: 8, spaceRequiredY: 6,
   });
-  catalog.load = async () => ({ td6Designs: [
+  catalog.designs = () => [
     design(2, "New"), design(1, "Cobra"), design(3, "Roadworks"), design(1, "Other"),
-  ] } as never);
+  ] as never;
   const w = park();
   const original = w.research.inventedRides[0]!;
   w.research.inventedRides.push({ ...original, category: "gentle", rideType: 3, objectIndex: 8 });
@@ -81,6 +84,30 @@ test("saved coaster numbers survive interleaving research, removals and relistin
   assert.deepEqual(await list(), [[1, "Cobra"], [2, "Other"], [3, "New"]]);
   w.research.inventedRides.splice(1, 1);
   assert.deepEqual(await list(), [[3, "New"]]);
+});
+
+test("a new design never replaces a saved one or shares a name with a shipped one", async () => {
+  const { EngineCatalog } = await import("../packages/orchestrator/src/director/live/catalog.ts");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nc-designs-"));
+  try {
+    const stock = path.join(root, "Tracks"), saved = path.join(root, "track");
+    fs.mkdirSync(stock);
+    fs.writeFileSync(path.join(stock, "Goliath.1.TD6"), "");
+    const catalog = new EngineCatalog({} as never, stock, saved);
+    const save = (name: string) => {
+      const file = catalog.newDesignPath(name)!;
+      fs.writeFileSync(file, "");
+      return path.relative(saved, file);
+    };
+    assert.equal(save("Neuro's  Revenge!"), "Neuro's Revenge.td6");
+    assert.equal(save("neuro's revenge"), "neuro's revenge 2.td6");
+    assert.equal(save("Goliath"), "Goliath 2.td6");
+    assert.equal(save("../.."), "Neuro Coaster.td6");
+    assert.deepEqual(catalog.designs(), [], "unreadable files are left out");
+    assert.equal(new EngineCatalog({} as never, stock).newDesignPath("Any"), undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("support heights and prices include each sequence, including a low valley under a continuation", async () => {

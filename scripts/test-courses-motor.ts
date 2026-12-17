@@ -1,9 +1,55 @@
 import assert from "node:assert/strict";
-import { RideMode, RideType, worldToTile } from "@neuro-coaster/protocol";
-import { withMotorSession } from "../tests/helpers/motor-session.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { RideMode, RideSetSetting, RideType, worldToTile } from "@neuro-coaster/protocol";
+import { withMotorSession, type MotorTestSession } from "../tests/helpers/motor-session.ts";
+import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { formatDollars } from "../packages/orchestrator/src/director/currency.ts";
 import { freshGrid, released, requireNative } from "../tests/helpers/motor-checks.ts";
+import { parseTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { payloadOf } from "../packages/orchestrator/src/director/live/proposals.ts";
+
+/**
+ * Saves a built ride with changed settings and builds the save again. The game
+ * was not restarted, so its list must have picked the file up, and it applies
+ * the settings itself: nothing may be clicked or sent for them afterwards.
+ */
+async function rebuildFromSave(session: MotorTestSession, rideId: number): Promise<void> {
+  const { client, engine, motor, savedTracksDir } = session;
+  const { DEPARTURE, MIN_WAITING_TIME, MAX_WAITING_TIME } = RideSetSetting;
+  // `requireNative` guards this session's client; preparing the save is not part of the check.
+  const changed = await IpcClient.prototype.executeBatch.call(client, [[DEPARTURE, 67], [MIN_WAITING_TIME, 17], [MAX_WAITING_TIME, 44]].map(
+    ([setting, value]) => ({ action: "ridesetsetting", args: { ride: rideId, setting, value } })));
+  assert.ok(changed.results.every((r) => r.ok));
+  fs.rmSync(savedTracksDir, { recursive: true, force: true });
+  fs.mkdirSync(savedTracksDir, { recursive: true });
+  const saved = path.join(savedTracksDir, "Saved Again.td6");
+  assert.ok((await client.coasterExportTd6({ rideId, filePath: saved })).ok);
+
+  const view = await engine.refreshWorld();
+  const item = (await engine.listBuildCatalog("prebuilt_coaster", view)).find((l) => l.td6Name === "Saved Again");
+  assert.match(item?.label ?? "", /player-saved design/);
+  const menu = await engine.proposeSites("prebuilt_coaster", item!, view);
+  await engine.endPlacement();
+  assert.ok(menu.proposals[0], menu.feedback);
+  const mark = await motor.actionMark();
+  const result = await engine.commitSite({ ...menu, menuId: 2, category: "prebuilt_coaster" }, menu.proposals[0], {});
+  await released(session);
+  assert.ok(result.ok && result.rideId !== undefined, result.message);
+  const entries = (await motor.actionsSince(mark)).filter((e) => e.ok);
+  const placed = entries.findIndex((e) => e.action === "trackdesign");
+  assert.ok(placed >= 0, "the cursor found the saved design in the game's list");
+  const isSetting = (action: string) => action === "ridesetsetting" || action === "ridesetvehicle";
+  assert.deepEqual(entries.slice(placed + 1).filter((e) => isSetting(e.action)), []);
+
+  const copy = path.join(savedTracksDir, "..", "copy.td6");
+  assert.ok((await client.coasterExportTd6({ rideId: result.rideId, filePath: copy })).ok);
+  const [a, b] = [saved, copy].map((file) => parseTd6(fs.readFileSync(file), "ride"));
+  for (const key of ["rideMode", "numberOfTrains", "numberOfCarsPerTrain", "departFlags", "minWaitingTime",
+    "maxWaitingTime", "operationSetting", "liftHillSpeed", "numCircuits"] as const) assert.equal(b![key], a![key], key);
+  assert.equal(b!.minWaitingTime, 17);
+  console.log("saved design rebuilt:", result.message);
+}
 
 for (const [name, scenario, type] of [
   ["maze", "Crazy Castle", RideType.MAZE],
@@ -98,6 +144,7 @@ for (const [name, scenario, type] of [
         );
       }
       assert.equal(await motor.inspectWindow("footpath"), null);
+      if (name === "td6") await rebuildFromSave(session, result.rideId);
     },
   ).catch((e) => {
     console.error(name, e);

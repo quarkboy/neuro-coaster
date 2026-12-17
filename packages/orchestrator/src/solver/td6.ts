@@ -258,25 +258,29 @@ function decodeElement(
   };
 }
 
+export function isTrackDesignFile(fileName: string): boolean {
+  return /\.td[67]$/i.test(fileName);
+}
+
+/** The name the game lists a design by: its file name up to the first dot. */
+export function trackDesignName(fileName: string): string {
+  return fileName.split(".", 1)[0]!;
+}
+
+/** Reads one design; null when it is a maze, incomplete or unreadable. */
+export function readTrackDesign(filePath: string): ParsedTd6 | null {
+  try {
+    const design = parseTd6(fs.readFileSync(filePath), trackDesignName(path.basename(filePath)));
+    return !design.isMaze && design.trackElements.length > 0 && design.entranceElements.length >= 2 ? design : null;
+  } catch {
+    return null;
+  }
+}
+
 export function scanTd6Directory(tracksDir: string): ParsedTd6[] {
-  if (!fs.existsSync(tracksDir)) {
-    return [];
-  }
-  const results: ParsedTd6[] = [];
-  const entries = fs.readdirSync(tracksDir, { withFileTypes: true });
-  for (const ent of entries) {
-    if (!ent.isFile()) continue;
-    if (!/\.td[67]$/i.test(ent.name)) continue;
-    const fullPath = path.join(tracksDir, ent.name);
-    try {
-      const bytes = fs.readFileSync(fullPath);
-      const parsed = parseTd6(bytes, ent.name.replace(/\.td[67]$/i, ""));
-      if (!parsed.isMaze && parsed.trackElements.length > 0 && parsed.entranceElements.length >= 2) {
-        results.push(parsed);
-      }
-    } catch {
-      // Skip corrupt/unsupported track files gracefully.
-    }
-  }
-  return results;
+  if (!fs.existsSync(tracksDir)) return [];
+  return fs.readdirSync(tracksDir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && isTrackDesignFile(entry.name))
+    .map(entry => readTrackDesign(path.join(tracksDir, entry.name)))
+    .filter(design => design !== null);
 }

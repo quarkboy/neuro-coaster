@@ -25,6 +25,8 @@ export interface MotorTestSession {
   motor: MotorEngine;
   stage: MotorStage;
   engine: LiveDirectorEngine;
+  /** Where the game and the director keep saved track designs. */
+  savedTracksDir: string;
 }
 
 /** Launch the real graphical game. SDL's dummy display still runs the windows,
@@ -61,11 +63,12 @@ export async function withMotorSession(
       world,
       stage,
       tracksDir: path.join(config.rct2DataPath, "Tracks"),
+      savedTracksDir: path.join(userDataPath, "track"),
     });
     await stage.dismissStartupWindows();
     await engine.setPaused(false);
     try {
-      await test({ client, world, motor, stage, engine });
+      await test({ client, world, motor, stage, engine, savedTracksDir: path.join(userDataPath, "track") });
     } finally {
       await stage.settle();
     }

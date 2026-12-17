@@ -38,7 +38,6 @@ import { aboveScenery, matchTd6ToInventedRide, planTd6At, planTd6Sites } from ".
 import { designHelp, designRide } from "../../solver/ride-design.ts";
 import { customRideLayouts } from "../../solver/custom-rides.ts";
 import type { TrackDesign } from "../../solver/td6-placement.ts";
-import type { ParsedTd6 } from "../../solver/td6.ts";
 import { isPointToPointTransport, planTransportRideRoutes, planTransportRouteAt } from "../../coaster/transport.ts";
 import type { TrackHead } from "../../solver/track-walker.ts";
 import { volumeFree, type TileGrid } from "../../world/tile-grid.ts";
@@ -46,7 +45,7 @@ import type { SiteProposal } from "../engine.ts";
 import type { BuildMenuOption } from "../presenter.ts";
 import type { DirectorWorldView } from "../../world/world-view.ts";
 import type { BuildCategory } from "../schemas.ts";
-import type { StaticCatalog } from "./catalog.ts";
+import type { CatalogDesign, StaticCatalog } from "./catalog.ts";
 import type { LiveContext } from "./context.ts";
 import { siteMessages } from "../messages.ts";
 
@@ -243,9 +242,8 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
 
   prebuilt_coaster: {
     async list(ctx, world) {
-      const { td6Designs } = await ctx.catalog.load();
-      const byType = new Map<number, Array<{ td6: ParsedTd6; ride: InventedRideInfo }>>();
-      for (const td6 of td6Designs) {
+      const byType = new Map<number, Array<{ td6: CatalogDesign; ride: InventedRideInfo }>>();
+      for (const td6 of ctx.catalog.designs()) {
         const ride = matchTd6ToInventedRide(td6, world.research.inventedRides);
         if (ride?.category !== "rollercoaster") continue;
         const group = byType.get(ride.rideType) ?? [];
@@ -255,7 +253,7 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
       const queues = [...byType.values()].map((group) =>
         group.sort((a, b) => a.td6.trackElements.length - b.td6.trackElements.length),
       );
-      const ordered: Array<{ td6: ParsedTd6; ride: InventedRideInfo }> = [];
+      const ordered: Array<{ td6: CatalogDesign; ride: InventedRideInfo }> = [];
       let idx = 0;
       while (true) {
         let added = false;
@@ -278,7 +276,7 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
           sizeX: td6.spaceRequiredX,
           sizeY: td6.spaceRequiredY,
           excitement: td6.excitement,
-        }) + (td6.lengthMetres ? ` · saved length ${td6.lengthMetres}m` : " · length unknown") +
+        }) + (td6.saved ? " · player-saved design" : "") + (td6.lengthMetres ? ` · saved length ${td6.lengthMetres}m` : " · length unknown") +
           (goal?.length && td6.lengthMetres && td6.lengthMetres < goal.length ? " · below target length" : "") +
           (occupied.has(ride.objectIndex) ? " · duplicate entry, adds 0 to goal" : ""),
         rideItem: ride,
@@ -286,11 +284,13 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
       }));
     },
     async propose(ctx, req) {
-      const { option, catalog } = req;
-      if (!option?.rideItem) return NO_ITEM;
-      const td6 = catalog.td6Designs.find((d) => d.name === option.td6Name);
+      const { option } = req;
+      const ride = option?.rideItem;
+      if (!ride) return NO_ITEM;
+      const td6 = ctx.catalog.designs().find((d) =>
+        d.name === option.td6Name && matchTd6ToInventedRide(d, [ride]));
       if (!td6) return { itemName: option.label, proposals: [] };
-      return { itemName: td6.name, proposals: await proposeTd6Sites(ctx, td6, option.rideItem, req) };
+      return { itemName: td6.name, proposals: await proposeTd6Sites(ctx, td6, ride, req) };
     },
   },
 

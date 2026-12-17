@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..aa51c3a
 --- /dev/null
 +++ b/src/openrct2/scripting/NeuroCoaster.cpp
-@@ -0,0 +1,1185 @@
+@@ -0,0 +1,1191 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -44,6 +44,7 @@ index 0000000..aa51c3a
 +    #include "../ride/Track.h"
 +    #include "../ride/TrackData.h"
 +    #include "../ride/TrackDesign.h"
++    #include "../ride/TrackDesignRepository.h"
 +    #include "../ride/TrackIteration.h"
 +    #include "../ride/Vehicle.h"
 +    #include "../ride/ted/TrackElementDescriptor.h"
@@ -1180,7 +1181,12 @@ index 0000000..aa51c3a
 +        const bool saved = exporter.SaveTrack(filePath.c_str());
 +        JSValue out = JS_NewObject(ctx);
 +        SetBool(ctx, out, "ok", saved);
-+        if (!saved)
++        if (saved)
++        {
++            // As after a save from the ride window: the design list shows the file without a restart.
++            TrackRepositoryScan();
++        }
++        else
 +        {
 +            SetStr(ctx, out, "error", "Failed to write .td6 file");
 +        }

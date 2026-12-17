@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { RideSetSetting } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { MockDirector } from "../packages/orchestrator/src/director/mock.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { createSession } from "../packages/orchestrator/src/session/session.ts";
 import { SettingsStore } from "../packages/orchestrator/src/settings.ts";
-import { parseTd6 } from "../packages/orchestrator/src/solver/td6.ts";
+import { parseTd6, type ParsedTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { parseOptions } from "./helpers/menu.ts";
@@ -415,12 +416,57 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
     assert.equal(built.stations[0]?.hasExit, true);
 
     // Verify exported .td6 file parses cleanly
-    const expectedTd6 = path.join(tracksOutDir, "Neuro_Express.td6");
+    assert.match(finMsg, /Saved as "Neuro Express" in the prebuilt_coaster list\./);
+    const expectedTd6 = path.join(tracksOutDir, "Neuro Express.td6");
     assert.equal(fs.existsSync(expectedTd6), true, `Expected exported .td6 at ${expectedTd6}`);
     const parsedTd6 = parseTd6(fs.readFileSync(expectedTd6), "Neuro Express");
     assert.ok(parsedTd6.trackElements.length >= 10);
 
-    // 9. Quick scrap_coaster live check
+    // 9. Change settings her builder does not offer and save again, as a human might from the ride window
+    const custom = { departFlags: 67, minWaitingTime: 17, maxWaitingTime: 44, numCircuits: 2 };
+    const { DEPARTURE, MIN_WAITING_TIME, MAX_WAITING_TIME, NUM_CIRCUITS } = RideSetSetting;
+    const changed = await session.ipc.executeBatch([
+      [DEPARTURE, custom.departFlags], [MIN_WAITING_TIME, custom.minWaitingTime],
+      [MAX_WAITING_TIME, custom.maxWaitingTime], [NUM_CIRCUITS, custom.numCircuits],
+    ].map(([setting, value]) => ({ action: "ridesetsetting", args: { ride: builtRideId, setting, value } })));
+    assert.ok(changed.results.every(r => r.ok), JSON.stringify(changed.results));
+    const humanSave = path.join(tracksOutDir, "Human Express.td6");
+    assert.ok((await session.ipc.coasterExportTd6({ rideId: builtRideId, filePath: humanSave })).ok);
+
+    // 10. Both are in the prebuilt list without a restart, and building one keeps its settings
+    idx = srv.frames.length;
+    srv.sendAction("saved-browse", "start_build", { category: "prebuilt_coaster" });
+    const saved = await srv.waitForFrame(
+      (f) => f.command === "context" && String(f.data?.message).includes("Available prebuilt_coaster options"), idx, 15_000);
+    const listed = String(saved.data?.message);
+    assert.match(listed, /Neuro Express \(.*player-saved design/);
+    const item = Number(listed.match(/(\d+)\. Human Express \(.*player-saved design/)?.[1]);
+    assert.ok(item, listed);
+    await srv.waitForReady(idx);
+    idx = srv.frames.length;
+    srv.sendAction("saved-propose", "start_build", { category: "prebuilt_coaster", item_number: item });
+    await srv.waitForFrame((f) => f.command === "actions/force", idx, stationSearchTimeoutMs);
+    const savedMenu = session.director.getActiveMenu();
+    assert.ok(savedMenu?.proposals.length, "the saved design fits somewhere on Crazy Castle");
+    idx = srv.frames.length;
+    srv.sendAction("saved-site", "choose_site", { menu_id: savedMenu.menuId, choice: 1, name: "Second Express" });
+    await srv.waitForReady(idx, 30_000);
+    const second = (await session.ipc.getRides()).find(r => r.name === "Second Express");
+    assert.ok(second, "the saved design was built");
+    const copyFile = path.join(testUserDir, "copy.td6");
+    assert.ok((await session.ipc.coasterExportTd6({ rideId: second.id, filePath: copyFile })).ok);
+    const original = parseTd6(fs.readFileSync(humanSave), "ride");
+    const copy = parseTd6(fs.readFileSync(copyFile), "ride");
+    const settings = (d: ParsedTd6) => ({
+      rideMode: d.rideMode, numberOfTrains: d.numberOfTrains, numberOfCarsPerTrain: d.numberOfCarsPerTrain,
+      departFlags: d.departFlags, minWaitingTime: d.minWaitingTime, maxWaitingTime: d.maxWaitingTime,
+      liftHillSpeed: d.liftHillSpeed, numCircuits: d.numCircuits,
+    });
+    assert.deepEqual(settings(copy), settings(original));
+    for (const [key, value] of Object.entries(custom)) assert.equal(copy[key as keyof typeof custom], value, key);
+    assert.deepEqual(copy.trackElements, original.trackElements);
+
+    // 11. Quick scrap_coaster live check
     idx = srv.frames.length;
     srv.sendAction("live-scrap-propose", "start_build", { category: "custom_coaster", item_number: 1 });
     await srv.waitForFrame((f) => f.command === "actions/force", idx, stationSearchTimeoutMs);

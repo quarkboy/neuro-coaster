@@ -313,7 +313,7 @@ On Inverted Impulse, Reverse Freefall and Air Powered Vertical, choose one launc
 - If the circuit is still open it is closed automatically along the route the builder has been keeping available. If that fails: "Could not auto-close circuit: ...".
 - With only a station: "Cannot finish a coaster with only a station — add track elements first."
 - A coaster that stalls, crashes or has a fatal diagnostic is refused with "Coaster failed safety check before opening: ..." unless the streamer has chaos enabled.
-- Success: `Finished & opened custom coaster "Neuro's Revenge" (#6) [E=6.12 I=5.40 N=3.02] [goth theme].` With `open_immediately: false` it says "placed in test mode". A synchronized partner and a saved design are noted in the same message.
+- Success: `Finished & opened custom coaster "Neuro's Revenge" (#6) [E=6.12 I=5.40 N=3.02] [goth theme].` With `open_immediately: false` it says "placed in test mode". A synchronized partner and a saved design (`Saved as "Neuro's Revenge" in the prebuilt_coaster list.`) are noted in the same message. A save never replaces an earlier design; a repeated name gets a number.
 
 After any coaster action that fails once accepted, the draft stays open and the force is sent again with the failure as context, so Neuro can try something else.
 
@@ -393,6 +393,8 @@ The `drainable` count excludes protected paths, tracks and entrances. A zone wit
 ### 5.3 Build catalog
 
 Custom coaster entries use the supported track sections to describe layout options such as tight turns for narrow plots or steep drops on hillsides. The first page suggests ways to use the terrain. After two saved designs fail to fit, the result mentions the guided custom builder if there are eligible coasters. Further reminders are spaced five failed site searches apart. A viable site or a budget rejection resets the count. Browsing pages does not count. The player can keep using saved designs.
+
+The prebuilt list holds the designs shipped with RCT2 and those saved in the game, whether by `finish_coaster` with `save_td6` or by a human from the ride window. The latter are marked `player-saved design` and appear without a restart. A rebuilt design keeps its saved operating settings, such as trains, waiting times and lift speed.
 
 Sent as silent context after `start_build` without `item_number`. Numbers stay attached to each item within its category for the session. New unlocks append and unavailable entries leave gaps. For a named vehicle the saved coaster list requires that exact researched vehicle and includes TD6 length when recorded. For piece-by-piece placement the builder matches each door to its adjacent station track at the saved elevation. A ride can load and unload at different stations. Ten-coaster challenges flag short designs and mark duplicate qualifying entries as adding zero to the objective in both the catalog and site menu. Length and excitement can change during live testing. A failed site search can suggest completed rides that missed the targets for review. Demolition remains an explicit decision.
 

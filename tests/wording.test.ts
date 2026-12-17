@@ -77,9 +77,9 @@ test("coaster draft results read correctly with every optional part on and off",
       ratings,
       colorTheme: "goth",
       syncedWith: "Duel A",
-      td6: { savedAs: "wild_one.td6" },
+      td6: { savedAs: "Wild One" },
     }),
-    'Finished & placed in test mode custom coaster "Wild One" (#9) [E=6.12 I=5.40 N=3.02] [goth theme]. Synchronized with "Duel A". Saved design to wild_one.td6.',
+    'Finished & placed in test mode custom coaster "Wild One" (#9) [E=6.12 I=5.40 N=3.02] [goth theme]. Synchronized with "Duel A". Saved as "Wild One" in the prebuilt_coaster list.',
   );
   assert.match(
     draftMessages.finished({ name: "W", rideId: 9, opened: true, ratings, td6: { skipped: "disabled" } }),
