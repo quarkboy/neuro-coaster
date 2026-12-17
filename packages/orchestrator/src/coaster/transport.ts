@@ -1,5 +1,6 @@
 import { TRANSPORT_QUEUE, queuePenalty } from "../solver/queue-length.ts";
 import {
+  HEAT_CELL_TILES,
   RideMode,
   RideStatus,
   dirDelta,
@@ -35,6 +36,7 @@ import { optionalStep, type BuildPlan, type BuildStep } from "../solver/build-pl
 import { pathToSimulatedSteps, type FootpathStyleConfig } from "../solver/pathfinder.ts";
 import { hutStep, pathSteps, trackPlaceStep } from "../solver/track-steps.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
+import { sectorKey } from "../world/sectors.ts";
 import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
 
 /** Nominal low fare ($0.50 = 5 tenths) so guests use transport rides to redistribute across zones. */
@@ -53,16 +55,12 @@ interface TransportStationCandidate {
   exit: StationHutSpec;
   nearestPathDist: number;
   trafficScore: number;
-  queuePenalty?: number;
+  queuePenalty: number;
 }
 
 interface TransportRouteProposal {
   plan: BuildPlan;
   summary: string;
-  station1: TileXY;
-  station2: TileXY;
-  totalPieces: number;
-  elevated: boolean;
   /** The two stations the route joins, for replanning the same route later. */
   stations: readonly [TransportStationCandidate, TransportStationCandidate];
 }
@@ -97,17 +95,7 @@ function findStationCandidates(
   );
 
   // Stage 1: pure geometric scan (no path A* inside the grid loop).
-  interface GeomStationCandidate {
-    origin: TrackHead;
-    end: TrackHead;
-    stationTiles: TileXY[];
-    stationPieceTiles: PieceTile[];
-    stationPieces: CoasterSimPieceInput[];
-    hutOptions: Array<{ entrance: StationHutSpec; exit: StationHutSpec }>;
-    nearestPathDist: number;
-    trafficScore: number;
-  }
-
+  type GeomStationCandidate = Omit<TransportStationCandidate, "queuePenalty">;
   const geomCandidates: GeomStationCandidate[] = [];
 
   for (let y = bounds.minY + 1; y <= bounds.maxY - 1; y += 3) {
@@ -167,14 +155,14 @@ function findStationCandidates(
           const walked = walkTrack(CUSTOM_STATION_TYPES, segmentsByType, origin);
           if (!walked) continue;
 
-          const cellKey = `${Math.floor(x / 8)},${Math.floor(y / 8)}`;
+          const cellKey = `${Math.floor(x / HEAT_CELL_TILES)},${Math.floor(y / HEAT_CELL_TILES)}`;
           geomCandidates.push({
             origin,
             end: walked.end,
             stationTiles,
             stationPieceTiles: walked.pieces.flatMap((wp) => wp.tiles),
             stationPieces: stationPiecesAt(origin, segmentsByType)!,
-            hutOptions: [huts],
+            ...huts,
             nearestPathDist,
             trafficScore: (heatScores.get(cellKey) ?? 0) - nearestPathDist * 2 + (waterLoop ? 10 : 0),
           });
@@ -201,7 +189,7 @@ function findStationCandidates(
   };
   // Pass 1: one best site per 16x16 sector
   for (const c of geomCandidates) {
-    const secKey = `${Math.floor(worldToTile(c.origin.x) / 16)},${Math.floor(worldToTile(c.origin.y) / 16)}`;
+    const secKey = sectorKey(worldToTile(c.origin.x), worldToTile(c.origin.y));
     if (seenSectors.has(secKey)) continue;
     if (addIfSpaced(c)) seenSectors.add(secKey);
   }
@@ -212,22 +200,10 @@ function findStationCandidates(
   }
 
   for (const c of thinnedGeom) {
-    const hut = c.hutOptions[0]!;
     const paths = routeStationPaths(grid, c.origin, c.stationPieces, segmentsByType,
-      hut.entrance, hut.exit, undefined, { queueTarget: TRANSPORT_QUEUE });
+      c.entrance, c.exit, undefined, { queueTarget: TRANSPORT_QUEUE });
     if (!paths) continue;
-    candidates.push({
-      origin: c.origin,
-      end: c.end,
-      stationTiles: c.stationTiles,
-      stationPieceTiles: c.stationPieceTiles,
-      stationPieces: c.stationPieces,
-      entrance: hut.entrance,
-      exit: hut.exit,
-      nearestPathDist: c.nearestPathDist,
-      trafficScore: c.trafficScore,
-      queuePenalty: queuePenalty(paths.queue.length, TRANSPORT_QUEUE),
-    });
+    candidates.push({ ...c, queuePenalty: queuePenalty(paths.queue.length, TRANSPORT_QUEUE) });
     if (candidates.length >= 10) break;
   }
 
@@ -264,7 +240,6 @@ function routeTransportLoop(
 
   const legA = findReturnToStationPath(grid, s1.end, s2.origin, spec, segmentsByType, occ1, {
     maxNodes: 3500,
-    allowChainClimb: true,
     brakeRunTiles: 0,
     maxHeightAboveGroundZ: maxZ,
   });
@@ -277,7 +252,6 @@ function routeTransportLoop(
     addOccupiedSpans(occ1, legA.tiles);
     const legB = findReturnToStationPath(grid, s2.end, s1.origin, spec, segmentsByType, occ1, {
       maxNodes: 3500,
-      allowChainClimb: true,
       brakeRunTiles: 0,
       maxHeightAboveGroundZ: maxZ,
     });
@@ -308,7 +282,7 @@ function routeTransportLoop(
 
   const steps: BuildStep[] = [
     // The router marks climbs as chain lifts; a powered transport ride has none.
-    ...fullPieces.map((pc) => trackPlaceStep({ ...pc, hasChain: false, seatRotation: undefined }, rideItem.rideType)),
+    ...fullPieces.map((pc) => trackPlaceStep({ ...pc, hasChain: false }, rideItem.rideType)),
     hutStep(s1.entrance, 0, false),
     hutStep(s1.exit, 0, true),
     hutStep(s2.entrance, 1, false),
@@ -344,8 +318,6 @@ function routeTransportLoop(
 
   const s1Tile = { x: worldToTile(s1.origin.x), y: worldToTile(s1.origin.y) };
   const s2Tile = { x: worldToTile(s2.origin.x), y: worldToTile(s2.origin.y) };
-  const surf1 = grid.get(s1Tile.x, s1Tile.y)?.surfaceZ ?? s1.origin.z;
-  const elevated = s1.origin.z > surf1;
 
   const plan: BuildPlan = {
     kind: "transport_ride",
@@ -363,10 +335,6 @@ function routeTransportLoop(
   return {
     plan,
     summary: `${pointToPoint ? "2-station point-to-point route" : "2-station route"} (${s1Tile.x},${s1Tile.y}) <-> (${s2Tile.x},${s2Tile.y}) (${dist} tiles apart, ${fullPieces.length} track pcs, Z=${s1.origin.z}), queues ${p1.queue.length} and ${p2.queue.length} tiles`,
-    station1: s1Tile,
-    station2: s2Tile,
-    totalPieces: fullPieces.length,
-    elevated,
     stations: [s1, s2],
   };
 }
@@ -391,8 +359,7 @@ export function planTransportRouteAt(
 }
 
 /**
- * Finds and routes multi-station (2-station closed loop) transport ride proposals
- * connecting separated areas of the park, keeping terrain/path/scenery clear.
+ * Plans two-station transport rides between separated areas of the park.
  */
 export function planTransportRideRoutes(
   grid: TileGrid,
@@ -434,7 +401,7 @@ export function planTransportRideRoutes(
 
       const dzPenalty = Math.abs(s1.origin.z - s2.origin.z) * 1.5;
       const pairScore = Math.min(dist, 28) * 2 + Math.min(10, s1.trafficScore) + Math.min(10, s2.trafficScore) - dzPenalty
-        - (s1.queuePenalty ?? 0) - (s2.queuePenalty ?? 0);
+        - s1.queuePenalty - s2.queuePenalty;
       pairs.push({ s1, s2, dist, pairScore });
     }
   }

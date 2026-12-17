@@ -20,7 +20,6 @@ export function toMacroSpecs(pieces: readonly CoasterSimPieceInput[]): MacroPiec
     type: p.type,
     ...(p.hasChain ? { hasChain: true } : {}),
     ...(p.brakeSpeed !== undefined ? { brakeSpeed: p.brakeSpeed } : {}),
-    ...(p.seatRotation !== undefined ? { seatRotation: p.seatRotation } : {}),
   }));
 }
 

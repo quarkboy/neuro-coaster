@@ -23,29 +23,17 @@ interface ReturnRouteOptions {
   surfaceOnly?: boolean;
   /** Maximum A* node expansions before giving up (default `6000`). */
   maxNodes?: number;
-  /** Weighted A* inflation factor (default `1.25`). */
-  heuristicWeight?: number;
-  /** Allow chain-lift climbs back up to station height if track head is below it (default `true`). */
-  allowChainClimb?: boolean;
   /** Number of trailing flat pieces before station to convert to trim brakes (default `2`). */
   brakeRunTiles?: number;
-  /** Skip terrain/scenery clearance checks (only checks ownership + track spans). */
-  ignoreTerrain?: boolean;
   /** Maximum height above ground surface in world Z units (defaults to `maxTrackHeightZ(spec)`). */
   maxHeightAboveGroundZ?: number;
-  /** Maximum absolute world Z. */
-  maxAbsZ?: number;
-  /** Extra padding around start/goal bounding box in tiles (default `12`). */
-  searchPaddingTiles?: number;
 }
 
 export interface ReturnRouteResult {
   found: boolean;
   pieces: CoasterSimPieceInput[];
   tiles: PieceTile[];
-  nodesExpanded: number;
   hasBrakeRun: boolean;
-  hasChainClimb: boolean;
 }
 
 interface RouteNode {
@@ -70,6 +58,11 @@ interface TransitionSpec {
 
 const E = TrackElemType;
 
+/** Weighted A*: above 1 finds a route sooner, not always the shortest. */
+const HEURISTIC_WEIGHT = 1.25;
+/** Tiles searched around the box that holds both ends of the route. */
+const SEARCH_PADDING_TILES = 12;
+
 const TRANSITIONS: readonly TransitionSpec[] = [
   { fromSlope: 0, toSlope: 0, type: E.FLAT, cost: 1.0 },
   { fromSlope: 0, toSlope: 0, type: E.LEFT_QUARTER_TURN_3_TILES, cost: 3.2 },
@@ -88,43 +81,23 @@ const TRANSITIONS: readonly TransitionSpec[] = [
   { fromSlope: -1, toSlope: 0, type: E.DOWN_25_TO_FLAT, cost: 1.2 },
 ];
 
-
-function finishRoute(cur: RouteNode, nodesExpanded: number, brakeRunTiles: number,
+function finishRoute(cur: RouteNode, brakeRunTiles: number,
   spec: CoasterRideSpec, segmentsByType: Map<number, TrackSegmentInfo>): ReturnRouteResult {
   const pieces: CoasterSimPieceInput[] = [];
-  const tiles: PieceTile[] = [];
-  let hasChainClimb = false;
-
-  const chainNodes: RouteNode[] = [];
+  const tileRuns: PieceTile[][] = [];
   for (let n: RouteNode | null = cur; n !== null && n.piece !== null; n = n.parent) {
-    chainNodes.push(n);
+    pieces.push(n.piece);
+    tileRuns.push(n.tiles);
   }
-  chainNodes.reverse();
-
-  for (const n of chainNodes) {
-    const piece = n.piece!;
-    if (piece.hasChain) hasChainClimb = true;
-    pieces.push(piece);
-    tiles.push(...n.tiles);
-  }
-
+  pieces.reverse();
   const hasBrakeRun = applyBrakeRun(pieces, brakeRunTiles, spec, segmentsByType);
-  return {
-    found: true,
-    pieces,
-    tiles,
-    nodesExpanded,
-    hasBrakeRun,
-    hasChainClimb,
-  };
+  return { found: true, pieces, tiles: tileRuns.reverse().flat(), hasBrakeRun };
 }
 
-function routeCost(grid: TileGrid, cost: number, tiles: readonly PieceTile[], ignoreTerrain = false) {
+function routeCost(grid: TileGrid, cost: number, tiles: readonly PieceTile[]) {
   // Charge each covered tile separately to preserve tie-breaking on multi-tile pieces.
-  if (!ignoreTerrain) {
-    for (const t of tiles) {
-      if (t.highZ <= (grid.get(t.x, t.y)?.surfaceZ ?? 0)) cost += 0.35;
-    }
+  for (const t of tiles) {
+    if (t.highZ <= (grid.get(t.x, t.y)?.surfaceZ ?? 0)) cost += 0.35;
   }
   return cost;
 }
@@ -172,11 +145,9 @@ function applyBrakeRun(
   spec: CoasterRideSpec,
   segmentsByType: Map<number, TrackSegmentInfo>,
 ): boolean {
-  if (brakeRunTiles <= 0 || !spec.flags.brakes || !segmentsByType.has(E.BRAKES)) {
+  if (brakeRunTiles <= 0 || !spec.supportedTrackTypes.includes(E.BRAKES) || !segmentsByType.has(E.BRAKES)) {
     return false;
   }
-  const supported = new Set(spec.supportedTrackTypes);
-  if (!supported.has(E.BRAKES)) return false;
 
   // Graduated brake speeds (4 ~ 9 mph, 6 ~ 13.5 mph, 8 ~ 18 mph, 10 ~ 22.5 mph)
   const targetIndices: number[] = [];
@@ -213,17 +184,10 @@ export function findReturnToStationPath(
   occupiedSpans: OccupiedTrackSpans,
   opts: ReturnRouteOptions = {},
 ): ReturnRouteResult {
-  const emptyResult = (nodesExpanded = 0): ReturnRouteResult => ({
-    found: false,
-    pieces: [],
-    tiles: [],
-    nodesExpanded,
-    hasBrakeRun: false,
-    hasChainClimb: false,
-  });
+  const noRoute = (): ReturnRouteResult => ({ found: false, pieces: [], tiles: [], hasBrakeRun: false });
 
   if ((start.direction & 4) !== 0 || (goal.direction & 4) !== 0) {
-    return emptyResult();
+    return noRoute();
   }
 
   const startTx = worldToTile(start.x);
@@ -234,21 +198,12 @@ export function findReturnToStationPath(
   const startDir = start.direction & 3;
 
   if (startTx === goalTx && startTy === goalTy && start.z === goal.z && startDir === goalDir) {
-    return {
-      found: true,
-      pieces: [],
-      tiles: [],
-      nodesExpanded: 0,
-      hasBrakeRun: false,
-      hasChainClimb: false,
-    };
+    return { ...noRoute(), found: true };
   }
 
   const maxNodes = opts.maxNodes ?? 6000;
-  const heuristicWeight = opts.heuristicWeight ?? 1.25;
-  const allowChainClimb = opts.allowChainClimb ?? true;
   const brakeRunTiles = opts.brakeRunTiles ?? 2;
-  const pad = opts.searchPaddingTiles ?? 12;
+  const pad = SEARCH_PADDING_TILES;
 
   const supportedSet = new Set(spec.supportedTrackTypes);
   const activeTransitions: Record<SlopeState, TransitionSpec[]> = {
@@ -258,7 +213,6 @@ export function findReturnToStationPath(
   };
 
   for (const tr of TRANSITIONS) {
-    if (tr.isClimb && !allowChainClimb) continue;
     if (!supportedSet.has(tr.type) || !segmentsByType.has(tr.type)) continue;
     activeTransitions[tr.fromSlope].push(tr);
   }
@@ -266,8 +220,6 @@ export function findReturnToStationPath(
   const clearanceOpts: TrackClearanceOptions = {
     surfaceOnly: opts.surfaceOnly,
     clearanceHeight: spec.clearanceHeight,
-    ignoreTerrain: opts.ignoreTerrain,
-    maxAbsZ: opts.maxAbsZ,
     maxHeightAboveGroundZ: opts.maxHeightAboveGroundZ ?? maxTrackHeightZ(spec),
   };
 
@@ -286,7 +238,7 @@ export function findReturnToStationPath(
     ty: startTy,
     slope: 0,
     g: 0,
-    f: heuristicWeight * h0,
+    f: HEURISTIC_WEIGHT * h0,
     parent: null,
     piece: null,
     tiles: [],
@@ -310,7 +262,7 @@ export function findReturnToStationPath(
       (cur.head.direction & 3) === goalDir &&
       cur.slope === 0
     ) {
-      return finishRoute(cur, nodesExpanded, brakeRunTiles, spec, segmentsByType);
+      return finishRoute(cur, brakeRunTiles, spec, segmentsByType);
     }
 
     nodesExpanded++;
@@ -332,7 +284,7 @@ export function findReturnToStationPath(
       const nextKey = stateKey(nextTx, nextTy, stepped.next.z, nextDir, tr.toSlope);
       // Prefer an equally short surface route, but allow a ridge crossing
       // to beat a long detour or a chain climb over the hill.
-      const nextG = routeCost(grid, cur.g + tr.cost, stepped.piece.tiles, opts.ignoreTerrain);
+      const nextG = routeCost(grid, cur.g + tr.cost, stepped.piece.tiles);
       if (nextG >= (bestG.get(nextKey) ?? Infinity)) {
         continue;
       }
@@ -346,7 +298,7 @@ export function findReturnToStationPath(
 
       bestG.set(nextKey, nextG);
       const h = estimateHeuristic(nextTx, nextTy, stepped.next.z, nextDir, tr.toSlope, goalTx, goalTy, goal.z, goalDir);
-      const useChain = Boolean(tr.isClimb && allowChainClimb && spec.flags.chainLift);
+      const useChain = Boolean(tr.isClimb && spec.flags.chainLift);
 
       open.push({
         head: { x: stepped.next.x, y: stepped.next.y, z: stepped.next.z, direction: nextDir },
@@ -354,7 +306,7 @@ export function findReturnToStationPath(
         ty: nextTy,
         slope: tr.toSlope,
         g: nextG,
-        f: nextG + heuristicWeight * h,
+        f: nextG + HEURISTIC_WEIGHT * h,
         parent: cur,
         piece: {
           type: tr.type,
@@ -369,7 +321,7 @@ export function findReturnToStationPath(
     }
   }
 
-  return emptyResult(nodesExpanded);
+  return noRoute();
 }
 
 /** Convenience wrapper answering whether at least one legal return-to-station route exists. */

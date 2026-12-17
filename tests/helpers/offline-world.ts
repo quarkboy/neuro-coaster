@@ -107,14 +107,6 @@ export function makeOfflineSpec(supportedTypes: number[] = [...makeOfflineSegmen
     flags: {
       chainLift: true,
       steepLift: false,
-      bankedCurves: false,
-      brakes: false,
-      blockBrakes: false,
-      boosters: false,
-      verticalLoop: false,
-      corkscrew: false,
-      steepSlopes: false,
-      helix: false,
     },
   };
 }

@@ -16,19 +16,20 @@ import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.t
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import {
   addOccupiedSpans,
-  analyzeCoasterSimulation,
-  applyCoasterFix,
   buildOccupiedSpans,
-  canCloseCircuit,
-  findReturnToStationPath,
   getSupportedMacroElements,
   isCustomCoasterEligible,
-  rankMacroCandidates,
   walkMacroElement,
   walkMacroSpecs,
-  type CoasterDraftSnapshot,
   type DraftSection,
-} from "../packages/orchestrator/src/coaster/index.ts";
+} from "../packages/orchestrator/src/coaster/catalog.ts";
+import {
+  analyzeCoasterSimulation,
+  applyCoasterFix,
+  type CoasterDraftSnapshot,
+} from "../packages/orchestrator/src/coaster/diagnostics.ts";
+import { rankMacroCandidates } from "../packages/orchestrator/src/coaster/ranking.ts";
+import { canCloseCircuit, findReturnToStationPath } from "../packages/orchestrator/src/coaster/router.ts";
 import { walkTrack, type TrackHead } from "../packages/orchestrator/src/solver/track-walker.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { makeGrid, makeOfflineSegments as makeBasicSegments } from "./helpers/offline-world.ts";
@@ -144,14 +145,6 @@ function makeMockSpec(overrides: Partial<CoasterRideSpec> = {}): CoasterRideSpec
     flags: {
       chainLift: true,
       steepLift: false,
-      bankedCurves: true,
-      brakes: true,
-      blockBrakes: false,
-      boosters: true,
-      verticalLoop: false,
-      corkscrew: false,
-      steepSlopes: false,
-      helix: false,
     },
     ...overrides,
   };
@@ -219,7 +212,7 @@ test("3D A* router closes elevated layouts, avoids obstacles & self-spans, and i
     brakeRunTiles: 2,
     maxNodes: 8000,
   });
-  assert.equal(route.found, true, `Expected A* to find closure around obstacle (nodes=${route.nodesExpanded})`);
+  assert.equal(route.found, true, `Expected A* to find closure around obstacle`);
   assert.equal(route.hasBrakeRun, true);
   assert.ok(route.pieces.some((p) => p.type === E.BRAKES && (p.brakeSpeed ?? 0) >= 4));
 
@@ -351,7 +344,6 @@ test("diagnostics and applyCoasterFix diagnose stalls, high lateral G, overspeed
   // Apply bank_turn (in-place using adjacent FLAT pieces!)
   const bankFix = analysis.fixes.find((f) => f.kind === "bank_turn");
   assert.ok(bankFix);
-  assert.equal(bankFix.preservesGeometry, true);
   const afterBank = applyCoasterFix(draft, bankFix, segs)!;
   assert.ok(afterBank);
   assert.equal(afterBank.sections[3]!.pieces[0]!.type, E.RIGHT_BANKED_QUARTER_TURN_3_TILES);
@@ -390,7 +382,8 @@ test("Live headless integration: A* closes drafted coaster for authentic ratings
       for (const rt of obj.rideTypes ?? []) {
         if (rt === 255) continue;
         const { spec } = await client.coasterRideSpec({ rideType: rt, rideObject: obj.index });
-        if (spec && spec.hasTrack && spec.isCoaster && spec.flags.chainLift && spec.flags.bankedCurves && spec.flags.brakes) {
+        if (spec && spec.hasTrack && spec.isCoaster && spec.flags.chainLift &&
+          [E.FLAT_TO_LEFT_BANK, E.BRAKES].every(t => spec.supportedTrackTypes.includes(t))) {
           chosenObjIndex = obj.index;
           chosenSpec = spec;
           break;
@@ -438,7 +431,6 @@ test("Live headless integration: A* closes drafted coaster for authentic ratings
     assert.equal(partialSim.stalled, false);
 
     const route = findReturnToStationPath(grid, turn1.next, origin, chosenSpec, segMap, occupied, {
-      ignoreTerrain: true,
       brakeRunTiles: 2,
       maxNodes: 8000,
     });
@@ -607,14 +599,6 @@ test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift,
     flags: {
       chainLift: true,
       steepLift: false,
-      bankedCurves: true,
-      brakes: true,
-      blockBrakes: false,
-      boosters: false,
-      verticalLoop: false,
-      corkscrew: false,
-      steepSlopes: false,
-      helix: true,
     },
   };
 
@@ -634,7 +618,7 @@ test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift,
       rideType: 75,
       supportedTrackTypes: [E.BEGIN_STATION, E.MIDDLE_STATION, E.END_STATION, E.FLAT, E.REVERSE_FREEFALL_SLOPE, E.REVERSE_FREEFALL_VERTICAL],
       modes: [RideMode.POWERED_LAUNCH_PASSTHROUGH],
-      flags: { ...baseSpec.flags, chainLift: false, boosters: true },
+      flags: { ...baseSpec.flags, chainLift: false },
     }),
     false,
   );
@@ -642,7 +626,7 @@ test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift,
   assert.equal(
     isCustomCoasterEligible({
       ...baseSpec,
-      flags: { ...baseSpec.flags, chainLift: false, boosters: false, poweredTrains: true },
+      flags: { ...baseSpec.flags, chainLift: false, poweredTrains: true },
     }),
     true,
   );
@@ -652,7 +636,7 @@ test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift,
       ...baseSpec,
       modes: [RideMode.POWERED_LAUNCH, RideMode.POWERED_LAUNCH_PASSTHROUGH],
       defaultMode: RideMode.POWERED_LAUNCH,
-      flags: { ...baseSpec.flags, chainLift: false, boosters: false },
+      flags: { ...baseSpec.flags, chainLift: false },
     }),
     true,
   );

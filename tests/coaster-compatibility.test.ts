@@ -6,14 +6,20 @@ import { RideMode, RideType, TrackElemType as E, TrackPlaceFlag } from "@neuro-c
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import {
-  CoasterDraftSession, getSupportedMacroElements, isCustomCoasterEligible,
-  planCustomCoasterStationSites, rankMacroCandidates, walkMacroSpecs, withTrackVariant,
-} from "../packages/orchestrator/src/coaster/index.ts";
+  getSupportedMacroElements,
+  isCustomCoasterEligible,
+  walkMacroSpecs,
+  withTrackVariant,
+} from "../packages/orchestrator/src/coaster/catalog.ts";
+import { rankMacroCandidates } from "../packages/orchestrator/src/coaster/ranking.ts";
+import { CoasterDraftSession } from "../packages/orchestrator/src/coaster/session.ts";
+import { planCustomCoasterStationSites } from "../packages/orchestrator/src/coaster/station-sites.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live/footpath-style.ts";
 import { trackPlaceCall } from "../packages/orchestrator/src/solver/track-steps.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
+import { startDraft } from "./helpers/coaster-drafts.ts";
 
 async function withEngine(scenarioPath: string, run: (client: IpcClient) => Promise<void>) {
   const config = loadConfig();
@@ -108,7 +114,7 @@ test("native coaster capabilities, compound track, lifts and returning shuttles"
         const sites = planCustomCoasterStationSites(await getGrid(), item, spec, segmentsByType, { maxSites: 5 });
         let selected: CoasterDraftSession | undefined;
         for (const site of sites) {
-          const start = await CoasterDraftSession.start({
+          const start = await startDraft({
             client, getGrid, stage: new HeadlessStage(), segmentsByType, pathStyle,
           }, site);
           assert.ok(start.ok, start.ok ? "" : start.error);
@@ -193,7 +199,7 @@ test("Extreme Heights builds both launch towers and a Heartline transfer circuit
         const sites = planCustomCoasterStationSites(await getGrid(), item, spec, segmentsByType, { maxSites: 8 });
         assert.ok(sites.length, "no sites");
         const deps = { client, getGrid, stage: new HeadlessStage(), segmentsByType, pathStyle };
-        const start = await CoasterDraftSession.start(deps, sites[0]!);
+        const start = await startDraft(deps, sites[0]!);
         assert.ok(start.ok, start.ok ? "" : start.error);
         const { session } = start;
         const heartline = rideType === RideType.HEARTLINE_TWISTER_COASTER;

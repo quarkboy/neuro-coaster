@@ -12,9 +12,9 @@ test("Assisted keeps choices and safety advice without numerical previews or est
   draft.options[0].label = "★ Water skim (+0.4 est. Excitement) — Lift";
   draft.options[0].warning = "high lat-G (2.5G)";
   draft.diagnostics.push({ kind: "stall", sectionIndex: 1, severity: "fatal",
-    message: "Train stalls (entered at 20 mph)", suggestedFix: "Boost to 30 mph" });
+    message: "Train stalls (entered at 20 mph)" });
   draft.fixes.push({ fixId: 3, kind: "add_station_brakes", sectionIndex: 2,
-    summary: "Add graduated brake run before the station (~9 mph entry)", preservesGeometry: false });
+    summary: "Add graduated brake run before the station (~9 mph entry)" });
   const view = presentDraft(draft, "assisted");
   assert.deepEqual(view.options.map(o => o.choice), [1, 2]);
   assert.equal(view.options[0].preview, "+36ft, 6 pcs");

@@ -1,10 +1,11 @@
 import { TrackElemType, dirDelta, worldToTile, type CoasterSimResult, type RideRatingTuple } from "@neuro-coaster/protocol";
+import { LATERAL_G_FATAL, LATERAL_G_WARN } from "./diagnostics.ts";
 import type { CustomCoasterStationSite } from "./station-sites.ts";
 
 /**
  * What the coaster builder tells Neuro: the result of each draft action, and
  * the short labels on the options it offers. Every sentence is a function of
- * the facts it mentions, so `session.ts` carries no prose.
+ * the facts it mentions.
  *
  * `why` is always the game's own explanation, already made readable by
  * `describeEngineError`.
@@ -22,8 +23,8 @@ export function simWarningLabel(sim: CoasterSimResult): string | undefined {
   if (sim.stalled) return "stalls";
   if (sim.crashed) return "crashes";
   if (sim.stationOverspeed) return "station overspeed";
-  if (sim.maxLateralG > 2.8) return `fatal lat-G (${sim.maxLateralG.toFixed(1)}G)`;
-  if (sim.maxLateralG > 2.4) return `high lat-G (${sim.maxLateralG.toFixed(1)}G)`;
+  if (sim.maxLateralG > LATERAL_G_FATAL) return `fatal lat-G (${sim.maxLateralG.toFixed(1)}G)`;
+  if (sim.maxLateralG > LATERAL_G_WARN) return `high lat-G (${sim.maxLateralG.toFixed(1)}G)`;
   return undefined;
 }
 
@@ -81,19 +82,28 @@ export const tuneChanges = {
 };
 
 export const draftMessages = {
-  needsPatchedBuild: () => "Custom coaster builder requires the patched OpenRCT2 build (`scripts/build-openrct2.sh`).",
   noStationGeometry: () => "Station track segment geometry unavailable for this coaster type.",
+  stationBlocked: () => "Station or departure blocked. Choose another site.",
+  stationFailed: () => "Station placement failed.",
+  noDeparture: () => "No usable departure remains. Station removed.",
+  noSafeSpike: () => "No launch spike could safely return the train to this station.",
 
   invalidChoice: (choice: number, count: number) => `Invalid choice #${choice}; pick 1..${count}.`,
   placeFailed: (label: string, why: string) => `Could not place "${label}": ${why}`,
   added: (label: string, closedCircuit: boolean) => `Added ${label}${closedCircuit ? " — circuit is now closed!" : "."}`,
 
+  shuttleComplete: () => "Shuttle track complete.",
+  rollbackFailed: (why: string) => `${why}. Track rollback failed. Scrap this draft.`,
+  restoreFailed: (why: string) => `${why}. Track restoration failed. Scrap this draft.`,
+
   nothingToUndo: () => "Nothing to undo (only the station is placed).",
+  undoFailed: (why: string) => `Undo failed: ${why}`,
   undone: (sections: number, pieces: number) =>
     `Undid ${sections} section${sections === 1 ? "" : "s"} (${pieces} pieces removed).`,
 
   modeUnsupported: (mode: string, rideTypeName: string) => `Mode "${mode}" is not supported by ${rideTypeName}.`,
   nothingToTune: () => "No tuning parameters specified.",
+  fixedLaunch: () => "Fixed launch. Choose a different length of straight to change acceleration.",
   tuneFailed: (why: string) => `Tuning failed: ${why}`,
   tuned: (applied: readonly string[], failed: readonly string[]) =>
     `Tuned coaster settings (${applied.join(", ")}).` +
@@ -107,6 +117,11 @@ export const draftMessages = {
   fixApplied: (summary: string) => `Applied fix: ${summary}.`,
 
   stationOnly: () => "Cannot finish a coaster with only a station — add track elements first.",
+  noReturnPath: () =>
+    "Circuit is still open and no collision-free return path to the station could be routed. Undo recent elements or steer back toward the station.",
+  shuttleUnsafe: () => "Shuttle did not safely return. Adjust launch speed or undo the spike.",
+  noTestRun: () => "No complete test run. Check the return path and train settings, then retry or undo.",
+  stationChanged: () => "Station track is missing or changed. Restore the platform before finishing or scrap this draft.",
   autoCloseFailed: (why: string) => `Could not auto-close circuit: ${why}`,
   unsafe: (problem: string) => `Coaster failed safety check before opening: ${problem}`,
   hutsFailed: (why: string) => `Failed placing entrance/exit or paths: ${why}`,
@@ -119,6 +134,7 @@ export const draftMessages = {
     syncedWith?: string;
     /** The saved design's name, or why the export was skipped; absent when none was asked for. */
     td6?: { savedAs: string } | { skipped: string };
+    trainsRefused?: boolean;
   }) => {
     const statusWord = f.opened ? "opened" : "placed in test mode";
     const ratingStr = formatRatingsShort(f.ratings);
@@ -130,8 +146,11 @@ export const draftMessages = {
       : "savedAs" in f.td6
         ? ` Saved as "${f.td6.savedAs}" in the prebuilt_coaster list.`
         : ` (.td6 export skipped: ${f.td6.skipped})`;
-    return `Finished & ${statusWord} custom coaster "${f.name}" (#${f.rideId})${ratingNote}${themeNote}.${syncNote}${td6Note}`;
+    return `Finished & ${statusWord} custom coaster "${f.name}" (#${f.rideId})${ratingNote}${themeNote}.${syncNote}${td6Note}` +
+      (f.trainsRefused ? " Train settings were not fully applied. Inspect the actual trains before relying on predictions." : "");
   },
+  finishedNotOpened: (name: string, rideId: number, why: string) =>
+    `Finished construction of "${name}" (#${rideId}), but status change failed: ${why}. Check rides before using update_ride or demolish_ride.`,
 
   scrapped: (rideName: string, rideId: number) => `Scrapped custom coaster draft "${rideName}" (#${rideId}).`,
   scrapFailed: (rideId: number, why: string) => `Failed to scrap draft #${rideId}: ${why}`,

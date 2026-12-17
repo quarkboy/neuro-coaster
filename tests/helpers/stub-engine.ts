@@ -1,6 +1,7 @@
 import { RideType } from "@neuro-coaster/protocol";
 import type { GameSpeed, HudStateParams } from "@neuro-coaster/protocol";
-import type { CoasterBuilderView, CoasterTuneOptions } from "../../packages/orchestrator/src/coaster/session.ts";
+import type { CoasterTuneOptions } from "../../packages/orchestrator/src/coaster/operating-modes.ts";
+import type { CoasterBuilderView } from "../../packages/orchestrator/src/coaster/session.ts";
 import type { ColorTheme } from "../../packages/orchestrator/src/solver/color-themes.ts";
 import type { DecorateDensity, DecorateTargetType } from "../../packages/orchestrator/src/solver/scenery.ts";
 import type { TerraformOperation } from "../../packages/orchestrator/src/solver/terraform.ts";
@@ -289,7 +290,7 @@ export class StubDirectorEngine implements DirectorEngine {
       },
       fixes: closed
         ? []
-        : [{ fixId: 1, kind: "boost_lift_speed", sectionIndex: 0, summary: "Increase lift speed", preservesGeometry: true }],
+        : [{ fixId: 1, kind: "boost_lift_speed", sectionIndex: 0, summary: "Increase lift speed" }],
       options: closed ? [] : this.coasterDraft.options,
     };
     return { ok: true, message: `Added ${opt?.label ?? choice}.`, draft: this.coasterDraft };

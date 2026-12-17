@@ -18,9 +18,11 @@ import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
 import {
   addOccupiedSpans,
   isTrackFootprintClear,
+  withOccupiedSpans,
   type OccupiedTrackSpans,
   type TrackClearanceOptions,
 } from "./catalog.ts";
+import { headsMatch } from "./draft-history.ts";
 import {
   CUSTOM_STATION_TYPES,
   clearStationGround,
@@ -36,8 +38,8 @@ import {
   type CustomCoasterStationSite,
 } from "./station-sites.ts";
 
-const MPH_TO_MPS = 0.44704;
-const SEGMENT_BASE_LEN_M = 3.0;
+/** The simulator counts ticks at the game's normal speed. */
+const TICKS_PER_SECOND = 40;
 const DUEL_MAX_HORIZ_WORLD = 128; // 4 tiles = 128 world units
 const DUEL_MAX_DZ = 48;
 const DUEL_MAX_DT_SEC = 1.5;
@@ -51,10 +53,7 @@ export interface TrackTimedPoint {
 }
 
 interface DuelingNearMissHit {
-  draftPieceIndex: number;
-  partnerPieceIndex: number;
   tSeconds: number;
-  distTiles: number;
   badge: string;
 }
 
@@ -128,98 +127,41 @@ export function orderRideTrackPieces(
 
     const step = advanceHead(head, next.seg);
     head = step.next;
-    if (
-      head.x === origin.x &&
-      head.y === origin.y &&
-      head.z === origin.z &&
-      (head.direction & 3) === origin.direction &&
-      ordered.length >= 4
-    ) {
-      break;
-    }
+    if (ordered.length >= 4 && headsMatch(head, origin)) break;
   }
 
   return ordered.length >= 4 ? { origin, ordered } : null;
 }
 
 /**
- * Builds cumulative `(tSeconds, x, y, z)` waypoints along a simulated track
- * using per-piece entry/exit speeds from `coasterSimulate`. It ends at the
+ * When the train enters each piece of a simulated track. It ends at the
  * first piece the train did not reach: nothing is known about when, or
  * whether, it gets any further.
  */
 export function computePieceTimeline(
   pieces: readonly CoasterSimPieceInput[],
   sim: CoasterSimResult,
-  segmentsByType: Map<number, TrackSegmentInfo>,
 ): TrackTimedPoint[] {
   const timeline: TrackTimedPoint[] = [];
-  let tSec = 0;
-
-  for (let i = 0; i < pieces.length; i++) {
-    const pc = pieces[i]!;
-    const stat = sim.pieceStats[i];
-    if (!stat?.visited) break;
-    const seg = segmentsByType.get(pc.type);
-    const elemCount = Math.max(1, seg?.elements.length ?? 1);
-    const dzMeters = Math.abs((seg?.endZ ?? 0) - (seg?.beginZ ?? 0)) * 0.15;
-    const lengthMeters = elemCount * SEGMENT_BASE_LEN_M + dzMeters;
-    const exactSeconds = stat.entryTick !== undefined && stat.entryTick >= 0 ? stat.entryTick / 40 : tSec;
-
-    timeline.push({
-      pieceIndex: i,
-      tSeconds: exactSeconds,
-      x: pc.x,
-      y: pc.y,
-      z: pc.z,
-    });
-
-    const avgMph = (stat.entrySpeedMph + stat.exitSpeedMph) / 2;
-    const speedMps = Math.max(2.0, avgMph * MPH_TO_MPS);
-    tSec += lengthMeters / speedMps;
+  for (const [pieceIndex, { x, y, z }] of pieces.entries()) {
+    const stat = sim.pieceStats[pieceIndex];
+    if (stat?.entryTick === undefined) break;
+    timeline.push({ pieceIndex, tSeconds: stat.entryTick / TICKS_PER_SECOND, x, y, z });
   }
 
   return timeline;
 }
 
-const MIRROR_TRACK_PAIR: ReadonlyArray<readonly [number, number]> = [
-  [TrackElemType.LEFT_QUARTER_TURN_3_TILES, TrackElemType.RIGHT_QUARTER_TURN_3_TILES],
-  [TrackElemType.LEFT_QUARTER_TURN_5_TILES, TrackElemType.RIGHT_QUARTER_TURN_5_TILES],
-  [TrackElemType.LEFT_QUARTER_TURN_1_TILE, TrackElemType.RIGHT_QUARTER_TURN_1_TILE],
-  [TrackElemType.FLAT_TO_LEFT_BANK, TrackElemType.FLAT_TO_RIGHT_BANK],
-  [TrackElemType.LEFT_BANK_TO_FLAT, TrackElemType.RIGHT_BANK_TO_FLAT],
-  [TrackElemType.LEFT_BANK, TrackElemType.RIGHT_BANK],
-  [TrackElemType.LEFT_BANKED_QUARTER_TURN_3_TILES, TrackElemType.RIGHT_BANKED_QUARTER_TURN_3_TILES],
-  [TrackElemType.BANKED_LEFT_QUARTER_TURN_5_TILES, TrackElemType.BANKED_RIGHT_QUARTER_TURN_5_TILES],
-  [TrackElemType.S_BEND_LEFT, TrackElemType.S_BEND_RIGHT],
-  [TrackElemType.LEFT_TWIST_DOWN_TO_UP, TrackElemType.RIGHT_TWIST_DOWN_TO_UP],
-  [TrackElemType.LEFT_TWIST_UP_TO_DOWN, TrackElemType.RIGHT_TWIST_UP_TO_DOWN],
-  [TrackElemType.LEFT_BARREL_ROLL_UP_TO_DOWN, TrackElemType.RIGHT_BARREL_ROLL_UP_TO_DOWN],
-  [TrackElemType.LEFT_BARREL_ROLL_DOWN_TO_UP, TrackElemType.RIGHT_BARREL_ROLL_DOWN_TO_UP],
-  [TrackElemType.LEFT_FLYER_TWIST_UP, TrackElemType.RIGHT_FLYER_TWIST_UP],
-  [TrackElemType.LEFT_FLYER_TWIST_DOWN, TrackElemType.RIGHT_FLYER_TWIST_DOWN],
-  [TrackElemType.LEFT_ZERO_G_ROLL_UP, TrackElemType.RIGHT_ZERO_G_ROLL_UP],
-  [TrackElemType.LEFT_ZERO_G_ROLL_DOWN, TrackElemType.RIGHT_ZERO_G_ROLL_DOWN],
-  [TrackElemType.LEFT_CURVED_LIFT_HILL, TrackElemType.RIGHT_CURVED_LIFT_HILL],
-  [TrackElemType.LEFT_VERTICAL_LOOP, TrackElemType.RIGHT_VERTICAL_LOOP],
-  [TrackElemType.LEFT_CORKSCREW_UP, TrackElemType.RIGHT_CORKSCREW_UP],
-  [TrackElemType.LEFT_CORKSCREW_DOWN, TrackElemType.RIGHT_CORKSCREW_DOWN],
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_SMALL, TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_SMALL],
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_SMALL, TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL],
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_LARGE, TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_LARGE],
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_LARGE, TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_LARGE],
-  [TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_UP, TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP],
-  [TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN, TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN],
-];
-
+/** Every left-handed piece and its right-handed twin, both ways round. */
 const MIRROR_MAP = new Map<number, number>(
-  MIRROR_TRACK_PAIR.flatMap(([l, r]) => [
-    [l, r],
-    [r, l],
-  ]),
+  Object.entries(TrackElemType).flatMap(([name, type]) => {
+    const twin = name.replace(/LEFT|RIGHT/, (side) => side === "LEFT" ? "RIGHT" : "LEFT");
+    const other = (TrackElemType as Record<string, number>)[twin];
+    return twin === name || other === undefined ? [] : [[type, other] as const];
+  }),
 );
 
-/** Swaps left <-> right `TrackElemType` pieces for symmetrical mirrored twin coasters. */
+/** Swaps left and right, for mirrored twin coasters. */
 export function mirrorTrackPieceType(type: number): number {
   return MIRROR_MAP.get(type) ?? type;
 }
@@ -254,19 +196,9 @@ export function planTwinCoasterTrack(
 
   const walked = walkTrack(mappedTypes, segmentsByType, twinStationEnd);
   if (!walked) return null;
-  if (
-    walked.end.x !== twinOrigin.x ||
-    walked.end.y !== twinOrigin.y ||
-    walked.end.z !== twinOrigin.z ||
-    (walked.end.direction & 3) !== (twinOrigin.direction & 3)
-  ) {
-    return null;
-  }
+  if (!headsMatch(walked.end, twinOrigin)) return null;
 
-  const spans: OccupiedTrackSpans = new Map();
-  for (const [k, list] of occupiedSpans) {
-    spans.set(k, list.map((s) => ({ ...s })));
-  }
+  const spans = withOccupiedSpans(occupiedSpans, []);
 
   const pieces: CoasterSimPieceInput[] = [];
   const tiles: PieceTile[] = [];
@@ -325,10 +257,7 @@ export function findDuelingNearMisses(
         bestScore = score;
         const distTiles = Math.max(1, Math.round(dist / 32));
         best = {
-          draftPieceIndex: i,
-          partnerPieceIndex: pp.pieceIndex,
           tSeconds: dp.tSeconds,
-          distTiles,
           badge: `★ Dueling near-miss w/ "${partnerName}" (~${distTiles}t at t=${dp.tSeconds.toFixed(1)}s)`,
         };
       }

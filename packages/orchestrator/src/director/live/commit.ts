@@ -1,7 +1,7 @@
 import { markAction } from "../action-timing.ts";
 import { divertPaths } from "./diversions.ts";
 import { boundsOfTiles, type TileRect, type TileXY } from "@neuro-coaster/protocol";
-import { replanCustomCoasterStationSite, type CustomCoasterStationSite } from "../../coaster/index.ts";
+import { replanCustomCoasterStationSite, type CustomCoasterStationSite } from "../../coaster/station-sites.ts";
 import { planBounds, withRideOptions, type BuildPlan, type BuildPlanKind } from "../../solver/build-plan.ts";
 import { executeBuildPlan, type BuildResult } from "../build-executor.ts";
 import type { CommitSiteFeedback, CommitSiteOptions, PlacementMenu, SiteProposal } from "../engine.ts";

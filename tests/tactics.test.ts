@@ -15,19 +15,23 @@ import {
 } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import {
-  buildOccupiedSpans,
-  computePieceTimeline,
   evaluateMacroAttractors,
+  planAttractorApproaches,
+  scanSpatialAttractors,
+} from "../packages/orchestrator/src/coaster/attractors.ts";
+import { buildOccupiedSpans } from "../packages/orchestrator/src/coaster/catalog.ts";
+import {
+  computePieceTimeline,
   findDuelingNearMisses,
   mirrorTrackPieceType,
   orderRideTrackPieces,
-  planAttractorApproaches,
-  planCustomCoasterStationSites,
   planSyncedParallelStationSites,
   planTwinCoasterTrack,
+} from "../packages/orchestrator/src/coaster/dueling.ts";
+import {
+  planCustomCoasterStationSites,
   replanCustomCoasterStationSite,
-  scanSpatialAttractors,
-} from "../packages/orchestrator/src/coaster/index.ts";
+} from "../packages/orchestrator/src/coaster/station-sites.ts";
 import {
   TRANSPORT_DEFAULT_PRICE_TENTHS,
   isPointToPointTransport,
@@ -87,7 +91,8 @@ test("planTransportRideRoutes builds a 2-station closed loop with 4 huts/paths a
   );
   const priceStep = p.plan.steps.find((s) => s.call.action === "ridesetprice");
   assert.equal(priceStep?.call.args.price, TRANSPORT_DEFAULT_PRICE_TENTHS);
-  assert.ok(manhattan(p.station1, p.station2) >= 10);
+  const [s1, s2] = p.stations.map(({ origin }) => ({ x: worldToTile(origin.x), y: worldToTile(origin.y) }));
+  assert.ok(manhattan(s1!, s2!) >= 10);
 });
 
 /** A 48x48 grid with one straight footpath across the middle. */
@@ -141,8 +146,8 @@ test("planTransportRouteAt replans the same two stations on a changed map, or re
   withObstacle.applyTiles([{ ...withObstacle.get(blocked.x, blocked.y)!, owned: false }]);
   const rerouted = replan(withObstacle);
   assert.ok(rerouted, "Route should be replanned around a mid-route obstacle");
-  assert.deepEqual(rerouted.station1, proposal.station1);
-  assert.deepEqual(rerouted.station2, proposal.station2);
+  assert.deepEqual(rerouted.plan.site, proposal.plan.site);
+  assert.deepEqual(rerouted.stations[1].stationTiles, proposal.stations[1].stationTiles);
   assert.ok(!tileSet(rerouted.plan.footprint).has(`${blocked.x},${blocked.y}`), "Replanned route must avoid the obstacle");
   assert.notDeepEqual(rerouted.plan.steps, proposal.plan.steps);
 
@@ -339,6 +344,7 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
       pieceIndex: i,
       visited: true,
       entrySpeedMph: 12,
+      entryTick: i * 10,
       exitSpeedMph: 12,
       minSpeedMph: 12,
       maxSpeedMph: 12,
@@ -348,15 +354,15 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
     })),
   };
 
-  const timelineA = computePieceTimeline(ordered.ordered, simMock, segs);
+  const timelineA = computePieceTimeline(ordered.ordered, simMock);
   assert.equal(timelineA.length, ordered.ordered.length);
 
   // A train that stalls part-way has no timeline beyond the last piece it reached.
   const stalled = {
     ...simMock,
-    pieceStats: simMock.pieceStats.map((st, i) => (i >= 6 ? { ...st, visited: false } : st)),
+    pieceStats: simMock.pieceStats.map((st, i) => (i >= 6 ? { ...st, visited: false, entryTick: undefined } : st)),
   };
-  assert.equal(computePieceTimeline(ordered.ordered, stalled, segs).length, 6);
+  assert.equal(computePieceTimeline(ordered.ordered, stalled).length, 6);
   const timelineB = timelineA.map((pt) => ({ ...pt, y: pt.y + 32 }));
   const hit = findDuelingNearMisses(timelineB, timelineA, "Duel A", 4);
   assert.ok(hit, "Lockstep parallel track should register a dueling near-miss");
@@ -771,7 +777,6 @@ test("Chairlift point-to-point transport, verified attractor approaches, and mir
         entryTick: i * 40,
       })),
     },
-    segs,
   );
   assert.deepEqual(
     tickTimeline.map((p) => p.tSeconds),

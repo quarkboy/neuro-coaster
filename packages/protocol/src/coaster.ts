@@ -25,7 +25,6 @@ export interface CoasterDiagnostic {
   severity: "info" | "warning" | "fatal";
   kind: CoasterDiagnosticKind;
   message: string;
-  suggestedFix?: string;
 }
 
 export interface CoasterCapabilitiesResult {
@@ -39,20 +38,13 @@ export interface CoasterRideSpecParams {
   rideObject?: number;
 }
 
+/** What the list of supported pieces does not tell. */
 export interface CoasterRideSpecFlags {
   chainLift: boolean;
   steepLift: boolean;
   curvedLift?: boolean;
   startsInverted?: boolean;
   pairedFlyerTwists?: boolean;
-  bankedCurves: boolean;
-  brakes: boolean;
-  blockBrakes: boolean;
-  boosters: boolean;
-  verticalLoop: boolean;
-  corkscrew: boolean;
-  steepSlopes: boolean;
-  helix: boolean;
   poweredTrains?: boolean;
   upInclineRequiresLift?: boolean;
   noTestMode?: boolean;

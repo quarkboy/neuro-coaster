@@ -17,11 +17,8 @@ import {
   type TileXY,
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import {
-  CoasterDraftSession,
-  planCustomCoasterStationSites,
-  type CoasterBuilderView,
-} from "../packages/orchestrator/src/coaster/index.ts";
+import { CoasterDraftSession, type CoasterBuilderView } from "../packages/orchestrator/src/coaster/session.ts";
+import { planCustomCoasterStationSites } from "../packages/orchestrator/src/coaster/station-sites.ts";
 import { ParkDirector } from "../packages/orchestrator/src/director/park-director.ts";
 import { MotorEngine, type MotorLink } from "../packages/orchestrator/src/motor/engine.ts";
 import { MotorStage } from "../packages/orchestrator/src/motor/motor-stage.ts";
@@ -50,6 +47,7 @@ import { parseOptions } from "./helpers/menu.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { makeOfflineSegments, makeOfflineSpec, makeParkGrid } from "./helpers/offline-world.ts";
 import { StubDirectorEngine, makeStubCoasterDraft } from "./helpers/stub-engine.ts";
+import { startDraft } from "./helpers/coaster-drafts.ts";
 
 
 test("color themes resolve valid palettes, build appearance calls, and inject before open in BuildPlan", () => {
@@ -253,6 +251,9 @@ const makeMockIpc = (): { client: IpcClient; executedActions: EngineActionCall[]
     coasterCapabilities: async () => ({ available: true, version: 1 }),
     coasterSimulate: async (req: { pieces: unknown[] }) => simOk(req.pieces.length),
     coasterExportTd6: async () => ({ ok: false, error: "disabled" }),
+    queryBatch: async (calls: EngineActionCall[]): Promise<ExecuteBatchResult> => ({
+      completedCount: calls.length, results: calls.map(() => ({ ok: true, error: 0, cost: 100 })),
+    }),
     executeBatch: async (calls: EngineActionCall[]): Promise<ExecuteBatchResult> => {
       executedActions.push(...calls);
       return {
@@ -323,7 +324,7 @@ test("CoasterDraftSession drives Stage choreography when non-instant and MotorSt
     };
 
     const { client, executedActions } = makeMockIpc();
-    const started = await CoasterDraftSession.start(
+    const started = await startDraft(
       { client, getGrid: async () => grid, stage, segmentsByType: segs, pathStyle: { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false } },
       site,
       { name: "Choreo Coaster", colorTheme: "classic" },
@@ -383,7 +384,7 @@ test("CoasterDraftSession drives Stage choreography when non-instant and MotorSt
       canIdle: () => true,
     };
     const { client } = makeMockIpc();
-    const started = await CoasterDraftSession.start(
+    const started = await startDraft(
       { client, getGrid: async () => grid, stage, segmentsByType: segs, pathStyle: { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false } },
       site,
       { name: "Instant Coaster" },
@@ -474,7 +475,7 @@ test("CoasterDraftSession notices a ride built beside the draft after it was ope
 
   const around: { tracks: RideTrackPieceInfo[]; heatCells: [] } = { tracks: [], heatCells: [] };
   let reads = 0;
-  const started = await CoasterDraftSession.start(
+  const started = await startDraft(
     {
       client: makeMockIpc().client,
       getGrid: async () => grid,
@@ -648,7 +649,7 @@ test("a tunnel suggestion crosses a ridge, survives undo and yields to simulator
   }, spec, segmentsByType, { maxSites: 1 });
   assert.ok(site);
   const { client } = makeMockIpc();
-  const started = await CoasterDraftSession.start({
+  const started = await startDraft({
     client, segmentsByType, getGrid: async () => grid, stage: new HeadlessStage(),
     pathStyle: { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false },
   }, site, { name: "Daylight" });
@@ -688,7 +689,6 @@ function departureFixture() {
   segmentsByType.set(TrackElemType.BRAKES, { ...segmentsByType.get(TrackElemType.FLAT)!, type: TrackElemType.BRAKES });
   for (let x = 12; x < 24; x++) Object.assign(grid.get(x, 13)!, { hasPath: true, pathZ: 112, pathEdges: 5 });
   const spec = makeOfflineSpec([...segmentsByType.keys()]);
-  spec.flags.brakes = true;
   const [site] = planCustomCoasterStationSites(grid, {
     category: "rollercoaster", rideType: spec.rideType, objectIndex: 0,
     identifier: "rct2.ride.co1", legacyIdentifier: "CO1", name: "Junior Coaster",
@@ -717,7 +717,7 @@ test("station preflight rejects standing trees and native departure conflicts be
     probes++;
     return { ...simOk(req.pieces.length), placementError: "Redwood Tree" };
   };
-  assert.equal((await CoasterDraftSession.start(deps, site)).ok, false);
+  assert.equal((await startDraft(deps, site)).ok, false);
   assert.ok(probes > 0);
   assert.deepEqual(executedActions, []);
 });
@@ -734,7 +734,7 @@ test("a blocked replacement loses its menu entry and hint without removing live 
     } else if (req.pieces.at(-1)?.type === TrackElemType.FLAT) sim.stationOverspeed = true;
     return sim;
   };
-  const start = await CoasterDraftSession.start(deps, site);
+  const start = await startDraft(deps, site);
   assert.ok(start.ok);
   const straight = start.view.options.find(o => o.macroId === "straight_2")!;
   const built = await start.session.addElement(straight.choice);
@@ -749,7 +749,6 @@ test("a blocked replacement loses its menu entry and hint without removing live 
   assert.deepEqual(result.draft!.fixes, []);
   const warning = result.draft!.diagnostics.find(d => d.kind === "station_overspeed");
   assert.ok(warning);
-  assert.equal(warning.suggestedFix, undefined);
   assert.doesNotMatch(warning.message, /brake run/);
 });
 
@@ -779,7 +778,7 @@ test("an obstructed wider turn leaves the valid trim brake fix numbered first", 
     }
     return sim;
   };
-  const start = await CoasterDraftSession.start(deps, site);
+  const start = await startDraft(deps, site);
   assert.ok(start.ok);
   const straight = start.view.options.find(o => o.macroId === "straight_2")!;
   const first = await start.session.addElement(straight.choice);
@@ -812,7 +811,7 @@ test("a station losing all departures after preflight is removed", async () => {
     ...simOk(req.pieces.length),
     ...(req.excludeRideId === 77 && req.pieces.length > 4 ? { placementError: "blocked" } : {}),
   });
-  assert.equal((await CoasterDraftSession.start(deps, site)).ok, false);
+  assert.equal((await startDraft(deps, site)).ok, false);
   assert.ok(executedActions.some(c => c.action === "ridecreate"));
   assert.equal(executedActions.at(-1)?.action, "ridedemolish");
 });
@@ -821,7 +820,7 @@ test("a launch-only coaster rejects continuous circuit before sending any settin
   const { deps, site, executedActions } = departureFixture();
   site.spec.defaultMode = RideMode.LIM_POWERED_LAUNCH;
   site.spec.modes = [RideMode.LIM_POWERED_LAUNCH];
-  const start = await CoasterDraftSession.start(deps, site);
+  const start = await startDraft(deps, site);
   assert.ok(start.ok);
   const before = executedActions.length;
   const result = await start.session.tune({ mode: "continuous_circuit", trains: 2 });
@@ -836,7 +835,7 @@ test("block-sectioned circuit is supported and tuning reports only successful se
   const { deps, site, executedActions } = departureFixture();
   site.spec.defaultMode = RideMode.POWERED_LAUNCH;
   site.spec.modes = [RideMode.POWERED_LAUNCH, RideMode.CONTINUOUS_CIRCUIT_BLOCK_SECTIONED];
-  const start = await CoasterDraftSession.start(deps, site);
+  const start = await startDraft(deps, site);
   assert.ok(start.ok);
   const switched = await start.session.tune({ mode: "continuous_circuit" });
   assert.ok(switched.ok);
@@ -870,7 +869,7 @@ function failSecondPiece(client: IpcClient, action: "trackplace" | "trackremove"
 
 test("a partial placement and a failed undo leave draft history available for retry", async () => {
   const { deps, site, executedActions } = departureFixture();
-  const start = await CoasterDraftSession.start(deps, site);
+  const start = await startDraft(deps, site);
   assert.ok(start.ok);
   const { session, view } = start;
   failSecondPiece(deps.client, "trackplace");
@@ -900,7 +899,7 @@ test("a partial placement and a failed undo leave draft history available for re
 
 test("a failed automatic closure rolls back its prefix and can finish on retry", async () => {
   const { deps, site, executedActions } = departureFixture();
-  const start = await CoasterDraftSession.start(deps, site);
+  const start = await startDraft(deps, site);
   assert.ok(start.ok);
   const added = await start.session.addElement(start.view.options[0]!.choice);
   assert.ok(added.ok && added.draft?.canCloseNow);
@@ -919,7 +918,7 @@ test("a failed automatic closure rolls back its prefix and can finish on retry",
 
 test("missing station track blocks finishing before any doorway or status action", async () => {
   const { deps, site, executedActions } = departureFixture();
-  const start = await CoasterDraftSession.start(deps, site);
+  const start = await startDraft(deps, site);
   assert.ok(start.ok);
   const added = await start.session.addElement(start.view.options[0]!.choice);
   assert.ok(added.ok && added.draft?.canCloseNow);

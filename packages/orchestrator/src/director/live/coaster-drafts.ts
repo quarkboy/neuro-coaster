@@ -1,6 +1,7 @@
 import { markAction } from "../action-timing.ts";
 import { executeBuildPlan } from "../build-executor.ts";
-import { CoasterDraftSession, type CoasterTuneOptions } from "../../coaster/index.ts";
+import type { CoasterTuneOptions } from "../../coaster/operating-modes.ts";
+import { CoasterDraftSession } from "../../coaster/session.ts";
 import type { ColorTheme } from "../../solver/color-themes.ts";
 import type {
   ActionExecutionFeedback,
@@ -62,10 +63,6 @@ export class CoasterDrafts {
           client: ctx.client,
           getGrid: () => ctx.world.getGrid(),
           stage: ctx.stage,
-          onRideCreated: opts.onRideCreated,
-          buildStation: ctx.stage.beginBuild && !ctx.stage.instant
-            ? plan => executeBuildPlan(ctx.client, plan, ctx.stage, { signal: opts.signal, onRideCreated: opts.onRideCreated })
-            : undefined,
           segmentsByType: catalog.segmentsByType,
           pathStyle: catalog.pathStyle,
           readSurroundings: async () => {
@@ -75,6 +72,7 @@ export class CoasterDrafts {
           syncPartner: payload.syncPartner,
         },
         current.site,
+        plan => executeBuildPlan(ctx.client, plan, ctx.stage, { signal: opts.signal, onRideCreated: opts.onRideCreated }),
         { name: opts.name, priceTenths: opts.priceTenths, colorTheme: opts.colorTheme },
       );
       if (!started.ok) {

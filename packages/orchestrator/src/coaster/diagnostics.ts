@@ -34,14 +34,11 @@ export interface CoasterFix {
   kind: CoasterFixKind;
   sectionIndex: number;
   summary: string;
-  /** True when the fix keeps the exact track geometry and closure intact. */
-  preservesGeometry: boolean;
 }
 
 interface CoasterAnalysisResult {
   diagnostics: CoasterDiagnostic[];
   fixes: CoasterFix[];
-  summaryLines: string[];
 }
 
 interface AppliedCoasterFix {
@@ -52,24 +49,26 @@ interface AppliedCoasterFix {
 
 const E = TrackElemType;
 
-const LATERAL_G_WARN = 2.4;
-const LATERAL_G_FATAL = 2.8;
+export const LATERAL_G_WARN = 2.4;
+export const LATERAL_G_FATAL = 2.8;
 const POS_VERT_G_WARN = 4.8;
 const NEG_VERT_G_WARN = -1.8;
 const STATION_OVERSPEED_WARN_MPH = 24;
 
-const UNBANKED_TURN_TYPES = new Set<number>([
-  E.LEFT_QUARTER_TURN_3_TILES,
-  E.RIGHT_QUARTER_TURN_3_TILES,
-  E.LEFT_QUARTER_TURN_5_TILES,
-  E.RIGHT_QUARTER_TURN_5_TILES,
+/** Level turns, with the pieces that bank them. */
+const BANKED_TURNS = new Map<number, { entry: number; turn: number; exit: number }>([
+  [E.LEFT_QUARTER_TURN_3_TILES, { entry: E.FLAT_TO_LEFT_BANK, turn: E.LEFT_BANKED_QUARTER_TURN_3_TILES, exit: E.LEFT_BANK_TO_FLAT }],
+  [E.RIGHT_QUARTER_TURN_3_TILES, { entry: E.FLAT_TO_RIGHT_BANK, turn: E.RIGHT_BANKED_QUARTER_TURN_3_TILES, exit: E.RIGHT_BANK_TO_FLAT }],
+  [E.LEFT_QUARTER_TURN_5_TILES, { entry: E.FLAT_TO_LEFT_BANK, turn: E.BANKED_LEFT_QUARTER_TURN_5_TILES, exit: E.LEFT_BANK_TO_FLAT }],
+  [E.RIGHT_QUARTER_TURN_5_TILES, { entry: E.FLAT_TO_RIGHT_BANK, turn: E.BANKED_RIGHT_QUARTER_TURN_5_TILES, exit: E.RIGHT_BANK_TO_FLAT }],
 ]);
 
-const TIGHT_TURN_TYPES = new Set<number>([
-  E.LEFT_QUARTER_TURN_3_TILES,
-  E.RIGHT_QUARTER_TURN_3_TILES,
-  E.LEFT_BANKED_QUARTER_TURN_3_TILES,
-  E.RIGHT_BANKED_QUARTER_TURN_3_TILES,
+/** Tight turns, with the wide turn that can replace them. */
+const WIDE_TURNS = new Map<number, number>([
+  [E.LEFT_QUARTER_TURN_3_TILES, E.LEFT_QUARTER_TURN_5_TILES],
+  [E.RIGHT_QUARTER_TURN_3_TILES, E.RIGHT_QUARTER_TURN_5_TILES],
+  [E.LEFT_BANKED_QUARTER_TURN_3_TILES, E.BANKED_LEFT_QUARTER_TURN_5_TILES],
+  [E.RIGHT_BANKED_QUARTER_TURN_3_TILES, E.BANKED_RIGHT_QUARTER_TURN_5_TILES],
 ]);
 
 const CLIMB_SLOPE_TYPES = new Set<number>([E.FLAT_TO_UP_25, E.UP_25, E.UP_25_TO_FLAT]);
@@ -90,61 +89,37 @@ function sectionLabel(sections: readonly DraftSection[], sectionIndex: number): 
   return sec ? `#${sectionIndex + 1} (${sec.label})` : `#${sectionIndex + 1}`;
 }
 
-function hasPrecedingFlatPieces(pieces: readonly CoasterSimPieceInput[], beforeIndex: number, minCount = 1): boolean {
-  let count = 0;
-  for (let i = beforeIndex - 1; i >= Math.max(0, beforeIndex - 4); i--) {
-    const t = pieces[i]?.type;
-    if (t === E.FLAT && !pieces[i]?.hasChain) count++;
-  }
-  return count >= minCount;
+function isPlainFlat(piece: { type: number; hasChain?: boolean } | undefined): boolean {
+  return piece?.type === E.FLAT && !piece.hasChain;
 }
 
-function hasTrailingFlatBeforeStation(pieces: readonly CoasterSimPieceInput[]): boolean {
-  for (let i = pieces.length - 1; i >= Math.max(0, pieces.length - 4); i--) {
-    if (pieces[i]?.type === E.FLAT && !pieces[i]?.hasChain) return true;
-  }
-  return false;
+/** Whether brakes or boosters could replace flat track shortly before a piece. */
+function hasFlatBefore(pieces: readonly CoasterSimPieceInput[], beforeIndex: number): boolean {
+  return pieces.slice(Math.max(0, beforeIndex - 4), beforeIndex).some(isPlainFlat);
 }
 
 function hasUnpoweredClimb(section: DraftSection | undefined): boolean {
-  if (!section) return false;
-  return section.pieces.some((p) => CLIMB_SLOPE_TYPES.has(p.type) && !p.hasChain);
+  return !!section?.pieces.some((p) => CLIMB_SLOPE_TYPES.has(p.type) && !p.hasChain);
 }
 
 function canLowerHill(section: DraftSection | undefined): boolean {
-  if (!section) return false;
-  const up25 = section.pieces.filter((p) => p.type === E.UP_25).length;
-  const down25 = section.pieces.filter((p) => p.type === E.DOWN_25).length;
-  return up25 >= 1 && (down25 >= 1 || section.pieces.every((p) => CLIMB_SLOPE_TYPES.has(p.type)));
+  if (!section?.pieces.some((p) => p.type === E.UP_25)) return false;
+  return section.pieces.some((p) => p.type === E.DOWN_25) || section.pieces.every((p) => CLIMB_SLOPE_TYPES.has(p.type));
 }
 
 function hasBankableTurn(section: DraftSection | undefined): boolean {
-  if (!section) return false;
-  return section.pieces.some((p) => UNBANKED_TURN_TYPES.has(p.type));
+  return !!section?.pieces.some((p) => BANKED_TURNS.has(p.type));
 }
 
 function hasWidenableTurn(section: DraftSection | undefined): boolean {
-  if (!section) return false;
-  return section.pieces.some((p) => TIGHT_TURN_TYPES.has(p.type));
+  return !!section?.pieces.some((p) => WIDE_TURNS.has(p.type));
 }
 
+/** A lone turn between flat pieces can be banked without moving the track after it. */
 function canBankInPlace(sections: readonly DraftSection[], sectionIndex: number): boolean {
   const sec = sections[sectionIndex];
-  if (!sec || sec.pieces.length !== 1 || !UNBANKED_TURN_TYPES.has(sec.pieces[0]!.type)) {
-    return false;
-  }
-  const prev = sections[sectionIndex - 1];
-  const next = sections[sectionIndex + 1];
-  return Boolean(
-    prev &&
-      next &&
-      prev.pieces.length > 0 &&
-      next.pieces.length > 0 &&
-      prev.pieces[prev.pieces.length - 1]!.type === E.FLAT &&
-      !prev.pieces[prev.pieces.length - 1]!.hasChain &&
-      next.pieces[0]!.type === E.FLAT &&
-      !next.pieces[0]!.hasChain,
-  );
+  return sec?.pieces.length === 1 && hasBankableTurn(sec) &&
+    isPlainFlat(sections[sectionIndex - 1]?.pieces.at(-1)) && isPlainFlat(sections[sectionIndex + 1]?.pieces[0]);
 }
 
 /**
@@ -170,7 +145,7 @@ export function analyzeCoasterSimulation(
   };
 
   // Fix IDs follow diagnostic order and are used directly by apply_fix.
-  const ctx = { draft, sim, diagnostics, fixes, allowed, supported, pushFix };
+  const ctx = { draft, sim, diagnostics, allowed, supported, pushFix };
   checkStall(ctx);
   checkStation(ctx);
   checkForces(ctx);
@@ -184,21 +159,19 @@ export function analyzeCoasterSimulation(
     });
   }
 
-  const summaryLines = diagnostics.map((d) => `[${d.severity.toUpperCase()}] ${d.message}`);
-  return { diagnostics, fixes, summaryLines };
+  return { diagnostics, fixes };
 }
 
 interface AnalysisContext {
   draft: CoasterDraftSnapshot;
   sim: CoasterSimResult;
   diagnostics: CoasterDiagnostic[];
-  fixes: CoasterFix[];
   allowed: (kind: CoasterFixKind, sectionIndex: number) => boolean;
   supported: ReadonlySet<number>;
   pushFix: (fix: Omit<CoasterFix, "fixId">) => void;
 }
 
-function checkStall({ draft, sim, allowed, supported, fixes, pushFix, diagnostics }: AnalysisContext) {
+function checkStall({ draft, sim, allowed, supported, pushFix, diagnostics }: AnalysisContext) {
   if (sim.stalled) {
     const stallPieceIdx = sim.stallPieceIndex ?? Math.max(0, draft.pieces.length - 1);
     const secIdx = findSectionIndex(draft.sections, stallPieceIdx);
@@ -212,7 +185,6 @@ function checkStall({ draft, sim, allowed, supported, fixes, pushFix, diagnostic
         kind: "add_chain_lift",
         sectionIndex: secIdx,
         summary: `Add chain lift to unpowered climb in section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: true,
       });
     }
     if (allowed("lower_hill", secIdx) && canLowerHill(sec)) {
@@ -221,7 +193,6 @@ function checkStall({ draft, sim, allowed, supported, fixes, pushFix, diagnostic
         kind: "lower_hill",
         sectionIndex: secIdx,
         summary: `Lower crest height in section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: false,
       });
     }
     if (allowed("boost_lift_speed", 0) && draft.spec.flags.chainLift && draft.liftSpeed < draft.spec.liftSpeedMax) {
@@ -230,20 +201,17 @@ function checkStall({ draft, sim, allowed, supported, fixes, pushFix, diagnostic
         kind: "boost_lift_speed",
         sectionIndex: 0,
         summary: `Increase chain lift speed (${draft.liftSpeed} -> ${Math.min(draft.spec.liftSpeedMax, draft.liftSpeed + 2)})`,
-        preservesGeometry: true,
       });
     }
     if (
-      allowed("add_booster", secIdx) && draft.spec.flags.boosters &&
-      supported.has(E.BOOSTER) &&
-      hasPrecedingFlatPieces(draft.pieces, sec?.startIndex ?? stallPieceIdx, 1)
+      allowed("add_booster", secIdx) && supported.has(E.BOOSTER) &&
+      hasFlatBefore(draft.pieces, sec?.startIndex ?? stallPieceIdx)
     ) {
       fixHints.push("add boosters before the hill");
       pushFix({
         kind: "add_booster",
         sectionIndex: secIdx,
         summary: `Add booster track before section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: true,
       });
     }
 
@@ -253,10 +221,8 @@ function checkStall({ draft, sim, allowed, supported, fixes, pushFix, diagnostic
       severity: "fatal",
       kind: "stall",
       message: `Train stalls in section ${sectionLabel(draft.sections, secIdx)} (entered at ${entryMph} mph)${hintText}`,
-      suggestedFix: fixes[0]?.summary,
     });
   }
-
 }
 
 function checkStation({ draft, sim, allowed, supported, pushFix, diagnostics }: AnalysisContext) {
@@ -265,13 +231,12 @@ function checkStation({ draft, sim, allowed, supported, pushFix, diagnostics }: 
   if (sim.stationOverspeed || (sim.completedCircuit && exitIntoStationMph > STATION_OVERSPEED_WARN_MPH)) {
     const lastSecIdx = Math.max(0, draft.sections.length - 1);
     const speedDisplay = Math.round(sim.stationOverspeed ? Math.max(sim.headSpeedMph, exitIntoStationMph) : exitIntoStationMph);
-    const canBrake = allowed("add_station_brakes", lastSecIdx) && draft.spec.flags.brakes && supported.has(E.BRAKES) && hasTrailingFlatBeforeStation(draft.pieces);
+    const canBrake = allowed("add_station_brakes", lastSecIdx) && supported.has(E.BRAKES) && hasFlatBefore(draft.pieces, draft.pieces.length);
     if (canBrake) {
       pushFix({
         kind: "add_station_brakes",
         sectionIndex: lastSecIdx,
         summary: "Add graduated brake run before the station (~9 mph entry)",
-        preservesGeometry: true,
       });
     }
     diagnostics.push({
@@ -279,36 +244,32 @@ function checkStation({ draft, sim, allowed, supported, pushFix, diagnostics }: 
       severity: sim.stationOverspeed ? "fatal" : "warning",
       kind: "station_overspeed",
       message: `Train enters station fast (~${speedDisplay} mph)${canBrake ? " — add a brake run before closing the circuit." : "."}`,
-      suggestedFix: canBrake ? "Add graduated brake run before the station" : undefined,
     });
   }
-
 }
 
-function offerTrim({ draft, allowed, supported, pushFix }: AnalysisContext, sectionIndex: number, pieceIndex: number) {
+/** Whether trim brakes were offered before the section. */
+function offerTrim({ draft, allowed, supported, pushFix }: AnalysisContext, sectionIndex: number, pieceIndex: number): boolean {
   const start = draft.sections[sectionIndex]?.startIndex ?? pieceIndex;
-  if (!allowed("add_trim_brakes", sectionIndex) || !draft.spec.flags.brakes || !supported.has(E.BRAKES) ||
-    !hasPrecedingFlatPieces(draft.pieces, start, 1)) return false;
+  if (!allowed("add_trim_brakes", sectionIndex) || !supported.has(E.BRAKES) ||
+    !hasFlatBefore(draft.pieces, start)) return false;
   pushFix({
     kind: "add_trim_brakes", sectionIndex,
     summary: `Add trim brakes before section ${sectionLabel(draft.sections, sectionIndex)}`,
-    preservesGeometry: true,
   });
   return true;
 }
 
 function checkVertical(ctx: AnalysisContext, piece: CoasterPieceTelemetry, positive: boolean) {
   const sectionIndex = findSectionIndex(ctx.draft.sections, piece.pieceIndex);
-  const canTrim = offerTrim(ctx, sectionIndex, piece.pieceIndex);
+  offerTrim(ctx, sectionIndex, piece.pieceIndex);
   const g = positive ? piece.maxVerticalG : piece.minVerticalG;
   const fatal = positive ? g > 5.8 : g < -2.4;
   const label = positive ? "High positive vertical G" : "Strong negative G";
-  const fix = positive ? "Add trim brakes before pullout" : "Add trim brakes before crest";
   ctx.diagnostics.push({
     sectionIndex, severity: fatal ? "fatal" : "warning",
     kind: positive ? "high_vertical_g" : "negative_vertical_g",
     message: `${label} (${g.toFixed(2)}G at ${Math.round(piece.maxSpeedMph)} mph) in section ${sectionLabel(ctx.draft.sections, sectionIndex)}.`,
-    suggestedFix: canTrim ? fix : undefined,
   });
 }
 
@@ -332,13 +293,12 @@ function checkForces(ctx: AnalysisContext) {
     const mph = Math.round(worstLatPiece.maxSpeedMph);
     const hints: string[] = [];
 
-    if (allowed("bank_turn", secIdx) && hasBankableTurn(sec) && draft.spec.flags.bankedCurves) {
+    if (allowed("bank_turn", secIdx) && hasBankableTurn(sec) && supported.has(E.FLAT_TO_LEFT_BANK)) {
       hints.push("bank the turn");
       pushFix({
         kind: "bank_turn",
         sectionIndex: secIdx,
         summary: `Bank turn in section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: canBankInPlace(draft.sections, secIdx),
       });
     }
     if (
@@ -351,7 +311,6 @@ function checkForces(ctx: AnalysisContext) {
         kind: "widen_turn",
         sectionIndex: secIdx,
         summary: `Widen tight turn in section ${sectionLabel(draft.sections, secIdx)}`,
-        preservesGeometry: false,
       });
     }
     if (offerTrim(ctx, secIdx, worstLatPiece.pieceIndex)) hints.push("add trim brakes before the turn");
@@ -361,7 +320,6 @@ function checkForces(ctx: AnalysisContext) {
       severity: worstLatPiece.maxLateralG >= LATERAL_G_FATAL ? "fatal" : "warning",
       kind: "high_lateral_g",
       message: `High lateral G (${gStr}G at ${mph} mph) in section ${sectionLabel(draft.sections, secIdx)}${hints.length > 0 ? ` — ${hints.join(", or ")}.` : "."}`,
-      suggestedFix: hints[0],
     });
   }
 
@@ -369,64 +327,23 @@ function checkForces(ctx: AnalysisContext) {
   if (worstNegVertPiece && worstNegVertPiece.minVerticalG < NEG_VERT_G_WARN) checkVertical(ctx, worstNegVertPiece, false);
 }
 
-function bankPiece(type: number): number | null {
-  switch (type) {
-    case E.LEFT_QUARTER_TURN_3_TILES:
-      return E.LEFT_BANKED_QUARTER_TURN_3_TILES;
-    case E.RIGHT_QUARTER_TURN_3_TILES:
-      return E.RIGHT_BANKED_QUARTER_TURN_3_TILES;
-    case E.LEFT_QUARTER_TURN_5_TILES:
-      return E.BANKED_LEFT_QUARTER_TURN_5_TILES;
-    case E.RIGHT_QUARTER_TURN_5_TILES:
-      return E.BANKED_RIGHT_QUARTER_TURN_5_TILES;
-    default:
-      return null;
-  }
-}
-
-function bankEntryAndExit(type: number): { entry: number; exit: number } | null {
-  switch (type) {
-    case E.LEFT_QUARTER_TURN_3_TILES:
-    case E.LEFT_QUARTER_TURN_5_TILES:
-      return { entry: E.FLAT_TO_LEFT_BANK, exit: E.LEFT_BANK_TO_FLAT };
-    case E.RIGHT_QUARTER_TURN_3_TILES:
-    case E.RIGHT_QUARTER_TURN_5_TILES:
-      return { entry: E.FLAT_TO_RIGHT_BANK, exit: E.RIGHT_BANK_TO_FLAT };
-    default:
-      return null;
-  }
-}
-
-function widenPiece(type: number): number | null {
-  switch (type) {
-    case E.LEFT_QUARTER_TURN_3_TILES:
-      return E.LEFT_QUARTER_TURN_5_TILES;
-    case E.RIGHT_QUARTER_TURN_3_TILES:
-      return E.RIGHT_QUARTER_TURN_5_TILES;
-    case E.LEFT_BANKED_QUARTER_TURN_3_TILES:
-      return E.BANKED_LEFT_QUARTER_TURN_5_TILES;
-    case E.RIGHT_BANKED_QUARTER_TURN_3_TILES:
-      return E.BANKED_RIGHT_QUARTER_TURN_5_TILES;
-    default:
-      return null;
-  }
-}
-
+/**
+ * Replaces the last run of plain flat track before a section, nearest piece
+ * first, with at most `count` pieces that set the train's speed.
+ */
 function replacePrecedingFlats(
   sections: DraftSection[],
   targetSectionIndex: number,
-  maxToReplace: number,
-  replacementType: number,
-  brakeSpeed: number,
+  count: number,
+  type: number,
+  speed: (replaced: number) => number,
 ): boolean {
   let replaced = 0;
-  for (let sIdx = targetSectionIndex - 1; sIdx >= 0 && replaced < maxToReplace; sIdx--) {
-    const sec = sections[sIdx]!;
-    for (let pIdx = sec.pieces.length - 1; pIdx >= 0 && replaced < maxToReplace; pIdx--) {
-      const pc = sec.pieces[pIdx]!;
-      if (pc.type === E.FLAT && !pc.hasChain) {
-        sec.pieces[pIdx] = { type: replacementType, brakeSpeed };
-        replaced++;
+  for (let sIdx = targetSectionIndex - 1; sIdx >= 0 && replaced < count; sIdx--) {
+    const { pieces } = sections[sIdx]!;
+    for (let pIdx = pieces.length - 1; pIdx >= 0 && replaced < count; pIdx--) {
+      if (isPlainFlat(pieces[pIdx])) {
+        pieces[pIdx] = { type, brakeSpeed: speed(replaced++) };
       } else if (replaced > 0) {
         return true;
       }
@@ -460,15 +377,8 @@ export function applyCoasterFix(
     }
 
     case "add_chain_lift": {
-      if (!target) return null;
-      let changed = false;
-      for (const piece of target.pieces) {
-        if (CLIMB_SLOPE_TYPES.has(piece.type) && !piece.hasChain) {
-          piece.hasChain = true;
-          changed = true;
-        }
-      }
-      if (!changed) return null;
+      if (!target || !hasUnpoweredClimb(target)) return null;
+      for (const piece of target.pieces) if (CLIMB_SLOPE_TYPES.has(piece.type)) piece.hasChain = true;
       break;
     }
 
@@ -495,75 +405,40 @@ export function applyCoasterFix(
     }
 
     case "bank_turn": {
-      if (!target) return null;
+      if (!target || !hasBankableTurn(target)) return null;
       if (canBankInPlace(sections, fix.sectionIndex)) {
-        const turnType = target.pieces[0]!.type;
-        const banked = bankPiece(turnType);
-        const transition = bankEntryAndExit(turnType);
-        if (banked === null || transition === null) return null;
-        const prev = sections[fix.sectionIndex - 1]!;
-        const next = sections[fix.sectionIndex + 1]!;
-        prev.pieces[prev.pieces.length - 1] = { type: transition.entry };
-        target.pieces[0] = { type: banked };
-        next.pieces[0] = { type: transition.exit };
+        const { entry, turn, exit } = BANKED_TURNS.get(target.pieces[0]!.type)!;
+        sections[fix.sectionIndex - 1]!.pieces.splice(-1, 1, { type: entry });
+        target.pieces = [{ type: turn }];
+        sections[fix.sectionIndex + 1]!.pieces.splice(0, 1, { type: exit });
       } else {
-        const rebuilt: MacroPieceSpec[] = [];
-        let changed = false;
-        for (const piece of target.pieces) {
-          const banked = bankPiece(piece.type);
-          const transition = bankEntryAndExit(piece.type);
-          if (banked !== null && transition !== null) {
-            rebuilt.push({ type: transition.entry }, { type: banked }, { type: transition.exit });
-            changed = true;
-          } else {
-            rebuilt.push(piece);
-          }
-        }
-        if (!changed) return null;
-        target.pieces = rebuilt;
+        target.pieces = target.pieces.flatMap((piece): MacroPieceSpec[] => {
+          const banked = BANKED_TURNS.get(piece.type);
+          return banked ? [{ type: banked.entry }, { type: banked.turn }, { type: banked.exit }] : [piece];
+        });
       }
       break;
     }
 
     case "widen_turn": {
-      if (!target) return null;
-      let changed = false;
-      for (const piece of target.pieces) {
-        const wide = widenPiece(piece.type);
-        if (wide !== null) {
-          piece.type = wide;
-          changed = true;
-        }
-      }
-      if (!changed) return null;
+      if (!target || !hasWidenableTurn(target)) return null;
+      for (const piece of target.pieces) piece.type = WIDE_TURNS.get(piece.type) ?? piece.type;
       break;
     }
 
     case "add_trim_brakes": {
-      if (!replacePrecedingFlats(sections, fix.sectionIndex, 2, E.BRAKES, 10)) return null;
+      if (!replacePrecedingFlats(sections, fix.sectionIndex, 2, E.BRAKES, () => 10)) return null;
       break;
     }
 
     case "add_booster": {
-      if (!replacePrecedingFlats(sections, fix.sectionIndex, 3, E.BOOSTER, 14)) return null;
+      if (!replacePrecedingFlats(sections, fix.sectionIndex, 3, E.BOOSTER, () => 14)) return null;
       break;
     }
 
     case "add_station_brakes": {
-      let replaced = 0;
-      outer: for (let sIdx = sections.length - 1; sIdx >= 0 && replaced < 3; sIdx--) {
-        const sec = sections[sIdx]!;
-        for (let pIdx = sec.pieces.length - 1; pIdx >= 0 && replaced < 3; pIdx--) {
-          const pc = sec.pieces[pIdx]!;
-          if (pc.type === E.FLAT && !pc.hasChain) {
-            sec.pieces[pIdx] = { type: E.BRAKES, brakeSpeed: Math.min(30, 4 + replaced * 2) };
-            replaced++;
-          } else if (replaced > 0) {
-            break outer;
-          }
-        }
-      }
-      if (replaced === 0) return null;
+      // Slowest right before the platform.
+      if (!replacePrecedingFlats(sections, sections.length, 3, E.BRAKES, (replaced) => 4 + replaced * 2)) return null;
       break;
     }
   }
@@ -579,9 +454,5 @@ export function applyCoasterFix(
   const walked = walkMacroSpecs(draft.origin, flatSpecs, segmentsByType);
   if (!walked) return null;
 
-  return {
-    sections,
-    pieces: walked.pieces,
-    liftSpeed,
-  };
+  return { sections, pieces: walked.pieces, liftSpeed };
 }

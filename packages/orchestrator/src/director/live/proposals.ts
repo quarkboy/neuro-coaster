@@ -15,20 +15,18 @@ import {
   type InventedRideInfo,
   type TileXY,
 } from "@neuro-coaster/protocol";
+import { isCustomCoasterEligible } from "../../coaster/catalog.ts";
+import type { SyncPartnerInfo } from "../../coaster/draft-options.ts";
+import { computePieceTimeline, orderRideTrackPieces, planSyncedParallelStationSites } from "../../coaster/dueling.ts";
+import { describeStationSite } from "../../coaster/messages.ts";
+import { CoasterDraftSession } from "../../coaster/session.ts";
 import {
-  CoasterDraftSession,
-  starterFootprint,
   hutClearanceSpans,
-  plannedPathTilesToSpans,
-  computePieceTimeline,
-  describeStationSite,
-  isCustomCoasterEligible,
-  orderRideTrackPieces,
   planCustomCoasterStationSites,
-  planSyncedParallelStationSites,
+  plannedPathTilesToSpans,
+  starterFootprint,
   type CustomCoasterStationSite,
-  type SyncPartnerInfo,
-} from "../../coaster/index.ts";
+} from "../../coaster/station-sites.ts";
 import { bindStep, type BuildPlan } from "../../solver/build-plan.ts";
 import { FLAT_RIDE_SPECS, isFacilityRideType, planFlatRideAt, planFlatRideSites } from "../../solver/flat-rides.ts";
 import { planPathExpansions } from "../../solver/path-expansion.ts";
@@ -569,7 +567,7 @@ async function readSyncPartner(
       excludeRideId: rideId,
     })
     .catch(() => null);
-  const timeline = sim?.ok ? computePieceTimeline(ordered.ordered, sim, catalog.segmentsByType) : [];
+  const timeline = sim?.ok ? computePieceTimeline(ordered.ordered, sim) : [];
   return { partner: { rideId, name: ride.name, timeline, pieces: ordered.ordered }, stationOrigin: ordered.origin };
 }
 

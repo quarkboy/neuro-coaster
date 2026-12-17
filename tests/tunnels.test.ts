@@ -4,9 +4,12 @@ import test from "node:test";
 import { TrackElemType as E, dirDelta, tileToWorld } from "@neuro-coaster/protocol";
 import { makeGrid, makeOfflineSegments, makeOfflineSpec, makeParkGrid } from "./helpers/offline-world.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { startDraft } from "./helpers/coaster-drafts.ts";
+import { describeStationSite } from "../packages/orchestrator/src/coaster/messages.ts";
 import {
-  CoasterDraftSession, describeStationSite, planCustomCoasterStationSites, replanCustomCoasterStationSite,
-} from "../packages/orchestrator/src/coaster/index.ts";
+  planCustomCoasterStationSites,
+  replanCustomCoasterStationSite,
+} from "../packages/orchestrator/src/coaster/station-sites.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { cleaningGraph } from "../packages/orchestrator/src/world/handyman.ts";
 import { terrainBand, TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
@@ -308,7 +311,7 @@ test("OpenRCT2 builds the tunnel opening advertised by the station menu", async 
     const [site] = planCustomCoasterStationSites(await getGrid(), ride, spec, segmentsByType, { preferTunnels: true });
     assert.ok(site?.tunnel);
     assert.match(describeStationSite(site), /under lakebed/);
-    const started = await CoasterDraftSession.start({
+    const started = await startDraft({
       client, getGrid, segmentsByType, stage: new HeadlessStage(), pathStyle: await resolveFootpathStyle(client),
     }, site, { name: "Hill" });
     assert.ok(started.ok);

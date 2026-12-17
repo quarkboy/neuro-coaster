@@ -20,16 +20,17 @@ import {
   type SpatialAttractor,
 } from "./attractors.ts";
 import {
-  addOccupiedSpans,
   getSupportedMacroElements,
   isTrackFootprintClear,
   walkMacroElement,
+  withOccupiedSpans,
   type MacroCategory,
   type MacroPieceSpec,
   type OccupiedTrackSpans,
   type TrackClearanceOptions,
   type WalkedMacro,
 } from "./catalog.ts";
+import { LATERAL_G_FATAL } from "./diagnostics.ts";
 import { computePieceTimeline, findDuelingNearMisses, planTwinCoasterTrack, type TrackTimedPoint } from "./dueling.ts";
 import { tunnelCandidates, tunnelDescription } from "./tunnels.ts";
 import { rankMacroCandidates, returnScore } from "./ranking.ts";
@@ -80,6 +81,7 @@ const CLOSE_BRAKE_RUN_TILES = 2;
 const MIN_SECTIONS_TO_CLOSE = 2;
 /** A dueling near-miss outranks every spatial attractor. */
 const DUEL_STAR_SCORE = 80;
+
 /** World Z units to feet, as the game displays heights. */
 export function zToFeet(z: number): number {
   return Math.round((z / 8) * 0.75 / 0.3048);
@@ -94,7 +96,6 @@ export function shuttleReturned(sim: CoasterSimResult): boolean {
   return sim.ok && !sim.placementError && sim.completedCircuit && !sim.reachedEnd &&
     !sim.stalled && !sim.crashed && !sim.stationOverspeed;
 }
-
 
 interface ValidatedReturn {
   route: ReturnRouteResult;
@@ -138,10 +139,6 @@ export class DraftOptions {
     return options.map((option, i) => ({ ...option, choice: i + 1 }));
   }
 
-  private get routeLimits(): { allowChainClimb: true; maxHeightAboveGroundZ: number | undefined } {
-    return { allowChainClimb: true, maxHeightAboveGroundZ: this.ctx.clearanceOpts.maxHeightAboveGroundZ };
-  }
-
   private async buildSpecialOptions(grid: TileGrid): Promise<CoasterElementOption[]> {
     const options: CoasterElementOption[] = [];
     for (const macro of specialLayouts(this.spec)) {
@@ -160,9 +157,11 @@ export class DraftOptions {
     return options;
   }
 
-  /** A route from the track head back to the station, once there is something to close. */
-  // Share the same terrain-aware placement check between the menu and
-  // implicit finish. A rejected tunnel should not suppress a viable detour.
+  /**
+   * A route from the track head back to the station that the simulator can
+   * place, for the menu and for `finish` alike. When it refuses a tunnel, a
+   * detour on the surface is tried.
+   */
   async validatedReturn(grid: TileGrid, purpose: "menu" | "finish"): Promise<ValidatedReturn | null> {
     for (const surfaceOnly of [false, true]) {
       const route = this.returnRoute(grid, purpose === "finish" ? FINISH_ROUTE_MAX_NODES : CLOSE_ROUTE_MAX_NODES, surfaceOnly);
@@ -178,7 +177,7 @@ export class DraftOptions {
   private returnRoute(grid: TileGrid, maxNodes: number, surfaceOnly: boolean): ReturnRouteResult {
     const route = (spans: OccupiedTrackSpans) =>
       findReturnToStationPath(grid, this.head, this.origin, this.spec, this.ctx.segmentsByType, spans, {
-        ...this.routeLimits, maxNodes, surfaceOnly, brakeRunTiles: CLOSE_BRAKE_RUN_TILES,
+        maxHeightAboveGroundZ: this.ctx.clearanceOpts.maxHeightAboveGroundZ, maxNodes, surfaceOnly, brakeRunTiles: CLOSE_BRAKE_RUN_TILES,
       });
     // Long queues take up one flank of the station. Where possible keep
     // the other usable for a parallel station, its huts and queue access.
@@ -194,9 +193,7 @@ export class DraftOptions {
           reserve.push({ x, y, lowZ: this.origin.z, highZ: this.origin.z + CLEARANCE_Z });
         }
       }
-      const spans = new Map([...this.ctx.occupiedSpans].map(([key, values]) => [key, [...values]]));
-      addOccupiedSpans(spans, reserve);
-      const spaced = route(spans);
+      const spaced = route(withOccupiedSpans(this.ctx.occupiedSpans, reserve));
       if (spaced.found) return spaced;
     }
     return route(this.ctx.occupiedSpans);
@@ -297,7 +294,7 @@ export class DraftOptions {
       const warning = simWarningLabel(sim);
       if (suggestion && warning) continue;
       if (longDrop && (warning || !sim.reachedEnd)) continue;
-      if (homeWalk && (sim.stalled || sim.crashed || sim.stationOverspeed || sim.maxLateralG > 2.8 ||
+      if (homeWalk && (sim.stalled || sim.crashed || sim.stationOverspeed || sim.maxLateralG > LATERAL_G_FATAL ||
         (!sim.reachedEnd && !sim.completedCircuit))) continue;
       const tunnel = tunnelDescription(grid, walked.tiles, inside);
       const leadsToTunnel = !this.userSections && hint?.starterId === macro.id && !warning;
@@ -348,7 +345,7 @@ export class DraftOptions {
         const sig = approach.pieces.map((p) => p.type).join(",");
         if (seenSigs.has(sig)) continue;
         const sim = await this.ctx.simulate([...this.pieces, ...approach.pieces]);
-        if (!sim.ok || sim.placementError || sim.stalled || sim.crashed || sim.maxLateralG > 2.8) continue;
+        if (!sim.ok || sim.placementError || sim.stalled || sim.crashed || sim.maxLateralG > LATERAL_G_FATAL) continue;
         seenSigs.add(sig);
         const relHeightFt = zToFeet(approach.next.z - this.origin.z);
         const warning = simWarningLabel(sim);
@@ -432,13 +429,9 @@ export class DraftOptions {
   fitsAndCanStillClose(grid: TileGrid, walked: WalkedMacro): boolean {
     if (!isTrackFootprintClear(grid, walked.tiles, this.ctx.occupiedSpans, this.ctx.clearanceOpts)) return false;
 
-    const withMacro: OccupiedTrackSpans = new Map();
-    for (const [key, spans] of this.ctx.occupiedSpans) {
-      withMacro.set(key, spans.map((s) => ({ ...s })));
-    }
-    addOccupiedSpans(withMacro, walked.tiles);
+    const withMacro = withOccupiedSpans(this.ctx.occupiedSpans, walked.tiles);
     return canCloseCircuit(grid, walked.next, this.origin, this.spec, this.ctx.segmentsByType, withMacro, {
-      ...this.routeLimits,
+      maxHeightAboveGroundZ: this.ctx.clearanceOpts.maxHeightAboveGroundZ,
       // A parallel station has an entire partner circuit on one side.
       // Give its initial lift the full routing budget before ruling it out.
       maxNodes: this.ctx.syncPartner && this.userSections === 0 && walked.macro.category === "lift"
@@ -459,7 +452,7 @@ export class DraftOptions {
   ): { badge: string; score: number } | null {
     const partner = this.ctx.syncPartner;
     if (partner && this.userSections >= 1) {
-      const timeline = computePieceTimeline(pieces, sim, this.ctx.segmentsByType);
+      const timeline = computePieceTimeline(pieces, sim);
       const duel = findDuelingNearMisses(timeline, partner.timeline, partner.name, this.pieces.length);
       if (duel) return { badge: duel.badge, score: DUEL_STAR_SCORE };
     }

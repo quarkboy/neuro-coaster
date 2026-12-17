@@ -82,8 +82,8 @@ test("coaster draft results read correctly with every optional part on and off",
     'Finished & placed in test mode custom coaster "Wild One" (#9) [E=6.12 I=5.40 N=3.02] [goth theme]. Synchronized with "Duel A". Saved as "Wild One" in the prebuilt_coaster list.',
   );
   assert.match(
-    draftMessages.finished({ name: "W", rideId: 9, opened: true, ratings, td6: { skipped: "disabled" } }),
-    /\(\.td6 export skipped: disabled\)$/,
+    draftMessages.finished({ name: "W", rideId: 9, opened: true, ratings, td6: { skipped: "disabled" }, trainsRefused: true }),
+    /\(\.td6 export skipped: disabled\) Train settings were not fully applied\./,
   );
   assert.equal(draftMessages.undone(1, 3), "Undid 1 section (3 pieces removed).");
   assert.equal(draftMessages.undone(2, 7), "Undid 2 sections (7 pieces removed).");

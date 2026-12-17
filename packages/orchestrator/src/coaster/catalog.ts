@@ -19,7 +19,6 @@ export interface MacroPieceSpec {
   type: number;
   hasChain?: boolean;
   brakeSpeed?: number;
-  seatRotation?: number;
 }
 
 export type MacroCategory =
@@ -65,8 +64,6 @@ export interface WalkedMacro {
   tiles: PieceTile[];
   next: TrackHead;
   dZ: number;
-  minZ: number;
-  maxZ: number;
 }
 
 export interface TrackClearanceOptions {
@@ -74,9 +71,7 @@ export interface TrackClearanceOptions {
   clearanceHeight?: number;
   /** Max allowed `highZ - cell.surfaceZ` in world Z units (`spec.maxHeight * LAND_STEP_Z`). */
   maxHeightAboveGroundZ?: number;
-  /** Absolute maximum `highZ` in world Z units (defaults to `MAX_TRACK_WORLD_Z`). */
-  maxAbsZ?: number;
-  /** When true, skips terrain/scenery/path checks (useful for abstract flat-space sims). */
+  /** Skip terrain, scenery and path checks, for track the simulator checks against the park itself. */
   ignoreTerrain?: boolean;
 }
 
@@ -523,7 +518,7 @@ export function isCustomCoasterEligible(spec: CoasterRideSpec): boolean {
   return (
     spec.flags.chainLift ||
     Boolean(spec.flags.curvedLift && supported.has(E.LEFT_CURVED_LIFT_HILL) && supported.has(E.RIGHT_CURVED_LIFT_HILL)) ||
-    spec.flags.boosters ||
+    supported.has(E.BOOSTER) ||
     Boolean(spec.flags.poweredTrains) ||
     supportsStationLaunch(spec)
   );
@@ -536,10 +531,9 @@ export function getSupportedMacroElements(
 ): MacroElementDef[] {
   const supported = new Set(spec.supportedTrackTypes);
   if (usesSpecialLayout(spec)) return [];
-  const hasHalfHelixDown =
-    supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL) || supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_LARGE);
-  const hasHalfHelixUp =
-    supported.has(E.LEFT_HALF_BANKED_HELIX_UP_SMALL) || supported.has(E.LEFT_HALF_BANKED_HELIX_UP_LARGE);
+  // Quarter helices stand in on rides without the half ones.
+  const hasHalfHelixDown = supported.has(E.LEFT_HALF_BANKED_HELIX_DOWN_SMALL);
+  const hasHalfHelixUp = supported.has(E.LEFT_HALF_BANKED_HELIX_UP_SMALL);
 
   const macros = MACRO_ELEMENT_CATALOG.filter((macro) => {
     if (macro.category === "lift") {
@@ -547,15 +541,8 @@ export function getSupportedMacroElements(
       if (macro.id === "lift_vertical_approach" && !supported.has(E.DOWN_90)) return false;
       if (macro.id === "lift_steep" && !spec.flags.steepLift) return false;
     }
-    if (macro.category === "helix" && (!spec.flags.helix || !spec.flags.bankedCurves)) return false;
     if (macro.id.startsWith("helix_quarter_down_") && hasHalfHelixDown) return false;
     if (macro.id.startsWith("helix_quarter_up_") && hasHalfHelixUp) return false;
-    if (macro.id.startsWith("drop_steep") && !spec.flags.steepSlopes) return false;
-    if (macro.id.startsWith("banked_") && !spec.flags.bankedCurves) return false;
-    if (macro.id.startsWith("vertical_loop") && !spec.flags.verticalLoop) return false;
-    if (macro.id.startsWith("corkscrew") && !spec.flags.corkscrew) return false;
-    if (macro.id.startsWith("brake_run") && !spec.flags.brakes) return false;
-    if (macro.id.startsWith("booster") && !spec.flags.boosters) return false;
     if (spec.flags.upInclineRequiresLift && macro.pieces.some((pc) => UPWARD_SLOPE_TYPES.has(pc.type) && !pc.hasChain)) {
       return false;
     }
@@ -590,88 +577,30 @@ export function withTrackVariant(spec: CoasterRideSpec, piece: CoasterSimPieceIn
   }
 }
 
-/** Walks one macro element from `head`, returning sim-ready pieces and occupied tiles. */
-export function walkMacroElement(
-  head: TrackHead,
-  macro: MacroElementDef,
-  segmentsByType: Map<number, TrackSegmentInfo>,
-): WalkedMacro | null {
-  const walked = walkTrack(
-    macro.pieces.map((m) => m.type),
-    segmentsByType,
-    head,
-  );
-  if (!walked || (walked.end.direction & 4) !== 0) {
-    return null;
-  }
-
-  const pieces: CoasterSimPieceInput[] = [];
-  const tiles: PieceTile[] = [];
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-
-  for (let i = 0; i < walked.pieces.length; i++) {
-    const wp = walked.pieces[i]!;
-    const spec = macro.pieces[i]!;
-    pieces.push({
-      type: spec.type,
-      x: wp.x,
-      y: wp.y,
-      z: wp.z,
-      direction: wp.direction,
-      ...(spec.hasChain ? { hasChain: true } : {}),
-      ...(spec.brakeSpeed !== undefined ? { brakeSpeed: spec.brakeSpeed } : {}),
-      ...(spec.seatRotation !== undefined ? { seatRotation: spec.seatRotation } : {}),
-    });
-    for (const t of wp.tiles) {
-      tiles.push(t);
-      if (t.lowZ < minZ) minZ = t.lowZ;
-      if (t.highZ > maxZ) maxZ = t.highZ;
-    }
-  }
-
-  return {
-    macro,
-    pieces,
-    tiles,
-    next: walked.end,
-    dZ: walked.end.z - head.z,
-    minZ: Number.isFinite(minZ) ? minZ : head.z,
-    maxZ: Number.isFinite(maxZ) ? maxZ : head.z,
-  };
-}
-
-/** Walks a sequence of `MacroPieceSpec`s from `start` into `CoasterSimPieceInput[]`. */
+/** Walks a sequence of pieces from `start`: what the simulator is given, and the tiles it occupies. */
 export function walkMacroSpecs(
   start: TrackHead,
   specs: readonly MacroPieceSpec[],
   segmentsByType: Map<number, TrackSegmentInfo>,
 ): { pieces: CoasterSimPieceInput[]; tiles: PieceTile[]; end: TrackHead } | null {
-  const walked = walkTrack(
-    specs.map((s) => s.type),
-    segmentsByType,
-    start,
-  );
+  const walked = walkTrack(specs.map((s) => s.type), segmentsByType, start);
   if (!walked) return null;
-
-  const pieces: CoasterSimPieceInput[] = walked.pieces.map((wp, i) => {
-    const s = specs[i]!;
-    return {
-      type: s.type,
-      x: wp.x,
-      y: wp.y,
-      z: wp.z,
-      direction: wp.direction,
-      ...(s.hasChain ? { hasChain: true } : {}),
-      ...(s.brakeSpeed !== undefined ? { brakeSpeed: s.brakeSpeed } : {}),
-      ...(s.seatRotation !== undefined ? { seatRotation: s.seatRotation } : {}),
-    };
-  });
   return {
-    pieces,
+    pieces: walked.pieces.map(({ x, y, z, direction }, i) => ({ ...specs[i]!, x, y, z, direction })),
     tiles: walked.pieces.flatMap((wp) => wp.tiles),
     end: walked.end,
   };
+}
+
+/** Walks one macro element from `head`; null when it cannot be walked or ends on a diagonal. */
+export function walkMacroElement(
+  head: TrackHead,
+  macro: MacroElementDef,
+  segmentsByType: Map<number, TrackSegmentInfo>,
+): WalkedMacro | null {
+  const walked = walkMacroSpecs(head, macro.pieces, segmentsByType);
+  if (!walked || (walked.end.direction & 4) !== 0) return null;
+  return { macro, pieces: walked.pieces, tiles: walked.tiles, next: walked.end, dZ: walked.end.z - head.z };
 }
 
 export function buildOccupiedSpans(tiles: Iterable<PieceTile>): OccupiedTrackSpans {
@@ -692,6 +621,13 @@ export function addOccupiedSpans(map: OccupiedTrackSpans, tiles: Iterable<PieceT
   }
 }
 
+/** A copy of `base` that also holds `tiles`. */
+export function withOccupiedSpans(base: OccupiedTrackSpans, tiles: Iterable<PieceTile>): OccupiedTrackSpans {
+  const copy: OccupiedTrackSpans = new Map([...base].map(([key, spans]) => [key, [...spans]]));
+  addOccupiedSpans(copy, tiles);
+  return copy;
+}
+
 export function spansOverlap(a: ZSpan, b: ZSpan): boolean {
   return a.lowZ < b.highZ && a.highZ > b.lowZ;
 }
@@ -706,11 +642,10 @@ export function isTrackFootprintClear(
   occupiedSpans: OccupiedTrackSpans,
   opts: TrackClearanceOptions = {},
 ): boolean {
-  const maxAbsZ = opts.maxAbsZ ?? MAX_TRACK_WORLD_Z;
   let previousUnderground = false;
 
   for (const t of tiles) {
-    if (t.lowZ < 16 || t.highZ > maxAbsZ) return false;
+    if (t.lowZ < 16 || t.highZ > MAX_TRACK_WORLD_Z) return false;
     const cell = grid.get(t.x, t.y);
     if (!cell || cell.isParkEntrance) return false;
     const highZ = t.highZ + Math.max(0, (opts.clearanceHeight ?? CLEARANCE_Z) - CLEARANCE_Z);

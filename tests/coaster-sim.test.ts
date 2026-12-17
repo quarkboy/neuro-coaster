@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { tileToWorld, type CoasterSimPieceInput, type TrackSegmentInfo } from "@neuro-coaster/protocol";
+import { TrackElemType, tileToWorld, type CoasterSimPieceInput, type TrackSegmentInfo } from "@neuro-coaster/protocol";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
@@ -84,7 +84,7 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
       }
     }
     assert.ok(specCandidates.length > 0, `Expected at least one coaster ride object (research=${research.inventedRides.length}, coasterRideObj=${String(coasterRideObj?.name)})`);
-    const chosen = specCandidates.find((c) => c.spec.flags.steepSlopes) ?? specCandidates[0]!;
+    const chosen = specCandidates.find((c) => c.spec.supportedTrackTypes.includes(TrackElemType.DOWN_60)) ?? specCandidates[0]!;
     const { obj: rideObj, spec } = chosen;
 
     assert.equal(spec.hasTrack, true);

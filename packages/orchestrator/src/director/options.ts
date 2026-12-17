@@ -5,7 +5,8 @@
  * so a new action adds one line to this file rather than another import to
  * each of those.
  */
-export type { CoasterBuilderView, CoasterModeName, CoasterTuneOptions, DraftResult } from "../coaster/session.ts";
+export type { CoasterModeName, CoasterTuneOptions } from "../coaster/operating-modes.ts";
+export type { CoasterBuilderView, DraftResult } from "../coaster/session.ts";
 export { COLOR_THEMES, type ColorTheme } from "../solver/color-themes.ts";
 export {
   CREATIVITY,

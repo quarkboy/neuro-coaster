@@ -1,10 +1,3 @@
-import { isLaunchShuttle, shuttleSettings, usesSpecialLayout } from "./special-layouts.ts";
-import { availableRideName } from "../solver/ride-names.ts";
-import {
-  modeToRideModeCode, rideModeCodeToName,
-  type CoasterModeName, type CoasterTuneOptions,
-} from "./operating-modes.ts";
-export type { CoasterModeName, CoasterTuneOptions } from "./operating-modes.ts";
 import path from "node:path";
 import {
   isStationLaunchMode,
@@ -31,7 +24,7 @@ import type { BuildPlan, BuildStep } from "../solver/build-plan.ts";
 import { buildRideAppearanceCalls, siteColorSeed, type ColorTheme } from "../solver/color-themes.ts";
 import type { FootpathStyleConfig } from "../solver/pathfinder.ts";
 import { hutStep, pathSteps, removalOrigin, trackPlaceCall, trackPlaceStep, trackRemoveCall, trackRemoveStep } from "../solver/track-steps.ts";
-import { draftMessages, optionMessages, tuneChanges } from "./messages.ts";
+import { availableRideName } from "../solver/ride-names.ts";
 import { executeStagedSteps } from "../stage/run-steps.ts";
 import { advanceHead, walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import type { Stage } from "../stage/stage.ts";
@@ -61,10 +54,11 @@ import {
   stationStillFits,
   type CustomCoasterStationSite,
 } from "./station-sites.ts";
-
 import { appendSection, headsMatch, planUndo, replayHistory, stationHistory, toMacroSpecs, type DraftHistory } from "./draft-history.ts";
 import { DraftOptions, shuttleReturned, zToFeet, type CoasterElementOption, type SyncPartnerInfo, type CoasterSurroundings } from "./draft-options.ts";
-export type { CoasterElementOption, SyncPartnerInfo, CoasterSurroundings } from "./draft-options.ts";
+import { draftMessages, optionMessages, tuneChanges } from "./messages.ts";
+import { modeToRideModeCode, rideModeCodeToName, type CoasterModeName, type CoasterTuneOptions } from "./operating-modes.ts";
+import { isLaunchShuttle, shuttleSettings, usesSpecialLayout } from "./special-layouts.ts";
 
 export interface CoasterBuilderView {
   stepId: number;
@@ -130,9 +124,6 @@ export interface DraftResult {
 }
 
 interface CoasterDraftDeps {
-  onRideCreated?: (rideId: number) => void;
-  /** The live director can place the initial station through its normal build executor. */
-  buildStation?: (plan: BuildPlan) => Promise<{ ok: boolean; rideId?: number; error?: string; cost: number }>;
   client: IpcClient;
   getGrid: () => Promise<TileGrid>;
   stage: Stage;
@@ -172,10 +163,9 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 /**
- * Manages one live custom coaster draft on the active park map: places the
- * 4-tile station, validates reachability, pre-simulates candidate next
- * elements, executes live `trackplace`/`trackremove` edits, applies fixes,
- * and finishes with huts, paths, status, and optional `.td6` export.
+ * One custom coaster being drafted in the park, from its station to opening.
+ * It makes the live edits and keeps the draft in step with them; `DraftOptions`
+ * plans what to offer next and `diagnostics.ts` what to fix.
  */
 export class CoasterDraftSession {
   readonly rideId: number;
@@ -251,70 +241,38 @@ export class CoasterDraftSession {
     return false;
   }
 
-  /** Creates the live ride, places the 4-tile station, and enters `COASTER_BUILDER`. */
+  /**
+   * Creates the ride with its 4-tile station and works out the first options.
+   * `buildStation` carries out the plan, and takes the ride back when it fails.
+   */
   static async start(
     deps: CoasterDraftDeps,
     site: CustomCoasterStationSite,
+    buildStation: (plan: BuildPlan) => Promise<{ ok: boolean; rideId?: number; error?: string }>,
     opts: { name?: string; priceTenths?: number; colorTheme?: ColorTheme } = {},
   ): Promise<
-    | { ok: true; session: CoasterDraftSession; view: CoasterBuilderView; cost: number }
+    | { ok: true; session: CoasterDraftSession; view: CoasterBuilderView }
     | { ok: false; error: string }
   > {
-    const caps = await deps.client.coasterCapabilities();
-    if (!caps.available) {
-      return {
-        ok: false,
-        error: draftMessages.needsPatchedBuild(),
-      };
-    }
-
     const walkedStation = walkTrack(CUSTOM_STATION_TYPES, deps.segmentsByType, site.origin);
     if (!walkedStation) {
       return { ok: false, error: draftMessages.noStationGeometry() };
     }
 
     if (!await CoasterDraftSession.canStart(deps, site)) {
-      return { ok: false, error: "Station or departure blocked. Choose another site." };
+      return { ok: false, error: draftMessages.stationBlocked() };
     }
 
     const stationPieces = stationPiecesAt(site.origin, deps.segmentsByType)!;
     const { rideType, objectIndex: rideObject } = site.rideItem;
-    let rideId: number;
-    let totalCost: number;
-    if (deps.buildStation) {
-      const result = await deps.buildStation({
-        kind: "custom_ride", ride: { rideType, rideObject }, label: site.rideItem.name,
-        site: site.stationTiles[0]!, rotation: site.origin.direction, baseZ: site.origin.z,
-        footprint: site.stationTiles, queueTiles: 0, exitTiles: 0,
-        steps: stationPieces.map(p => trackPlaceStep(withTrackVariant(site.spec, p), rideType)),
-      });
-      if (!result.ok || result.rideId === undefined) return { ok: false, error: result.error ?? "Station placement failed." };
-      rideId = result.rideId;
-      totalCost = result.cost;
-    } else {
-      const created = await deps.client.executeBatch([
-        {
-          action: "ridecreate",
-          args: {
-            rideType: site.rideItem.rideType,
-            rideObject: site.rideItem.objectIndex,
-            entranceObject: 0,
-            colour1: 0,
-            colour2: 0,
-            inspectionInterval: 2,
-          },
-        },
-      ]);
-      const rideRes = created.results[0];
-      const id = rideRes?.data?.ride;
-      if (!rideRes?.ok || typeof id !== "number") {
-        return { ok: false, error: describeEngineError(created.results) };
-      }
-
-      rideId = id;
-      deps.onRideCreated?.(id);
-      totalCost = rideRes.cost;
-    }
+    const built = await buildStation({
+      kind: "custom_ride", ride: { rideType, rideObject }, label: site.rideItem.name,
+      site: site.stationTiles[0]!, rotation: site.origin.direction, baseZ: site.origin.z,
+      footprint: site.stationTiles, queueTiles: 0, exitTiles: 0,
+      steps: stationPieces.map(p => trackPlaceStep(withTrackVariant(site.spec, p), rideType)),
+    });
+    const { rideId } = built;
+    if (!built.ok || rideId === undefined) return { ok: false, error: built.error ?? draftMessages.stationFailed() };
     const demolishDraft = async (): Promise<void> => {
       await deps.client.executeBatch(
         [{ action: "ridedemolish", args: { ride: rideId, modifyType: RideModifyType.DEMOLISH } }],
@@ -359,16 +317,6 @@ export class CoasterDraftSession {
       return { ok: false, error: describeEngineError(configured.results) };
     }
 
-    if (!deps.buildStation) {
-      const placeSteps = stationPieces.map((p) => trackPlaceStep(withTrackVariant(site.spec, p), site.rideItem.rideType, rideId));
-      const placed = await executeStagedSteps(deps.client, deps.stage, placeSteps, true);
-      if (placed.completedCount !== placeSteps.length) {
-        await demolishDraft();
-        return { ok: false, error: describeEngineError(placed.results) };
-      }
-      for (const r of placed.results) totalCost += r.cost;
-    }
-
     const session = new CoasterDraftSession(
       deps,
       rideId,
@@ -382,9 +330,9 @@ export class CoasterDraftSession {
     const view = await session.refreshState();
     if (!view.options.length) {
       await demolishDraft();
-      return { ok: false, error: !shuttle ? "No usable departure remains. Station removed." : "No launch spike could safely return the train to this station." };
+      return { ok: false, error: shuttle ? draftMessages.noSafeSpike() : draftMessages.noDeparture() };
     }
-    return { ok: true, session, view, cost: totalCost };
+    return { ok: true, session, view };
   }
 
   getView(): CoasterBuilderView {
@@ -444,7 +392,7 @@ export class CoasterDraftSession {
 
   /** Sections added after the station. */
   private get userSections(): number {
-    return Math.max(0, this.history.sections.length - 1);
+    return this.history.sections.length - 1;
   }
 
   private planner(): DraftOptions {
@@ -581,7 +529,7 @@ export class CoasterDraftSession {
         .map(p => trackRemoveCall(removalOrigin(p, this.deps.segmentsByType.get(p.type)!)));
       const removed = await this.deps.client.executeBatch(rollback, false);
       if (removed.completedCount !== rollback.length) {
-        return describeEngineError(exec.results) + ". Track rollback failed. Scrap this draft.";
+        return draftMessages.rollbackFailed(describeEngineError(exec.results));
       }
     }
     return describeEngineError(exec.results);
@@ -621,7 +569,7 @@ export class CoasterDraftSession {
     const view = await this.refreshState();
     return {
       ok: true,
-      message: isLaunchShuttle(this.spec) ? "Shuttle track complete." : draftMessages.added(option.label, this.history.isClosed),
+      message: isLaunchShuttle(this.spec) ? draftMessages.shuttleComplete() : draftMessages.added(option.label, this.history.isClosed),
       draft: view,
     };
   }
@@ -642,7 +590,7 @@ export class CoasterDraftSession {
       );
       const rollback = await executeStagedSteps(this.deps.client, this.deps.stage, restore, true);
       if (rollback.completedCount !== restore.length) {
-        return reason + ". Track restoration failed. Scrap this draft.";
+        return draftMessages.restoreFailed(reason);
       }
     }
     return reason;
@@ -651,8 +599,7 @@ export class CoasterDraftSession {
   async undoElements(
     count: number,
   ): Promise<DraftResult> {
-    const userSections = this.userSections;
-    if (userSections <= 0) {
+    if (this.userSections === 0) {
       return {
         ok: false,
         message: draftMessages.nothingToUndo(),
@@ -660,12 +607,12 @@ export class CoasterDraftSession {
       };
     }
 
-    const n = clamp(Math.floor(count), 1, userSections);
+    const n = clamp(Math.floor(count), 1, this.userSections);
     const { sections, pieces, removed: toRemove } = planUndo(this.history, n);
 
     const failure = await this.removeSuffix(toRemove);
     if (failure) {
-      return { ok: false, message: "Undo failed: " + failure, draft: await this.refreshState() };
+      return { ok: false, message: draftMessages.undoFailed(failure), draft: await this.refreshState() };
     }
 
     this.history = replayHistory(pieces, sections, this.deps.segmentsByType, this.origin, isLaunchShuttle(this.spec));
@@ -758,7 +705,7 @@ export class CoasterDraftSession {
 
     if (calls.length === 0) {
       if (fixedLaunch && opts.launchSpeedMph !== undefined) {
-        return { ok: true, message: "Fixed launch. Choose a different length of straight to change acceleration.", draft: this.toView() };
+        return { ok: true, message: draftMessages.fixedLaunch(), draft: this.toView() };
       }
       return { ok: false, message: draftMessages.nothingToTune(), draft: this.toView() };
     }
@@ -851,25 +798,11 @@ export class CoasterDraftSession {
       this.liftSpeedMph = applied.liftSpeed;
     }
 
-    // Find first piece that differs
-    const minLen = Math.min(this.history.pieces.length, applied.pieces.length);
-    let firstDiff = 0;
-    while (firstDiff < minLen) {
-      const a = this.history.pieces[firstDiff]!;
-      const b = applied.pieces[firstDiff]!;
-      if (
-        a.type !== b.type ||
-        a.x !== b.x ||
-        a.y !== b.y ||
-        a.z !== b.z ||
-        a.direction !== b.direction ||
-        Boolean(a.hasChain) !== Boolean(b.hasChain) ||
-        (a.brakeSpeed ?? 0) !== (b.brakeSpeed ?? 0)
-      ) {
-        break;
-      }
-      firstDiff++;
-    }
+    const changed = (a: CoasterSimPieceInput, b: CoasterSimPieceInput | undefined) =>
+      a.type !== b?.type || a.x !== b.x || a.y !== b.y || a.z !== b.z || a.direction !== b.direction ||
+      !!a.hasChain !== !!b.hasChain || (a.brakeSpeed ?? 0) !== (b.brakeSpeed ?? 0);
+    const differs = this.history.pieces.findIndex((piece, i) => changed(piece, applied.pieces[i]));
+    const firstDiff = differs < 0 ? this.history.pieces.length : differs;
 
     if (firstDiff < this.history.pieces.length || applied.pieces.length !== this.history.pieces.length) {
       const oldSuffix = this.history.pieces.slice(firstDiff);
@@ -896,7 +829,7 @@ export class CoasterDraftSession {
             oldSuffix.map(p => trackPlaceCall(withTrackVariant(this.spec, p), this.rideItem.rideType, this.rideId)),
             false,
           );
-          if (restored.completedCount !== oldSuffix.length) reason += ". Track restoration failed. Scrap this draft.";
+          if (restored.completedCount !== oldSuffix.length) reason = draftMessages.restoreFailed(reason);
         }
         return {
           ok: false,
@@ -928,8 +861,7 @@ export class CoasterDraftSession {
       const view = await this.refreshState();
       return {
         ok: false,
-        message:
-          "Circuit is still open and no collision-free return path to the station could be routed. Undo recent elements or steer back toward the station.",
+        message: draftMessages.noReturnPath(),
         draft: view,
       };
     }
@@ -954,7 +886,7 @@ export class CoasterDraftSession {
 
   private async checkSafety(finalSim: CoasterSimResult, chaosEnabled: boolean): Promise<DraftResult | undefined> {
     if (isLaunchShuttle(this.spec) && !shuttleReturned(finalSim)) {
-      return { ok: false, message: "Shuttle did not safely return. Adjust launch speed or undo the spike.", draft: await this.refreshState() };
+      return { ok: false, message: draftMessages.shuttleUnsafe(), draft: await this.refreshState() };
     }
     this.lastSim = finalSim;
     const analysis = analyzeCoasterSimulation(
@@ -967,7 +899,7 @@ export class CoasterDraftSession {
     if (!chaosEnabled && !finalSim.completedCircuit && !finalSim.stalled && !finalSim.crashed && !hasFatal) {
       return {
         ok: false,
-        message: "No complete test run. Check the return path and train settings, then retry or undo.",
+        message: draftMessages.noTestRun(),
         draft: await this.refreshState(),
       };
     }
@@ -1143,7 +1075,7 @@ export class CoasterDraftSession {
     if (!intact) {
       return {
         ok: false,
-        message: "Station track is missing or changed. Restore the platform before finishing or scrap this draft.",
+        message: draftMessages.stationChanged(),
         draft: await this.refreshState(),
       };
     }
@@ -1166,7 +1098,7 @@ export class CoasterDraftSession {
       return {
         ok: true,
         rideId: this.rideId,
-        message: `Finished construction of "${finishName}" (#${this.rideId}), but status change failed: ${reason}. Check rides before using update_ride or demolish_ride.`,
+        message: draftMessages.finishedNotOpened(finishName, this.rideId, reason),
       };
     }
 
@@ -1195,8 +1127,8 @@ export class CoasterDraftSession {
         colorTheme: opts.colorTheme,
         syncedWith: this.deps.syncPartner?.name,
         td6,
-      }) + (post.results[0]?.ok && post.results[1]?.ok ? "" :
-        " Train settings were not fully applied. Inspect the actual trains before relying on predictions."),
+        trainsRefused: !post.results[0]?.ok || !post.results[1]?.ok,
+      }),
     };
   }
 

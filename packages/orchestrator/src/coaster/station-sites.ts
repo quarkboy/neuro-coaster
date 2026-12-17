@@ -29,7 +29,7 @@ import {
 import { tunnelCandidates, tunnelDescription, type StationTunnel } from "./tunnels.ts";
 import { canCloseCircuit, findReturnToStationPath } from "./router.ts";
 import { CUSTOM_COASTER_QUEUE, queuePenalty } from "../solver/queue-length.ts";
-import { findQueue, findPath, pathToSimulatedSteps, type PlannedPathTile, type ZInterval } from "../solver/pathfinder.ts";
+import { findQueue, findPath, pathToSimulatedSteps, type PlannedPathTile } from "../solver/pathfinder.ts";
 import { hutDoorstep } from "../solver/track-steps.ts";
 import { walkTrack, type PieceTile, type TrackHead } from "../solver/track-walker.ts";
 import { effectiveGroundZ, type TileGrid } from "../world/tile-grid.ts";
@@ -215,37 +215,6 @@ export function hutPairAt(
   return entrance && exit ? { entrance, exit } : null;
 }
 
-function buildTrackZMapFromPieces(
-  pieces: readonly CoasterSimPieceInput[],
-  segmentsByType: Map<number, TrackSegmentInfo>,
-  origin: TrackHead,
-): Map<string, ZInterval[]> {
-  const map = new Map<string, ZInterval[]>();
-  const walked = walkTrack(
-    pieces.map((p) => p.type),
-    segmentsByType,
-    origin,
-  );
-  if (!walked) return map;
-  for (const wp of walked.pieces) {
-    for (const t of wp.tiles) {
-      const k = tileKey(t.x, t.y);
-      let list = map.get(k);
-      if (!list) {
-        list = [];
-        map.set(k, list);
-      }
-      list.push({ lowZ: t.lowZ, highZ: t.highZ });
-    }
-  }
-  return map;
-}
-
-/**
- * Routes (or re-routes) station exit and queue paths against a given track layout
- * and tile grid. Used both during site selection and right before finishing a draft
- * so any newly added coaster track is bridged/cleared properly.
- */
 /** Tiles immediately ahead and behind a station that must stay clear of surface queue/exit paths. */
 export function stationRunwayKeys(stationTiles: readonly TileXY[], direction: number): Set<string> {
   const fwd = dirDelta(direction);
@@ -283,6 +252,11 @@ export function plannedPathTilesToSpans(paths: {
   return spans;
 }
 
+/**
+ * Routes a station's exit path and queue around a given track layout, both
+ * when a site is chosen and right before a draft is finished, so the paths
+ * clear whatever was built in between.
+ */
 export function routeStationPaths(
   grid: TileGrid,
   origin: TrackHead,
@@ -297,7 +271,8 @@ export function routeStationPaths(
   const extra = extraBlockedTiles ? [...extraBlockedTiles] : [];
   const qStart = hutDoorstep(entrance);
   const eStart = hutDoorstep(exit);
-  const trackZ = buildTrackZMapFromPieces(pieces, segmentsByType, origin);
+  const track = walkTrack(pieces.map((p) => p.type), segmentsByType, origin);
+  const trackZ = buildOccupiedSpans(track?.pieces.flatMap((p) => p.tiles) ?? []);
 
   const exitPath = findPath(grid, eStart, [], {
     isQueue: false,
@@ -384,7 +359,7 @@ export function starterFootprint(
     if (special) return climb;
     addOccupiedSpans(spans, climb);
     const route = findReturnToStationPath(grid, walk.end, origin, spec, segments, spans, {
-      maxNodes, allowChainClimb: true, maxHeightAboveGroundZ,
+      maxNodes, maxHeightAboveGroundZ,
     });
     if (route.found) return [...climb, ...route.tiles];
   }
@@ -409,7 +384,7 @@ function stationTunnel(
     if (!first || !isTrackFootprintClear(grid, first.tiles, buildOccupiedSpans(base), { ...opts, surfaceOnly: true })) continue;
     const occupied = buildOccupiedSpans([...base, ...first.tiles]);
     const routes = tunnelCandidates(grid, first.next, false, palette, segments, occupied, opts);
-    const limits = { maxNodes: 2500, allowChainClimb: true, maxHeightAboveGroundZ: opts.maxHeightAboveGroundZ };
+    const limits = { maxNodes: 2500, maxHeightAboveGroundZ: opts.maxHeightAboveGroundZ };
     for (const route of routes) {
       const info = tunnelDescription(grid, route.tiles, false);
       if (!info?.exits || info.endsInside) continue;
@@ -475,6 +450,7 @@ export function replanCustomCoasterStationSite(
   return { ...site, queue: paths.queue, exitPath: paths.exitPath, tunnel };
 }
 
+/** Room on the side away from the huts for a second station, its huts and their doorways. */
 function hasClearParallelFlank(
   grid: TileGrid,
   stationTiles: readonly TileXY[],
@@ -483,12 +459,7 @@ function hasClearParallelFlank(
 ): boolean {
   const oppDelta = dirDelta(reverseDir(hutSideDir));
   for (const st of stationTiles) {
-    const px = st.x + oppDelta.dx;
-    const py = st.y + oppDelta.dy;
-    const cell = grid.get(px, py);
-    if (!cell || !trackDeckFits(grid, cell, originZ)) {
-      return false;
-    }
+    if (!trackDeckFits(grid, { x: st.x + oppDelta.dx, y: st.y + oppDelta.dy }, originZ)) return false;
   }
   for (const [entIdx, exitIdx] of [
     [1, 2],
@@ -500,15 +471,7 @@ function hasClearParallelFlank(
     const ey = eSt.y + oppDelta.dy * 2;
     const xx = xSt.x + oppDelta.dx * 2;
     const xy = xSt.y + oppDelta.dy * 2;
-    const ec = grid.get(ex, ey);
-    const xc = grid.get(xx, xy);
-    if (
-      ec &&
-      xc &&
-      hutDeckFits(grid, ec, originZ) && hutDeckFits(grid, xc, originZ)
-    ) {
-      return true;
-    }
+    if (hutDeckFits(grid, { x: ex, y: ey }, originZ) && hutDeckFits(grid, { x: xx, y: xy }, originZ)) return true;
   }
   return false;
 }
@@ -524,49 +487,21 @@ function countCorridorClearTiles(
   const cx = stationExitTile.x + fwd.dx * 6;
   const cy = stationExitTile.y + fwd.dy * 6;
 
-  let aheadClear = 0;
-  for (let i = 1; i <= 6; i++) {
-    const tx = stationExitTile.x + fwd.dx * i;
-    const ty = stationExitTile.y + fwd.dy * i;
-    const t = grid.get(tx, ty);
-    if (
-      t &&
-      grid.permits(t, stationZ, stationZ + 48) &&
-      !t.isParkEntrance &&
-      !t.hasPath &&
-      !t.hasEntrance &&
-      !t.hasTrack &&
-      !t.hasScenery &&
-      effectiveGroundZ(t) <= stationZ &&
-      grid.isZRangeFree(tx, ty, stationZ, stationZ + 48)
-    ) {
-      aheadClear++;
-    } else {
-      break;
+  const clearRun = (from: TileXY, step: 1 | -1, max: number): number => {
+    let clear = 0;
+    while (clear < max) {
+      const tx = from.x + fwd.dx * step * (clear + 1);
+      const ty = from.y + fwd.dy * step * (clear + 1);
+      const t = grid.get(tx, ty);
+      if (!t || !grid.permits(t, stationZ, stationZ + 48) || t.isParkEntrance || t.hasPath || t.hasEntrance ||
+        t.hasTrack || t.hasScenery || effectiveGroundZ(t) > stationZ ||
+        !grid.isZRangeFree(tx, ty, stationZ, stationZ + 48)) break;
+      clear++;
     }
-  }
-
-  let behindClear = 0;
-  for (let i = 1; i <= 4; i++) {
-    const bx = stationStartTile.x - fwd.dx * i;
-    const by = stationStartTile.y - fwd.dy * i;
-    const t = grid.get(bx, by);
-    if (
-      t &&
-      grid.permits(t, stationZ, stationZ + 48) &&
-      !t.isParkEntrance &&
-      !t.hasPath &&
-      !t.hasEntrance &&
-      !t.hasTrack &&
-      !t.hasScenery &&
-      effectiveGroundZ(t) <= stationZ &&
-      grid.isZRangeFree(bx, by, stationZ, stationZ + 48)
-    ) {
-      behindClear++;
-    } else {
-      break;
-    }
-  }
+    return clear;
+  };
+  const aheadClear = clearRun(stationExitTile, 1, 6);
+  const behindClear = clearRun(stationStartTile, -1, 4);
 
   let corridorTiles = 0;
   for (let dy = -8; dy <= 8; dy++) {
@@ -599,13 +534,11 @@ export function planCustomCoasterStationSites(
   const reachablePaths = grid.getReachablePathTiles();
   if (reachablePaths.length === 0) return [];
 
-
   // Walk relative station offsets once per cardinal direction
   const stationLayouts = [0, 1, 2, 3].map((dir) =>
     walkTrack(CUSTOM_STATION_TYPES, segmentsByType, { x: 0, y: 0, z: 0, direction: dir }),
   );
 
-  // Gather candidate origin tiles within reasonable distance of reachable paths
   const bounds = grid.getOwnedBounds();
   if (!bounds) return [];
 

@@ -146,7 +146,6 @@ test("custom discovery describes supported sections and keeps the first-page tut
   const { designTraits } = await import("../packages/orchestrator/src/director/coaster-discovery.ts");
   const { formatBuildCatalog } = await import("../packages/orchestrator/src/director/presenter.ts");
   const spec = makeOfflineSpec();
-  spec.flags.verticalLoop = true;
   const details = designTraits(spec, makeOfflineSegments());
   assert.equal(details.loops, false);
   assert.ok(details.traits.some(t => t.includes("narrow plots")));

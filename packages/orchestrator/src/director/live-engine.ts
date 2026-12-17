@@ -18,7 +18,7 @@ import { cleaningGraph, cleaningCoverage, litterAccess } from "../world/handyman
 import { RideDraft } from "./live/ride-draft.ts";
 import type { GameSpeed, HudStateParams, ZoneSummary } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
-import type { CoasterTuneOptions } from "../coaster/index.ts";
+import type { CoasterTuneOptions } from "../coaster/operating-modes.ts";
 import type { Stage } from "../stage/stage.ts";
 import { analyzePark } from "../world/analyzer.ts";
 import type { WorldModel } from "../world/world-model.ts";

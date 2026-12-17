@@ -62,7 +62,6 @@ function score(m: MacroElementDef, s: RankingState): number {
     if (m.category === "helix") return 95;
     if (m.category === "turn") return 88;
     if (m.id === "s_bend_left" || m.id === "s_bend_right") return 82;
-    if (m.id === "on_ride_photo") return 78;
     if (m.category === "brakes") return 72;
     if (m.category === "drop") return 68;
     if (m.category === "straight") return 60;
