@@ -1,4 +1,4 @@
-import { tileToWorld, TrackElemType as E } from "@neuro-coaster/protocol";
+import { TILE_SIZE, tileToWorld, TrackElemType as E } from "@neuro-coaster/protocol";
 import { prepareTunnelSite } from "../tests/helpers/tunnel-site.ts";
 import { pathSteps, trackPlaceStep, trackRemoveStep } from "../packages/orchestrator/src/solver/track-steps.ts";
 import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live/footpath-style.ts";
@@ -64,7 +64,11 @@ await withMotorSession(
     const undo = pieces
       .slice(3)
       .reverse()
-      .map((p) => trackRemoveStep(p));
+      // Demolish is only clicked when the window shows the head beyond the piece.
+      .map((p) => ({
+        ...trackRemoveStep(p),
+        undoHead: { x: p.x + TILE_SIZE, y: p.y, z: p.z, direction: p.direction, rideId: ride },
+      }));
     for (const steps of [track.slice(3), undo, track.slice(3), [...pathRun(0, false), ...pathRun(2, true)]]) {
       const original = steps[0]!.kind === "path";
       if (original) {
