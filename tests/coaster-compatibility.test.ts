@@ -139,11 +139,13 @@ test("native coaster capabilities, compound track, lifts and returning shuttles"
           assert.ok((await session.undoElements(1)).ok);
           assert.ok(!session.getView().isClosed);
           await add();
-          assert.ok((await session.tune({ launchSpeedMph: 33 })).ok);
+          const fastest = await session.tune({ launchSpeedMph: 74 });
+          assert.ok(fastest.ok, fastest.message);
+          assert.match(fastest.message, /launch=74mph/);
           const unsafe = await session.finish({ name: "Too fast", openImmediately: true });
           assert.ok(!unsafe.ok, unsafe.message);
           assert.match(unsafe.message, /did not safely return/);
-          assert.ok((await session.tune({ launchSpeedMph: 22 })).ok);
+          assert.ok((await session.tune({ launchSpeedMph: 50 })).ok);
           const finish = await session.finish({ name: "Spike", openImmediately: true });
           assert.ok(finish.ok, finish.message);
           const ride = (await client.getRides()).find((r) => r.name === "Spike");

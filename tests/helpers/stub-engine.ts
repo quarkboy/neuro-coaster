@@ -134,7 +134,6 @@ export function makeStubCoasterDraft(overrides: Partial<CoasterBuilderView> = {}
     headHeightFt: 0,
     distanceToStationTiles: 4,
     liftSpeedMph: 5,
-    launchSpeedMph: 30,
     numTrains: 1,
     numCarsPerTrain: 4,
     mode: "continuous_circuit",

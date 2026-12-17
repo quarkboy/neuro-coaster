@@ -1,23 +1,29 @@
 import { RideMode, RideType, TrackElemType as E, type CoasterRideSpec } from "@neuro-coaster/protocol";
 import type { MacroElementDef } from "./catalog.ts";
 
-// These three launch tracks return backwards to the original platform.
-// Raw operating settings follow the pinned ride descriptors.
+/**
+ * The mode and launch speed setting for the three launch tracks that return
+ * backwards to the original platform. Undefined for every other coaster.
+ */
 export function shuttleSettings(spec: CoasterRideSpec) {
   switch (spec.rideType) {
     case RideType.INVERTED_IMPULSE_COASTER:
-      return { mode: RideMode.POWERED_LAUNCH, speed: 22, min: 10, max: 33 };
+      return { mode: RideMode.POWERED_LAUNCH, speed: 22 };
     case RideType.REVERSE_FREEFALL_COASTER:
-      // LIM has no speed control in the ride window. Use RideCreateAction's
-      // default (3 * 7 + 30) / 4 and vary acceleration distance instead.
-      return { mode: RideMode.LIM_POWERED_LAUNCH, speed: 12, min: 12, max: 12 };
+      // RideCreateAction's setting. The length of the straight varies the launch instead.
+      return { mode: RideMode.LIM_POWERED_LAUNCH, speed: 12 };
     case RideType.AIR_POWERED_VERTICAL_COASTER:
-      return { mode: RideMode.POWERED_LAUNCH, speed: 34, min: 30, max: 50 };
+      return { mode: RideMode.POWERED_LAUNCH, speed: 34 };
   }
 }
 
 export function isLaunchShuttle(spec: CoasterRideSpec) {
   return !!shuttleSettings(spec);
+}
+
+/** LIM launches have no speed control in the ride window. */
+export function hasFixedLaunch(spec: CoasterRideSpec) {
+  return shuttleSettings(spec)?.mode === RideMode.LIM_POWERED_LAUNCH;
 }
 
 export function isHeartline(spec: CoasterRideSpec) {

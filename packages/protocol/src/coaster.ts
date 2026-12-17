@@ -61,6 +61,9 @@ export interface CoasterRideSpec {
   liftSpeedMin: number;
   liftSpeedMax: number;
   liftSpeedDefault: number;
+  /** Range of the ride's launch speed setting, in the engine's units of 9/4 mph. */
+  launchSpeedMin: number;
+  launchSpeedMax: number;
   minCarsPerTrain: number;
   maxCarsPerTrain: number;
   maxHeight: number;
@@ -96,6 +99,7 @@ export interface CoasterSimRequest {
   pieces: CoasterSimPieceInput[];
   mode?: number;
   liftSpeed?: number;
+  /** The ride's raw setting, in the engine's units of 9/4 mph. */
   launchSpeed?: number;
   numTrains?: number;
   numCarsPerTrain?: number;

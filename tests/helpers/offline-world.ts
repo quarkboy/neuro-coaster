@@ -100,6 +100,8 @@ export function makeOfflineSpec(supportedTypes: number[] = [...makeOfflineSegmen
     liftSpeedMin: 4,
     liftSpeedMax: 8,
     liftSpeedDefault: 5,
+    launchSpeedMin: 5,
+    launchSpeedMax: 18,
     minCarsPerTrain: 1,
     maxCarsPerTrain: 6,
     maxHeight: 20,

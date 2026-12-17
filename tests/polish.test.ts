@@ -722,6 +722,29 @@ test("station preflight rejects standing trees and native departure conflicts be
   assert.deepEqual(executedActions, []);
 });
 
+test("launch speeds are given in mph and kept within the ride's range", async () => {
+  const { deps, site, executedActions } = departureFixture();
+  site.spec = { ...site.spec, modes: [RideMode.CONTINUOUS_CIRCUIT, RideMode.POWERED_LAUNCH], launchSpeedMin: 7, launchSpeedMax: 27 };
+  const simulated: unknown[] = [];
+  deps.client.coasterSimulate = async req => {
+    simulated.push(req.launchSpeed);
+    return simOk(req.pieces.length);
+  };
+  const started = await startDraft(deps, site);
+  assert.ok(started.ok);
+  // Nothing sets the speed of a chain-lift coaster, so a later change to launch mode starts from the engine's value.
+  assert.ok((await started.session.tune({ mode: "powered_launch" })).ok);
+  assert.ok(!executedActions.some(c => c.action === "ridesetsetting" && c.args.setting === RideSetSetting.OPERATION));
+  assert.equal(simulated.at(-1), 12);
+
+  for (const [mph, setting, shown] of [[50, 22, 49], [25, 11, 24], [100, 27, 60], [5, 7, 15]]) {
+    const tuned = await started.session.tune({ launchSpeedMph: mph });
+    assert.match(tuned.message, new RegExp(`launch=${shown}mph`));
+    assert.deepEqual(executedActions.at(-1)!.args, { ride: 77, setting: RideSetSetting.OPERATION, value: setting });
+    assert.equal(simulated.at(-1), setting);
+  }
+});
+
 test("a blocked replacement loses its menu entry and hint without removing live track", async () => {
   const { deps, site, executedActions } = departureFixture();
   let blocked = false;

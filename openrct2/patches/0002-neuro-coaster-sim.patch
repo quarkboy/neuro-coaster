@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..aa51c3a
 --- /dev/null
 +++ b/src/openrct2/scripting/NeuroCoaster.cpp
-@@ -0,0 +1,1191 @@
+@@ -0,0 +1,1180 @@
 +/*****************************************************************************
 + * Copyright (c) 2014-2026 OpenRCT2 developers
 + *
@@ -90,7 +90,7 @@ index 0000000..aa51c3a
 +{
 +    using namespace OpenRCT2::TrackMetadata;
 +
-+    constexpr int32_t kNeuroCoasterApiVersion = 1;
++    constexpr int32_t kNeuroCoasterApiVersion = 2;
 +    constexpr int32_t kDefaultMaxTicks = 4800;
 +    constexpr int32_t kMinMaxTicks = 200;
 +    constexpr int32_t kMaxMaxTicks = 20000;
@@ -614,6 +614,8 @@ index 0000000..aa51c3a
 +        SetInt(ctx, out, "liftSpeedMin", rtd.LiftData.minimum_speed);
 +        SetInt(ctx, out, "liftSpeedMax", rtd.LiftData.maximum_speed);
 +        SetInt(ctx, out, "liftSpeedDefault", rtd.LiftData.minimum_speed);
++        SetInt(ctx, out, "launchSpeedMin", rtd.OperatingSettings.MinValue);
++        SetInt(ctx, out, "launchSpeedMax", rtd.OperatingSettings.MaxValue);
 +        SetInt(ctx, out, "minCarsPerTrain", rideEntry != nullptr ? rideEntry->min_cars_in_train : 1);
 +        SetInt(ctx, out, "maxCarsPerTrain", rideEntry != nullptr ? rideEntry->max_cars_in_train : 1);
 +        SetInt(ctx, out, "maxHeight", rideEntry != nullptr && rideEntry->maxHeight != 0
@@ -628,19 +630,6 @@ index 0000000..aa51c3a
 +            && oppositeGroups.get(EnumValue(startsInverted ? TrackGroup::inlineTwistUninverted : TrackGroup::inlineTwistInverted)));
 +        SetBool(ctx, flags, "chainLift", groups.get(EnumValue(TrackGroup::liftHill)));
 +        SetBool(ctx, flags, "steepLift", groups.get(EnumValue(TrackGroup::liftHillSteep)));
-+        SetBool(ctx, flags, "bankedCurves", !noBanked && groups.get(EnumValue(TrackGroup::flatRollBanking)));
-+        SetBool(ctx, flags, "brakes", groups.get(EnumValue(TrackGroup::brakes)));
-+        SetBool(ctx, flags, "blockBrakes", groups.get(EnumValue(TrackGroup::blockBrakes)));
-+        SetBool(ctx, flags, "boosters", groups.get(EnumValue(TrackGroup::booster)));
-+        SetBool(ctx, flags, "verticalLoop", !noInversions && groups.get(EnumValue(TrackGroup::verticalLoop)));
-+        SetBool(ctx, flags, "corkscrew", !noInversions && groups.get(EnumValue(TrackGroup::corkscrew)));
-+        SetBool(ctx, flags, "steepSlopes", groups.get(EnumValue(TrackGroup::slopeSteepDown)));
-+        SetBool(
-+            ctx, flags, "helix",
-+            groups.get(EnumValue(TrackGroup::helixDownBankedHalf))
-+                || groups.get(EnumValue(TrackGroup::helixUpBankedHalf))
-+                || groups.get(EnumValue(TrackGroup::helixDownBankedQuarter))
-+                || groups.get(EnumValue(TrackGroup::helixUpBankedQuarter)));
 +        SetBool(ctx, flags, "poweredTrains", poweredTrains);
 +        SetBool(ctx, flags, "upInclineRequiresLift", rtd.flags.has(RtdFlag::upInclineRequiresLift));
 +        SetBool(ctx, flags, "noTestMode", rtd.flags.has(RtdFlag::noTestMode));

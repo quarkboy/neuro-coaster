@@ -67,7 +67,7 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
 
     // 1. Capabilities + ride spec
     const caps = await client.coasterCapabilities();
-    assert.deepEqual(caps, { available: true, version: 1 });
+    assert.deepEqual(caps, { available: true, version: 2 });
 
     const research = await client.getResearch();
     const coasterRideObj = research.inventedRides.find((r) => r.rideType !== 255);

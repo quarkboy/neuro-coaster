@@ -17,9 +17,12 @@ interface NeuroCoasterBinding {
   exportTd6(rideId: number, filePath: string): CoasterExportTd6Result;
 }
 
+/** `kNeuroCoasterApiVersion` in the native patch. A build with another version counts as unpatched. */
+const SUPPORTED_VERSION = 2;
+
 function getCoasterBinding(): NeuroCoasterBinding | null {
-  const g = globalThis as { neuroCoaster?: NeuroCoasterBinding };
-  return g.neuroCoaster ?? null;
+  const binding = (globalThis as { neuroCoaster?: NeuroCoasterBinding }).neuroCoaster;
+  return binding?.version === SUPPORTED_VERSION ? binding : null;
 }
 
 export function coasterCapabilities(): CoasterCapabilitiesResult {

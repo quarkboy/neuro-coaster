@@ -1,5 +1,5 @@
-import { shuttleSettings } from "./special-layouts.ts";
 import { isStationLaunchMode, RideMode, type CoasterRideSpec } from "@neuro-coaster/protocol";
+import { shuttleSettings } from "./special-layouts.ts";
 
 export type CoasterModeName = "continuous_circuit" | "powered_launch" | "reverse_incline";
 
@@ -9,6 +9,28 @@ export interface CoasterTuneOptions {
   trains?: number;
   carsPerTrain?: number;
   mode?: CoasterModeName;
+}
+
+/** The game stores launch speeds in units of 9/4 mph, and its ride window shows mph. */
+export const launchSpeedToMph = (speed: number): number => Math.floor(speed * 9 / 4);
+
+/** The ride's nearest launch speed setting to a speed in mph. */
+export function launchSpeedFromMph(mph: number, spec: CoasterRideSpec): number {
+  return clampLaunchSpeed(Math.round(mph * 4 / 9), spec);
+}
+
+/** The launch speed setting the engine gives a new ride (RideCreateAction). */
+export const createdLaunchSpeed = (spec: CoasterRideSpec): number =>
+  Math.floor((spec.launchSpeedMin * 3 + spec.launchSpeedMax) / 4);
+
+/** The launch speed setting a draft starts with. */
+export function startingLaunchSpeed(spec: CoasterRideSpec): number {
+  return shuttleSettings(spec)?.speed ??
+    (isStationLaunchMode(spec.defaultMode) ? clampLaunchSpeed(22, spec) : createdLaunchSpeed(spec));
+}
+
+function clampLaunchSpeed(speed: number, spec: CoasterRideSpec): number {
+  return Math.max(spec.launchSpeedMin, Math.min(spec.launchSpeedMax, speed));
 }
 
 export function modeToRideModeCode(mode: CoasterModeName, spec: CoasterRideSpec): number | null {

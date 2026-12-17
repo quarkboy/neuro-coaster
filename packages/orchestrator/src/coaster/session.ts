@@ -1,6 +1,5 @@
 import path from "node:path";
 import {
-  isStationLaunchMode,
   RideDepartFlag,
   RideModifyType,
   RideSetSetting,
@@ -57,8 +56,17 @@ import {
 import { appendSection, headsMatch, planUndo, replayHistory, stationHistory, toMacroSpecs, type DraftHistory } from "./draft-history.ts";
 import { DraftOptions, shuttleReturned, zToFeet, type CoasterElementOption, type SyncPartnerInfo, type CoasterSurroundings } from "./draft-options.ts";
 import { draftMessages, optionMessages, tuneChanges } from "./messages.ts";
-import { modeToRideModeCode, rideModeCodeToName, type CoasterModeName, type CoasterTuneOptions } from "./operating-modes.ts";
-import { isLaunchShuttle, shuttleSettings, usesSpecialLayout } from "./special-layouts.ts";
+import {
+  createdLaunchSpeed,
+  launchSpeedFromMph,
+  launchSpeedToMph,
+  modeToRideModeCode,
+  rideModeCodeToName,
+  startingLaunchSpeed,
+  type CoasterModeName,
+  type CoasterTuneOptions,
+} from "./operating-modes.ts";
+import { hasFixedLaunch, isLaunchShuttle, shuttleSettings, usesSpecialLayout } from "./special-layouts.ts";
 
 export interface CoasterBuilderView {
   stepId: number;
@@ -75,7 +83,6 @@ export interface CoasterBuilderView {
   headHeightFt: number;
   distanceToStationTiles: number;
   liftSpeedMph: number;
-  launchSpeedMph: number;
   numTrains: number;
   numCarsPerTrain: number;
   mode: CoasterModeName;
@@ -155,9 +162,6 @@ function originColorSeed(origin: TrackHead): string {
   return siteColorSeed({ x: worldToTile(origin.x), y: worldToTile(origin.y) });
 }
 
-/** Default launch speed value applied to station-launched coasters (matches ~50 mph on LIM Launched). */
-const DEFAULT_LAUNCH_OPTION = 22;
-
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -184,7 +188,8 @@ export class CoasterDraftSession {
 
   private modeCode: number;
   private liftSpeedMph: number;
-  private launchSpeedMph = 30;
+  /** The ride's raw setting; `launchSpeedToMph` converts it. */
+  private launchSpeed: number;
   private numTrains = 1;
   private numCarsPerTrain: number;
 
@@ -210,9 +215,8 @@ export class CoasterDraftSession {
     this.site = site;
     this.origin = { ...site.origin };
     this.history = stationHistory(stationPieces, head);
-    const launch = shuttleSettings(site.spec);
-    this.modeCode = launch?.mode ?? site.spec.defaultMode;
-    this.launchSpeedMph = isStationLaunchMode(this.modeCode) ? (launch?.speed ?? DEFAULT_LAUNCH_OPTION) : 30;
+    this.modeCode = shuttleSettings(site.spec)?.mode ?? site.spec.defaultMode;
+    this.launchSpeed = startingLaunchSpeed(site.spec);
     this.liftSpeedMph = Math.max(site.spec.liftSpeedMin, site.spec.liftSpeedDefault);
     this.numCarsPerTrain = clamp(4, site.spec.minCarsPerTrain, site.spec.maxCarsPerTrain);
     this.clearanceOpts = { clearanceHeight: site.spec.clearanceHeight, maxHeightAboveGroundZ: maxTrackHeightZ(site.spec) };
@@ -301,10 +305,11 @@ export class CoasterDraftSession {
         args: { ride: rideId, setting: RideSetSetting.MODE, value: shuttle.mode },
       });
     }
-    if (shuttle ? shuttle.min !== shuttle.max : isStationLaunchMode(site.spec.defaultMode)) {
+    const launchSpeed = startingLaunchSpeed(site.spec);
+    if (launchSpeed !== createdLaunchSpeed(site.spec)) {
       configCalls.push({
         action: "ridesetsetting",
-        args: { ride: rideId, setting: RideSetSetting.OPERATION, value: shuttle?.speed ?? DEFAULT_LAUNCH_OPTION },
+        args: { ride: rideId, setting: RideSetSetting.OPERATION, value: launchSpeed },
       });
     }
     const configured = await changeRideSettings(deps, configCalls, false).catch(async (err) => {
@@ -369,7 +374,7 @@ export class CoasterDraftSession {
       pieces: pieces.map((p) => withTrackVariant(this.spec, p)),
       mode: this.modeCode,
       liftSpeed,
-      launchSpeed: this.launchSpeedMph,
+      launchSpeed: this.launchSpeed,
       numTrains: this.numTrains,
       numCarsPerTrain: this.numCarsPerTrain,
       // The native default cuts off after 120 seconds. Slow lifts and long
@@ -485,7 +490,6 @@ export class CoasterDraftSession {
       headHeightFt: zToFeet(this.history.head.z - this.origin.z),
       distanceToStationTiles: manhattan({ x: headTx, y: headTy }, { x: originTx, y: originTy }),
       liftSpeedMph: this.liftSpeedMph,
-      launchSpeedMph: this.launchSpeedMph,
       numTrains: this.numTrains,
       numCarsPerTrain: this.numCarsPerTrain,
       mode: rideModeCodeToName(this.modeCode),
@@ -664,18 +668,16 @@ export class CoasterDraftSession {
       });
     }
 
-    const limits = shuttleSettings(this.spec);
-    const fixedLaunch = limits && limits.min === limits.max;
+    const fixedLaunch = hasFixedLaunch(this.spec);
     if (opts.launchSpeedMph !== undefined && !fixedLaunch) {
-      const speed = Math.round(opts.launchSpeedMph);
-      const clamped = clamp(speed, limits?.min ?? 5, limits?.max ?? 100);
+      const speed = launchSpeedFromMph(opts.launchSpeedMph, this.spec);
       calls.push({
         action: "ridesetsetting",
-        args: { ride: this.rideId, setting: RideSetSetting.OPERATION, value: clamped },
+        args: { ride: this.rideId, setting: RideSetSetting.OPERATION, value: speed },
       });
-      changes.push(tuneChanges.launch(clamped));
+      changes.push(tuneChanges.launch(launchSpeedToMph(speed)));
       applyState.push(() => {
-        this.launchSpeedMph = clamped;
+        this.launchSpeed = speed;
       });
     }
 
