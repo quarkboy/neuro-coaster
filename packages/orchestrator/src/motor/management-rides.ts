@@ -134,6 +134,7 @@ export function rideFlows({ operator: op, link, note }: ManagementContext) {
     const primary = call.args.isPrimaryPrice !== false;
     const current = (await link.getRides()).find((r) => r.id === ride)?.price[primary ? 0 : 1];
     if (current === undefined) return null;
+    if (current === target) return { ok: true, error: 0, cost: 0 };
 
     await openRide(ride, signal);
     await op.selectTab("ride", ride, RIDE_PAGE_INCOME, signal);
