@@ -136,7 +136,7 @@ test("the console reports what the cursor is doing, pushes changes as they happe
   }
 
   const html = renderConsoleHtml();
-  for (const id of ['id="b-motor"', 'id="t-motor"', 'min="0" max="3" step="0.25"']) {
+  for (const id of ['id="b-motor"', 'id="t-motor"', 'min="0" max="4" step="0.25"']) {
     assert.equal(html.includes(id), true, id);
   }
 });

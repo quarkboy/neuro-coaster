@@ -1,3 +1,4 @@
+import { MOTOR_SPEED_MAX } from "../config.ts";
 import { consoleStyles } from "./ui-styles.ts";
 import { consoleSetup } from "./ui-setup.ts";
 import { consolePanels } from "./ui-panels.ts";
@@ -134,7 +135,7 @@ export function renderConsoleHtml(): string {
       <label class="toggle">
         <span>Cursor Speed</span>
         <span class="slider">
-          <input id="t-motor" type="range" min="0" max="3" step="0.25" oninput="showMotorSpeed(this.value)" onchange="saveSettings(true)" />
+          <input id="t-motor" type="range" min="0" max="${MOTOR_SPEED_MAX}" step="0.25" oninput="showMotorSpeed(this.value)" onchange="saveSettings(true)" />
           <output id="t-motor-val">--</output>
         </span>
       </label>
