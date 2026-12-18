@@ -58,9 +58,9 @@ async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRe
   let planningGrid = grid;
   if (!route) {
     const snapshot = await ctx.client.getSnapshot();
-    const reservations = await ctx.client.listReservations?.(true);
+    const reservations = await ctx.client.listReservations(true);
     const blocked = new Set(
-      (reservations?.reservations ?? [])
+      reservations.reservations
         .filter((r) => r.agentId !== ctx.agentId)
         .flatMap((r) => r.tiles.map((t) => t.x + "," + t.y)),
     );

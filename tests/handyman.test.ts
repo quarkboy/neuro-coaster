@@ -152,6 +152,7 @@ test("failed pickup does not cancel a different held person or keep trying other
         cancels++;
         return { results: [{ ok: true }] };
       },
+      queryBatch: async () => ({ results: [{ ok: false }] }),
     },
   } as unknown as LiveContext;
   await assert.rejects(paint(ctx, { ...worker(1), x: 0, patrol: paths }, paths), /Cannot pick up/);

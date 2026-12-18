@@ -458,10 +458,12 @@ test("construction suppresses only the new ride's maintenance advice until the b
     getStaff: async () => park.staff,
     getResearch: async () => park.research,
     getRides: async () => park.rides,
+    reserveSite: async () => ({ ok: true }),
+    releaseSite: async () => ({ ok: true }),
   });
   const engine = new LiveDirectorEngine({
     client, stage: new HeadlessStage(), tracksDir: "",
-    world: { getGrid: async () => grid, changedSince: () => false } as unknown as WorldModel,
+    world: { getGrid: async () => grid, changedSince: () => false, actorsSince: () => [] } as unknown as WorldModel,
   });
   const plan = samplePlan();
   const proposal = { ...new StubDirectorEngine().proposals[0]!, payload: { kind: "build_plan", plan, revision: 1 } };

@@ -12,7 +12,7 @@ export interface Clearing {
 const plans = new WeakMap<TileGrid, Map<string, PlantEdit>>();
 
 export async function previewPlants(ctx: LiveContext, grid: TileGrid, reserved: Set<string>, forbidden: boolean) {
-  if (forbidden || !ctx.catalog.loadScenery) return grid;
+  if (forbidden) return grid;
   const catalog = await ctx.catalog.loadScenery().catch(() => null);
   if (!catalog) return grid;
   const edits = plantEdits(grid, catalog, reserved);

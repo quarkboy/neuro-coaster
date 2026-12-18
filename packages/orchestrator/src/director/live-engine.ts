@@ -177,18 +177,15 @@ export class LiveDirectorEngine implements DirectorEngine {
     }
     if (result.proposals.length > 0) {
       this.releasePlacementHold ??= this.ctx.stage.hold("placement menu", "waiting");
-      if (typeof this.ctx.client.reserveSite === "function") {
-        const tiles = result.proposals.flatMap((p) => p.tiles);
-        this.hasMenuReservation = true;
-        await this.ctx.client
-          .reserveSite({
-            reservationId: this.menuReservationId,
-            tiles,
-            label: result.itemName,
-            ttlMs: 90_000,
-          })
-          .catch(() => {});
-      }
+      this.hasMenuReservation = true;
+      await this.ctx.client
+        .reserveSite({
+          reservationId: this.menuReservationId,
+          tiles: result.proposals.flatMap((p) => p.tiles),
+          label: result.itemName,
+          ttlMs: 90_000,
+        })
+        .catch(() => {});
     }
     return result;
   }
@@ -202,9 +199,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     this.releasePlacementHold = null;
     if (this.hasMenuReservation) {
       this.hasMenuReservation = false;
-      if (typeof this.ctx.client.releaseSite === "function") {
-        await this.ctx.client.releaseSite(this.menuReservationId).catch(() => {});
-      }
+      await this.ctx.client.releaseSite(this.menuReservationId).catch(() => {});
     }
     await this.ctx.stage.setHighlight([]);
   }

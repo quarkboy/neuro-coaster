@@ -23,7 +23,6 @@ const BUILT_KINDS: Partial<Record<BuildPlanKind, BuiltKind>> = {
 };
 
 function describeExternalActors(ctx: LiveContext, revision: number, rect: TileRect): string | undefined {
-  if (typeof ctx.world.actorsSince !== "function") return undefined;
   const actors = ctx.world.actorsSince(revision, rect, ctx.agentId);
   return actors.length > 0 ? actors.map((a) => a.name).join(", ") : undefined;
 }
@@ -40,7 +39,7 @@ export async function commitBuildPlan(
   const buildReservationId = `build:${ctx.agentId ?? "default"}`;
   let reservedBuild = false;
   try {
-    if (typeof ctx.client.reserveSite === "function" && proposal.tiles.length > 0) {
+    if (proposal.tiles.length > 0) {
       reservedBuild = true;
       await ctx.client
         .reserveSite({
@@ -142,7 +141,7 @@ export async function commitBuildPlan(
     if (!payload.plan.diversion) throw e;
     return {ok:false,message:String(e)};
   } finally {
-    if (reservedBuild && typeof ctx.client.releaseSite === "function") {
+    if (reservedBuild) {
       await ctx.client.releaseSite(buildReservationId).catch(() => {});
     }
     release();

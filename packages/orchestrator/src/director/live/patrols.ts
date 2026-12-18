@@ -54,7 +54,7 @@ export async function moveStaff(ctx: LiveContext, member: StaffSummary, dest: Ti
   // A recently hired or dropped worker briefly enters PeepState::one.
   // Only retry a disallowed pickup when the game confirms it became valid.
   // Never repeat a successful pickup or cancel somebody else's tool.
-  if (results[0]?.error === 2 && !results[0].ok && ctx.client.queryBatch) {
+  if (results[0]?.error === 2 && !results[0].ok) {
     for (let i = 0; i < 5; i++) {
       await new Promise(resolve => setTimeout(resolve, 75));
       const ready = await ctx.client.queryBatch([calls[0]]);

@@ -84,23 +84,21 @@ export class CoasterDrafts {
 
       this.draft = started.session;
       this.releaseHold ??= ctx.stage.hold("coaster builder", "waiting");
-      if (typeof ctx.client.reserveSite === "function") {
-        this.hasDraftReservation = true;
-        await ctx.client
-          .reserveSite({
-            reservationId: this.draftReservationId,
-            tiles: [
-              ...current.site.stationTiles,
-              current.site.entrance,
-              current.site.exit,
-              ...current.site.queue,
-              ...current.site.exitPath,
-            ],
-            label: `coaster draft: ${started.view.rideName}`,
-            ttlMs: 180_000,
-          })
-          .catch(() => {});
-      }
+      this.hasDraftReservation = true;
+      await ctx.client
+        .reserveSite({
+          reservationId: this.draftReservationId,
+          tiles: [
+            ...current.site.stationTiles,
+            current.site.entrance,
+            current.site.exit,
+            ...current.site.queue,
+            ...current.site.exitPath,
+          ],
+          label: `coaster draft: ${started.view.rideName}`,
+          ttlMs: 180_000,
+        })
+        .catch(() => {});
       return {
         ok: true,
         rideId: started.view.rideId,
@@ -187,9 +185,7 @@ export class CoasterDrafts {
     this.releaseHold = null;
     if (this.hasDraftReservation) {
       this.hasDraftReservation = false;
-      if (typeof this.ctx.client.releaseSite === "function") {
-        void this.ctx.client.releaseSite(this.draftReservationId).catch(() => {});
-      }
+      void this.ctx.client.releaseSite(this.draftReservationId).catch(() => {});
     }
   }
 }

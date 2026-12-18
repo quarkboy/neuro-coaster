@@ -385,9 +385,7 @@ export async function proposeSites(
   const [catalog, original, reservationsRes] = await Promise.all([
     ctx.catalog.load(),
     ctx.world.getGrid(),
-    typeof ctx.client.listReservations === "function"
-      ? ctx.client.listReservations(true).catch(() => ({ reservations: [] }))
-      : Promise.resolve({ reservations: [] }),
+    ctx.client.listReservations(true).catch(() => ({ reservations: [] })),
   ]);
   const reservedKeys = new Set<string>();
   for (const res of reservationsRes.reservations) {
