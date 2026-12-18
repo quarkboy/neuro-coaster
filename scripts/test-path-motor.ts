@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { withMotorSession } from "../tests/helpers/motor-session.ts";
+import { requireNative } from "../tests/helpers/motor-checks.ts";
 
 await withMotorSession(
   {
@@ -13,7 +14,7 @@ await withMotorSession(
     const before = await engine.listPaths();
     const detour = before.detours[0];
     assert.ok(detour && detour.gates.length > 1);
-    client.executeBatch = async (calls) => assert.fail("Direct fallback: " + calls[0]?.action);
+    requireNative({ client });
     const mark = await motor.actionMark();
     const result = await engine.managePaths("close", detour.id);
     console.log(

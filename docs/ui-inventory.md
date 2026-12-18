@@ -734,7 +734,7 @@ Without a dedicated key · `BACKGROUND`, `TITLE`, `VIEWPORT`, `MAIN_COLOUR`, `TE
 | `TAB_2` | `staff.tab_2` | — | — |
 | `TAB_3` | `staff.tab_3` | — | — |
 | `PICKUP` | `staff.pickup` | cleanup | manage_staff.action=clean_litter\|hire_cleanup |
-| `PATROL` | `staff.patrol` | — | manage_staff.action=assign_patrol, expand_patrol, clear_patrol, auto_patrol · Paints and erases with square brushes and narrow connecting strokes. |
+| `PATROL` | `staff.patrol` | — | manage_staff.action=assign_patrol, expand_patrol, clear_patrol, auto_patrol · Paints and erases with square brushes and connecting strokes. Clears a whole patrol from the staff dropdown. |
 | `RENAME` | `staff.rename` | — | — |
 | `LOCATE` | `staff.locate` | — | — |
 | `FIRE` | `staff.fire` | — | manage_staff.action=fire |

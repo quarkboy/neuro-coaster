@@ -13,6 +13,8 @@ export async function released({ motor, stage }: MotorTestSession) {
   assert.ok(state);
   assert.ok(!state.tool, JSON.stringify(state.tool));
 }
-export function requireNative({ client }: MotorTestSession) {
+
+/** Fail the test if anything is applied directly instead of through the native windows. */
+export function requireNative({ client }: Pick<MotorTestSession, "client">) {
   client.executeBatch = async (calls) => assert.fail("Unexpected direct action " + JSON.stringify(calls[0]));
 }

@@ -14,7 +14,7 @@ for (const [rideType, name, scenario, required] of [
 ] as const) {
   await withMotorSession({
     agentId: "special-test", agentName: "Special Test", scenario,
-    ipcPort: 21726, hostPort: 11726, userDir: "run/test-special-" + rideType,
+    ipcPort: 21728, hostPort: 11728, userDir: "run/test-special-" + rideType,
   }, async ({ client, engine, motor }) => {
     // This test ends at opening. Patrol maintenance has a separate motor test.
     engine.work.deferPatrols = () => {};

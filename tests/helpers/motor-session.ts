@@ -47,6 +47,7 @@ export async function withMotorSession(
   const world = new WorldModel(client);
   const userDataPath = path.join(config.rootDir, options.userDir);
   fs.mkdirSync(userDataPath, { recursive: true });
+  const savedTracksDir = path.join(userDataPath, "track");
   const scenarioPath = options.save
     ? path.resolve(options.save)
     : path.join(config.rct2DataPath, "Scenarios", options.scenario ?? "Crazy Castle.SC6");
@@ -63,12 +64,12 @@ export async function withMotorSession(
       world,
       stage,
       tracksDir: path.join(config.rct2DataPath, "Tracks"),
-      savedTracksDir: path.join(userDataPath, "track"),
+      savedTracksDir,
     });
     await stage.dismissStartupWindows();
     await engine.setPaused(false);
     try {
-      await test({ client, world, motor, stage, engine, savedTracksDir: path.join(userDataPath, "track") });
+      await test({ client, world, motor, stage, engine, savedTracksDir });
     } finally {
       await stage.settle();
     }

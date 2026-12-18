@@ -176,7 +176,7 @@
     var steps = [
       // The cursor appears once, here; everything after moves it from where it is.
       function () {
-        check("version", motor.version === 3, "version=" + motor.version);
+        check("version", motor.version === 4, "version=" + motor.version);
         motor.setCursor({ visible: true, x: 200, y: 300, cursor: "arrow" });
         var state = motor.state();
         check("setCursor places the cursor", state.visible && state.x === 200 && state.y === 300, JSON.stringify(state));
@@ -404,7 +404,7 @@
         check("a cancelled pan stays where it stopped", ui.mainViewport.left === stoppedAt);
       },
 
-      // API v2: pointer capture, where the cursor is the game's own pointer and clicks are real.
+      // Pointer capture, where the cursor is the game's own pointer and clicks are real.
       function () {
         var state = motor.uiState();
         check("uiState before capture", state.captured === false && state.tool === null && state.placement === null, JSON.stringify(state));
@@ -511,8 +511,6 @@
       function () {
         check("closing Footpaths clears see-through again", motor.uiState().seeThrough.scenery === false);
       },
-
-      // --- API version 3: the management windows, with real clicks -------------
 
       // Hire through the staff list, change an order, fire through the prompt.
       ...realClick(motor, "top_toolbar", null, "staff"),

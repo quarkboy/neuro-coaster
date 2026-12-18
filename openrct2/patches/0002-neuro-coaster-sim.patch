@@ -1186,7 +1186,7 @@ index 0000000..aa51c3a
 +#endif
 diff --git a/src/openrct2/scripting/NeuroCoaster.h b/src/openrct2/scripting/NeuroCoaster.h
 new file mode 100644
-index 0000000..85a2e82
+index 0000000..a09a562
 --- /dev/null
 +++ b/src/openrct2/scripting/NeuroCoaster.h
 @@ -0,0 +1,40 @@
@@ -1208,9 +1208,9 @@ index 0000000..85a2e82
 +namespace OpenRCT2::Scripting
 +{
 +    /**
-+     * neuro-coaster Phase 2 patch: exposes `globalThis.neuroCoaster` for
-+     * ride capability queries, isolated scratch-state coaster physics &
-+     * RideRatings simulation, and `.td6` track design export.
++     * neuro-coaster patch: exposes `globalThis.neuroCoaster` for ride
++     * capability queries, coaster physics and ratings simulated in an
++     * isolated scratch state, and `.td6` track design export.
 +     */
 +    class ScNeuroCoaster;
 +    extern ScNeuroCoaster gScNeuroCoaster;

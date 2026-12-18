@@ -2216,7 +2216,7 @@ index 0000000..baa68d7
 +#endif
 diff --git a/src/openrct2-ui/scripting/NeuroMotor.h b/src/openrct2-ui/scripting/NeuroMotor.h
 new file mode 100644
-index 0000000..654e03d
+index 0000000..02955e7
 --- /dev/null
 +++ b/src/openrct2-ui/scripting/NeuroMotor.h
 @@ -0,0 +1,269 @@
@@ -2469,7 +2469,7 @@ index 0000000..654e03d
 +        static JSValue moveTo(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +        static JSValue press(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +        static JSValue release(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
-+        static JSValue sceneryClick(JSContext*, JSValue, int, JSValue*);
++        static JSValue sceneryClick(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +        static JSValue rightClickAddition(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +        static JSValue click(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
 +        static JSValue panTo(JSContext* ctx, JSValue thisVal, int argc, JSValue* argv);
@@ -2994,7 +2994,7 @@ index 805b6a0..9dbbfe8 100644
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/NewRide.cpp b/src/openrct2-ui/windows/NewRide.cpp
-index 9dc6f9e..b3798a3 100644
+index 9dc6f9e..01526a2 100644
 --- a/src/openrct2-ui/windows/NewRide.cpp
 +++ b/src/openrct2-ui/windows/NewRide.cpp
 @@ -13,6 +13,7 @@
@@ -3005,29 +3005,7 @@ index 9dc6f9e..b3798a3 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Context.h>
  #include <openrct2/GameState.h>
-@@ -280,6 +281,21 @@ namespace OpenRCT2::Ui::Windows
-         5, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0,
-     };
- 
-+
-+    // neuro-coaster patch: the part of a list entry that is inside the list's view.
-+    static void NeuroMotorClipListItem(
-+        NeuroMotor::ListItem& item, const WindowBase& w, const Widget& list, int32_t left, int32_t top, int32_t width,
-+        int32_t height)
-+    {
-+        const int32_t viewLeft = w.windowPos.x + list.left + 1;
-+        const int32_t viewTop = w.windowPos.y + list.top + 1;
-+        const int32_t viewRight = w.windowPos.x + list.right - 1 - kScrollBarWidth - 1;
-+        const int32_t viewBottom = w.windowPos.y + list.bottom - 1;
-+        item.rect = { std::max(left, viewLeft), std::max(top, viewTop), std::min(left + width - 1, viewRight),
-+                      std::min(top + height - 1, viewBottom) };
-+        item.visible = item.rect.right - item.rect.left >= 8 && item.rect.bottom - item.rect.top >= std::min(height, 12) - 2;
-+    }
-+
-     class NewRideWindow final : public Window
-     {
-     private:
-@@ -442,6 +458,57 @@ namespace OpenRCT2::Ui::Windows
+@@ -442,6 +443,57 @@ namespace OpenRCT2::Ui::Windows
              }
          }
  
@@ -3076,7 +3054,7 @@ index 9dc6f9e..b3798a3 100644
 +                widgetScrollUpdateThumbs(*this, WIDX_RIDE_LIST);
 +                invalidate();
 +            }
-+            NeuroMotorClipListItem(
++            NeuroMotor::ClipListItem(
 +                result, *this, list, windowPos.x + list.left + 1 + (result.index % perRow) * kScrollItemSize,
 +                windowPos.y + list.top + 1 + itemTop - scroll.contentOffsetY, kScrollItemSize, kScrollItemSize);
 +            return result;
@@ -3085,7 +3063,7 @@ index 9dc6f9e..b3798a3 100644
          ScreenSize onScrollGetSize(int32_t scrollIndex) override
          {
              RideSelection* listItem = _windowNewRideListItems;
-@@ -1103,4 +1170,29 @@ namespace OpenRCT2::Ui::Windows
+@@ -1103,4 +1155,29 @@ namespace OpenRCT2::Ui::Windows
          auto rideTypeIndex = rideEntry->GetFirstNonNullRideType();
          w->setPage(EnumValue(GetRideTypeDescriptor(rideTypeIndex).Category));
      }
@@ -4079,7 +4057,7 @@ index bec0b69..95b3b1a 100644
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/StaffList.cpp b/src/openrct2-ui/windows/StaffList.cpp
-index 1696008..77e3b64 100644
+index 1696008..580a8db 100644
 --- a/src/openrct2-ui/windows/StaffList.cpp
 +++ b/src/openrct2-ui/windows/StaffList.cpp
 @@ -14,6 +14,7 @@
@@ -4090,7 +4068,7 @@ index 1696008..77e3b64 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Context.h>
  #include <openrct2/GameState.h>
-@@ -483,6 +484,49 @@ namespace OpenRCT2::Ui::Windows
+@@ -483,6 +484,44 @@ namespace OpenRCT2::Ui::Windows
              }
          }
  
@@ -4132,15 +4110,10 @@ index 1696008..77e3b64 100644
 +            return _selectedTab;
 +        }
 +
-+        bool neuroMotorQuickFire() const
-+        {
-+            return _quickFireMode;
-+        }
-+
          void RefreshList()
          {
              _staffList.clear();
-@@ -746,4 +790,41 @@ namespace OpenRCT2::Ui::Windows
+@@ -746,4 +785,41 @@ namespace OpenRCT2::Ui::Windows
              static_cast<StaffListWindow*>(window)->RefreshList();
          }
      }
@@ -4399,7 +4372,7 @@ index 2cb47a2..556f542 100644
 +    }
  } // namespace OpenRCT2::Ui::Windows
 diff --git a/src/openrct2-ui/windows/TrackList.cpp b/src/openrct2-ui/windows/TrackList.cpp
-index 6860690..ffd9a04 100644
+index 6860690..676e7ea 100644
 --- a/src/openrct2-ui/windows/TrackList.cpp
 +++ b/src/openrct2-ui/windows/TrackList.cpp
 @@ -10,6 +10,7 @@
@@ -4410,29 +4383,7 @@ index 6860690..ffd9a04 100644
  #include <openrct2-ui/windows/Windows.h>
  #include <openrct2/Context.h>
  #include <openrct2/GameState.h>
-@@ -80,6 +81,21 @@ namespace OpenRCT2::Ui::Windows
- 
-     RideSelection _window_track_list_item;
- 
-+
-+    // neuro-coaster patch: the part of a list entry that is inside the list's view.
-+    static void NeuroMotorClipListItem(
-+        NeuroMotor::ListItem& item, const WindowBase& w, const Widget& list, int32_t left, int32_t top, int32_t width,
-+        int32_t height)
-+    {
-+        const int32_t viewLeft = w.windowPos.x + list.left + 1;
-+        const int32_t viewTop = w.windowPos.y + list.top + 1;
-+        const int32_t viewRight = w.windowPos.x + list.right - 1 - kScrollBarWidth - 1;
-+        const int32_t viewBottom = w.windowPos.y + list.bottom - 1;
-+        item.rect = { std::max(left, viewLeft), std::max(top, viewTop), std::min(left + width - 1, viewRight),
-+                      std::min(top + height - 1, viewBottom) };
-+        item.visible = item.rect.right - item.rect.left >= 8 && item.rect.bottom - item.rect.top >= std::min(height, 12) - 2;
-+    }
-+
-     class TrackListWindow final : public Window
-     {
-     private:
-@@ -224,6 +240,47 @@ namespace OpenRCT2::Ui::Windows
+@@ -224,6 +225,47 @@ namespace OpenRCT2::Ui::Windows
              _window_track_list_item = item;
          }
  
@@ -4471,7 +4422,7 @@ index 6860690..ffd9a04 100644
 +                widgetScrollUpdateThumbs(*this, WIDX_TRACK_LIST);
 +                invalidate();
 +            }
-+            NeuroMotorClipListItem(
++            NeuroMotor::ClipListItem(
 +                result, *this, list, windowPos.x + list.left + 1, windowPos.y + list.top + 1 + itemTop - scroll.contentOffsetY,
 +                list.right - list.left - 1, kScrollableRowHeight);
 +            return result;
@@ -4480,7 +4431,7 @@ index 6860690..ffd9a04 100644
          void onOpen() override
          {
              String::set(_filterString, sizeof(_filterString), "");
-@@ -788,4 +845,24 @@ namespace OpenRCT2::Ui::Windows
+@@ -788,4 +830,24 @@ namespace OpenRCT2::Ui::Windows
              trackListWindow->setIsBeingUpdated(beingUpdated);
          }
      }

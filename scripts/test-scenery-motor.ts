@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { withMotorSession } from "../tests/helpers/motor-session.ts";
+import { requireNative } from "../tests/helpers/motor-checks.ts";
 
 await withMotorSession(
   {
@@ -11,7 +12,7 @@ await withMotorSession(
   },
   async ({ client, engine, motor, world }) => {
     const view = await engine.refreshWorld();
-    client.executeBatch = async (calls) => assert.fail("Direct fallback: " + calls[0]?.action);
+    requireNative({ client });
     type Job = Parameters<typeof engine.decorateArea>[0];
     const run = async (style: string, options: Partial<Job>, expected: string[]) => {
       const mark = await motor.actionMark();

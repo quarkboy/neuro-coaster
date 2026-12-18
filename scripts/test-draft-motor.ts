@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { RideSetSetting, type EditActor, type EngineActionCall } from "@neuro-coaster/protocol";
-import { withMotorSession } from "../tests/helpers/motor-session.ts";
+import { RideSetSetting, type EditActor } from "@neuro-coaster/protocol";
+import { recordDirectActions, withMotorSession } from "../tests/helpers/motor-session.ts";
 
 /** Exercise the live custom coaster station and its operating controls. */
 await withMotorSession(
@@ -12,12 +12,6 @@ await withMotorSession(
     userDir: "run/test-draft-motor",
   },
   async ({ client, engine, motor, stage }) => {
-    const direct: EngineActionCall[] = [];
-    const execute = client.executeBatch.bind(client);
-    client.executeBatch = (calls, stop) => {
-      direct.push(...calls);
-      return execute(calls, stop);
-    };
     const view = await engine.refreshWorld();
     const category = "custom_coaster";
     const [item] = await engine.listBuildCatalog(category, view);
@@ -27,6 +21,7 @@ await withMotorSession(
     await engine.endPlacement();
     assert.ok(site, menu.feedback);
 
+    const direct = recordDirectActions(client);
     const actors: EditActor[] = [];
     const unsubscribe = client.onEvent(event => {
       if (event.event === "map_dirty") actors.push(...(event.payload.actors ?? []));

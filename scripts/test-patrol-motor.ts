@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { withMotorSession } from "../tests/helpers/motor-session.ts";
+import { requireNative } from "../tests/helpers/motor-checks.ts";
 
 await withMotorSession(
   {
@@ -20,7 +21,7 @@ await withMotorSession(
     );
     assert.ok(hire.results.every((r) => r.ok));
     await engine.setGameSpeed(3);
-    client.executeBatch = async () => assert.fail("Direct patrol fallback");
+    requireNative({ client });
     for (const role of ["handyman", "mechanic"]) {
       const id = (await client.getStaff()).find((s) => s.staffType === role)!.id;
       for (const [mode, size, left] of [
