@@ -84,8 +84,8 @@ These drive the virtual cursor, camera glides and native windows of the patched 
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `motor_capabilities` | `{}` | `{ available, reason?, version?, screen?, cursor?, canRemoveAddition? }` | `reason` is `headless` or `unpatched` when unavailable. |
-| `motor_cursor` | `{ id, path: MotorSegment[], visible?, cursor?, then?, additionTarget?, holdMs?, sound? }` | `{ accepted, reason? }` | Plays the legs in order from wherever the cursor is, then optionally clicks, presses or releases. With `canRemoveAddition`, `then="removeAddition"` requests a right-click only on a path addition matching `additionTarget` in world XYZ. Replaces a path already playing. |
+| `motor_capabilities` | `{}` | `{ available, reason?, version?, screen?, cursor? }` | `reason` is `headless` or `unpatched` when unavailable. |
+| `motor_cursor` | `{ id, path: MotorSegment[], visible?, cursor?, then?, additionTarget?, holdMs?, sound? }` | `{ accepted, reason? }` | Plays the legs in order from wherever the cursor is, then optionally clicks, presses or releases. `then="removeAddition"` requests a right-click only on a path addition matching `additionTarget` in world XYZ. Replaces a path already playing. |
 | `motor_pan` | `{ id, x, y, z?, durationMs, easing? }` | `{ accepted, reason? }` | Glides the main view until the world position is centred. `z` defaults to the land height there. |
 | `motor_open_window` | `{ kind, id?, tab? }` | `{ window }` | Opens a native window or brings it forward. |
 | `motor_inspect_window` | `{ kind, number? }` | `{ window }` | Position, page and named widget rectangles; `null` if not open. |
@@ -115,7 +115,7 @@ These drive `globalThis.neuroCoaster` in patched builds (`openrct2` and `openrct
 |---|---|---|---|
 | `coaster_capabilities` | `{}` | `{ available, version?, reason? }` | `reason` is `"unpatched"` on a stock binary or one built from older patches. |
 | `coaster_ride_spec` | `{ rideType, rideObject? }` | `{ spec }` | Supported `TrackElemType` IDs, `RideMode`s, lift speeds, launch speed range (the raw setting, in units of 9/4 mph), car limits, height limits and capability flags. Optional `supportPrice` is tenths per support level. Optional `construction` maps track type to a list beginning with base price in tenths followed by each sequence’s clearance in world Z units. |
-| `coaster_simulate` | `CoasterSimRequest` | `CoasterSimResult` | Runs an isolated scratch `GameState_t` physics simulation (with optional terrain copy and `excludeRideId` stripping) plus `RideRating::UpdateRide` on closed circuits, returning aggregate + per-piece telemetry without mutating live park state. Optional `requirementsMet` checks ride-specific minimum rating requirements on the measured track, including open drafts. Older builds omit it. |
+| `coaster_simulate` | `CoasterSimRequest` | `CoasterSimResult` | Runs an isolated scratch `GameState_t` physics simulation (with optional terrain copy and `excludeRideId` stripping) plus `RideRating::UpdateRide` on closed circuits, returning aggregate + per-piece telemetry without mutating live park state. Optional `requirementsMet` checks ride-specific minimum rating requirements on the measured track, including open drafts. |
 | `coaster_export_td6` | `{ rideId, filePath }` | `{ ok, error? }` | Exports a live ride in the park to a `.td6` track design file via `T6Exporter` and refreshes the game's design list. |
 
 ---

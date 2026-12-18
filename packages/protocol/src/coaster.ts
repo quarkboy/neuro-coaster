@@ -70,7 +70,7 @@ export interface CoasterRideSpec {
   maxCarsPerTrain: number;
   maxHeight: number;
   clearanceHeight: number;
-  /** Tenths per support level. Older builds omit construction prices. */
+  /** Tenths per support level. */
   supportPrice?: number;
   /** Track type to [base price in tenths, clearance Z for each sequence...]. */
   construction?: Record<number, number[]>;
@@ -133,7 +133,7 @@ export interface CoasterSimResult {
   /** The game's own refusal of a piece, and which piece it was. */
   placementError?: string;
   placementErrorIndex?: number;
-  /** Native minimum rating checks on the measured track. Absent on older builds. */
+  /** Native minimum rating checks on the measured track. */
   requirementsMet?: boolean;
   completedCircuit: boolean;
   reachedEnd: boolean;

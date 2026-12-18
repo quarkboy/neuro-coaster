@@ -6,8 +6,8 @@ import {
   type WorldXYZ,
 } from "@neuro-coaster/protocol";
 import type { BuildPlan, BuildStep } from "../solver/build-plan.ts";
-import { clickItem, hoverItem } from "./ui-gestures.ts";
-import { num, UiFlowError } from "./ui-operator.ts";
+import { clickItem, hoverItem, UiFlowError } from "./ui-gestures.ts";
+import { num } from "./ui-operator.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
 
 import { PLACE_MS, hutTarget, need, okResult, sameSpot, tileCentre, type BuildTools } from "./build-tools.ts";
@@ -203,7 +203,6 @@ export function ridePlacement({ engine, choreographer, worldSight }: BuildTools,
   // --- Flat rides and stalls ---------------------------------------------
 
   async function placeFlatRide(
-    step: BuildStep,
     call: EngineActionCall,
     signal: AbortSignal,
   ): Promise<EngineActionResult | null> {
@@ -241,7 +240,6 @@ export function ridePlacement({ engine, choreographer, worldSight }: BuildTools,
         errorMessage: `${plan.label} was placed off its planned site.`,
       };
     }
-    void step;
     return okResult(placed.cost);
   }
 
@@ -339,7 +337,7 @@ export function ridePlacement({ engine, choreographer, worldSight }: BuildTools,
   }
 
   async function hoverWorld(point: WorldXYZ, signal: AbortSignal): Promise<void> {
-    const { at } = await worldSight.sight(point, signal, { strict: false });
+    const { at } = await worldSight.sight(point, signal);
     await engine.moveCursor(at, { targetWidth: 32 }, signal);
   }
 

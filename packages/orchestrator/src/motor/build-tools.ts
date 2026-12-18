@@ -8,8 +8,8 @@ import {
 } from "@neuro-coaster/protocol";
 import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
-import { num, UiFlowError } from "./ui-operator.ts";
-import { REACT_MS } from "./ui-gestures.ts";
+import { num } from "./ui-operator.ts";
+import { REACT_MS, UiFlowError } from "./ui-gestures.ts";
 import type { WorldSight } from "./world-sight.ts";
 
 /** A placement click either shows up in the action log within this, or did nothing. */

@@ -6,14 +6,14 @@ import {
   type ExecuteBatchResult,
 } from "@neuro-coaster/protocol";
 import type { RideInspectPage } from "../stage/stage.ts";
-import { finiteNumber as num, UiFlowError, type ActionFlow, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
+import { UiFlowError } from "./ui-gestures.ts";
+import { num, type ActionFlow, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
 
 import { finish, type ManagementLink } from "./management-controls.ts";
 import { rideFlows } from "./management-rides.ts";
 import { peopleFlows } from "./management-people.ts";
 import { parkFlows } from "./management-park.ts";
 
-export { moneyText, type ManagementLink } from "./management-controls.ts";
 
 /**
  * The management actions carried out the way a player would: through the

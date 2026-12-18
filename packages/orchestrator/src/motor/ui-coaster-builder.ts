@@ -1,8 +1,6 @@
 import {
-  TILE_SIZE,
   TrackElemType,
   TrackPlaceFlag,
-  type EngineActionCall,
   type EngineActionResult,
   type ExecuteBatchResult,
 } from "@neuro-coaster/protocol";
@@ -10,11 +8,12 @@ import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { BuildStep } from "../solver/build-plan.ts";
 import type { BuildStepContext } from "../stage/stage.ts";
 import { slidePieces } from "../solver/ride-design.ts";
-import { hutTarget } from "./build-tools.ts";
+import { hutTarget, tileCentre } from "./build-tools.ts";
 import { ConstructionView } from "./construction-view.ts";
 import { UiBuild } from "./ui-builder.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
-import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
+import { UiFlowError } from "./ui-gestures.ts";
+import { num, resultOf, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
 
 export const COASTER_BUILDER_ACTIONS: ReadonlySet<string> = new Set([
   "trackplace",
@@ -78,66 +77,18 @@ const NORMAL_PIECE_CONTROLS: Readonly<Record<number, { dirKey: string; slopeKey:
 const HELIX_PIECE_CONTROLS: Readonly<
   Record<number, { dirKey: string; bankKey: string; helixSlopeKey: "slope_up_steep" | "slope_down_steep" }>
 > = {
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_SMALL]: {
-    dirKey: "left_curve_small",
-    bankKey: "bank_left",
-    helixSlopeKey: "slope_up_steep",
-  },
-  [TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_SMALL]: {
-    dirKey: "right_curve_small",
-    bankKey: "bank_right",
-    helixSlopeKey: "slope_up_steep",
-  },
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_SMALL]: {
-    dirKey: "left_curve_small",
-    bankKey: "bank_left",
-    helixSlopeKey: "slope_down_steep",
-  },
-  [TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL]: {
-    dirKey: "right_curve_small",
-    bankKey: "bank_right",
-    helixSlopeKey: "slope_down_steep",
-  },
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_LARGE]: {
-    dirKey: "left_curve",
-    bankKey: "bank_left",
-    helixSlopeKey: "slope_up_steep",
-  },
-  [TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_LARGE]: {
-    dirKey: "right_curve",
-    bankKey: "bank_right",
-    helixSlopeKey: "slope_up_steep",
-  },
-  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_LARGE]: {
-    dirKey: "left_curve",
-    bankKey: "bank_left",
-    helixSlopeKey: "slope_down_steep",
-  },
-  [TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_LARGE]: {
-    dirKey: "right_curve",
-    bankKey: "bank_right",
-    helixSlopeKey: "slope_down_steep",
-  },
-  [TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_UP]: {
-    dirKey: "left_curve",
-    bankKey: "bank_left",
-    helixSlopeKey: "slope_up_steep",
-  },
-  [TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP]: {
-    dirKey: "right_curve",
-    bankKey: "bank_right",
-    helixSlopeKey: "slope_up_steep",
-  },
-  [TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN]: {
-    dirKey: "left_curve",
-    bankKey: "bank_left",
-    helixSlopeKey: "slope_down_steep",
-  },
-  [TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN]: {
-    dirKey: "right_curve",
-    bankKey: "bank_right",
-    helixSlopeKey: "slope_down_steep",
-  },
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_SMALL]: { dirKey: "left_curve_small", bankKey: "bank_left", helixSlopeKey: "slope_up_steep" },
+  [TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_SMALL]: { dirKey: "right_curve_small", bankKey: "bank_right", helixSlopeKey: "slope_up_steep" },
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_SMALL]: { dirKey: "left_curve_small", bankKey: "bank_left", helixSlopeKey: "slope_down_steep" },
+  [TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_SMALL]: { dirKey: "right_curve_small", bankKey: "bank_right", helixSlopeKey: "slope_down_steep" },
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_UP_LARGE]: { dirKey: "left_curve", bankKey: "bank_left", helixSlopeKey: "slope_up_steep" },
+  [TrackElemType.RIGHT_HALF_BANKED_HELIX_UP_LARGE]: { dirKey: "right_curve", bankKey: "bank_right", helixSlopeKey: "slope_up_steep" },
+  [TrackElemType.LEFT_HALF_BANKED_HELIX_DOWN_LARGE]: { dirKey: "left_curve", bankKey: "bank_left", helixSlopeKey: "slope_down_steep" },
+  [TrackElemType.RIGHT_HALF_BANKED_HELIX_DOWN_LARGE]: { dirKey: "right_curve", bankKey: "bank_right", helixSlopeKey: "slope_down_steep" },
+  [TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_UP]: { dirKey: "left_curve", bankKey: "bank_left", helixSlopeKey: "slope_up_steep" },
+  [TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_UP]: { dirKey: "right_curve", bankKey: "bank_right", helixSlopeKey: "slope_up_steep" },
+  [TrackElemType.LEFT_QUARTER_BANKED_HELIX_LARGE_DOWN]: { dirKey: "left_curve", bankKey: "bank_left", helixSlopeKey: "slope_down_steep" },
+  [TrackElemType.RIGHT_QUARTER_BANKED_HELIX_LARGE_DOWN]: { dirKey: "right_curve", bankKey: "bank_right", helixSlopeKey: "slope_down_steep" },
 };
 
 function isStationTrack(trackType: number): boolean {
@@ -145,23 +96,53 @@ function isStationTrack(trackType: number): boolean {
 }
 
 
+/** A covered (tube) piece is built with the controls of its open counterpart. */
+const FIRST_COVERED_TYPE = 68;
 function uncoveredType(type: number): number {
-  return slidePieces[type - 68] ?? type;
+  return slidePieces[type - FIRST_COVERED_TYPE] ?? type;
 }
+
+/** Diagonal straights (types 141 to 153) share the slope buttons of the orthogonal piece. */
+const DIAGONAL_STRAIGHTS: Readonly<Record<number, number>> = {
+  [TrackElemType.DIAG_FLAT]: TrackElemType.FLAT,
+  142: TrackElemType.UP_25,
+  144: TrackElemType.FLAT_TO_UP_25,
+  147: TrackElemType.UP_25_TO_FLAT,
+  148: TrackElemType.DOWN_25,
+  150: TrackElemType.FLAT_TO_DOWN_25,
+  153: TrackElemType.DOWN_25_TO_FLAT,
+};
+
+/**
+ * Curves the engine numbers in runs of four: left up, right up, left down, right down
+ * (the flat eighth turns: left and right to diagonal, left and right to orthogonal).
+ * Each entry is the first type of a run, its curve button suffix and whether it is banked.
+ */
+const CURVE_RUNS: ReadonlyArray<{ first: number; size: string; flat?: true; banked?: true }> = [
+  { first: 34, size: "" }, // 5-tile quarter turns on a 25 degree slope
+  { first: 46, size: "_small" }, // 3-tile
+  { first: TrackElemType.LEFT_EIGHTH_TO_DIAG, size: "_large", flat: true },
+  { first: 217, size: "_small", banked: true }, // banked 3-tile on a slope
+  { first: 221, size: "", banked: true }, // banked 5-tile on a slope
+  { first: 293, size: "_large" }, // sloped eighth turns to diagonal
+  { first: 297, size: "_large" }, // sloped eighth turns to orthogonal
+];
 
 function pieceControlFor(trackType: number): PieceControl {
   if (isStationTrack(trackType)) return { kind: "station" };
   const base = uncoveredType(trackType);
-  const diagonalStraight: Record<number, number> = {141:0,142:4,144:6,147:9,148:10,150:12,153:15};
-  const normal = NORMAL_PIECE_CONTROLS[diagonalStraight[base] ?? base];
+  const normal = NORMAL_PIECE_CONTROLS[DIAGONAL_STRAIGHTS[base] ?? base];
   if (normal) return { kind: "normal", ...normal };
-  for (const [first, size] of [[34,""], [46,"_small"], [133,"_large"], [217,"_small"], [221,""], [293,"_large"], [297,"_large"]] as const) {
+  for (const { first, size, flat, banked } of CURVE_RUNS) {
     const offset = base - first;
     if (offset < 0 || offset > 3) continue;
     const side = offset % 2 === 0 ? "left" : "right";
-    return { kind: "normal", dirKey: side + "_curve" + size,
-      slopeKey: first === 133 ? "level" : offset < 2 ? "slope_up" : "slope_down",
-      bankKey: first === 217 || first === 221 ? "bank_" + side : "bank_straight" };
+    return {
+      kind: "normal",
+      dirKey: side + "_curve" + size,
+      slopeKey: flat ? "level" : offset < 2 ? "slope_up" : "slope_down",
+      bankKey: banked ? "bank_" + side : "bank_straight",
+    };
   }
   const helix = HELIX_PIECE_CONTROLS[trackType];
   if (helix) return { kind: "helix", ...helix };
@@ -346,7 +327,7 @@ export class UiCoasterBuilder {
     const state = await op.engine.uiState();
     const open = (await op.inspect("ride_construction")) !== null;
     if (open && !forceReopen && state?.construction?.ride === rideId) {
-      op.trackWindow("ride_construction");
+      op.adopt("ride_construction");
       this.activeRideId = rideId;
       return;
     }
@@ -360,9 +341,9 @@ export class UiCoasterBuilder {
     if (!(await op.engine.openWindow({ kind: "ride_construction", id: rideId }))) {
       throw new UiFlowError(`ride_construction window did not open for ride #${rideId}`);
     }
-    op.trackWindow("ride_construction");
+    op.adopt("ride_construction");
     await op.need("ride_construction window", () => op.inspect("ride_construction"), signal);
-    await op.parkWindow("ride_construction", undefined, signal);
+    await op.sight.parkWindow("ride_construction", undefined, signal);
     this.activeRideId = rideId;
   }
 
@@ -376,7 +357,7 @@ export class UiCoasterBuilder {
     if (isInitialPlacement) {
       await op.engine.setPlacement(z);
       try {
-        const sight = await op.sight.sight({ x: x + 16, y: y + 16, z }, signal, { strict: false, reach: 16 });
+        const sight = await op.sight.sight(tileCentre(x, y, z), signal, { reach: 16 });
         if (!sight.clear) return null;
         await op.clickAt(sight.at, signal);
       } finally {
@@ -462,7 +443,7 @@ export class UiCoasterBuilder {
     if (!matched) return null;
 
     // Frame the target piece in the viewport so the viewer watches the ghost piece snap into place.
-    await op.choreographer.frameWorld({ x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z }, signal);
+    await op.choreographer.frameWorld(tileCentre(x, y, z), signal);
     await view.ensure(signal);
 
     if (!(await op.clickable("ride_construction", undefined, "construct"))) return null;
@@ -493,8 +474,8 @@ export class UiCoasterBuilder {
     await this.rotateConstructionTo(direction, signal);
     await op.engine.setPlacement(z);
     try {
-      const target = { x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z };
-      const sight = await op.sight.sight(target, signal, { strict: false, reach: 16 });
+      const target = tileCentre(x, y, z);
+      const sight = await op.sight.sight(target, signal, { reach: 16 });
       if (!sight.clear) return null;
       const mark = await op.engine.actionMark();
       await op.clickAt(sight.at, signal);
@@ -679,7 +660,7 @@ export class UiCoasterBuilder {
         !previewHeadMatches(con.preview, head.x, head.y, head.z, head.direction & 3)) return null;
     if (!(await op.clickable("ride_construction", undefined, "demolish"))) return null;
 
-    await op.choreographer.frameWorld({ x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z }, signal);
+    await op.choreographer.frameWorld(tileCentre(x, y, z), signal);
     const mark = await op.engine.actionMark();
     await op.click("ride_construction", undefined, "demolish", signal);
     const entry = await op.awaitAction(
@@ -753,5 +734,3 @@ export class UiCoasterBuilder {
     }
   }
 }
-
-export type { EngineActionCall };

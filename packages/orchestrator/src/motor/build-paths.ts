@@ -10,12 +10,12 @@ import {
   type MotorUiState,
 } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
-import type { BuildStep } from "../solver/build-plan.ts";
-import { num, UiFlowError } from "./ui-operator.ts";
+import { pathLayers } from "../world/tile-grid.ts";
+import { num } from "./ui-operator.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
 import type { ConstructionView } from "./construction-view.ts";
 
-import { hoverItem, REACT_MS } from "./ui-gestures.ts";
+import { hoverItem, REACT_MS, UiFlowError } from "./ui-gestures.ts";
 import { PLACE_MS, need, okResult, sameSpot, tileCentre, type BuildTools } from "./build-tools.ts";
 
 /** How long the game gets to show its preview of a path piece where the plan wants it. */
@@ -89,7 +89,6 @@ export function pathPlacement(
    * is checked against the plan before every click.
    */
   async function placePath(
-    step: BuildStep,
     call: EngineActionCall,
     signal: AbortSignal,
   ): Promise<EngineActionResult | null> {
@@ -101,7 +100,6 @@ export function pathPlacement(
     const flags = num(call.args.constructFlags) ?? 0;
     const sloped = (num(call.args.slopeType) ?? 0) !== 0;
     const target: PathPiece = { x, y, z, slope: sloped ? 4 | ((num(call.args.slopeDirection) ?? 0) & 3) : 0 };
-    void step;
 
     await selectPathType(
       {
@@ -188,7 +186,7 @@ export function pathPlacement(
         if (tile.hasPath) {
           paths.set(
             tileKey(tile.x, tile.y),
-            [tile, ...(tile.upperPaths ?? [])].map((layer) => ({
+            pathLayers(tile).map((layer) => ({
               x: tile.x * TILE_SIZE,
               y: tile.y * TILE_SIZE,
               z: layer.pathZ,
@@ -347,7 +345,7 @@ export function pathPlacement(
     await view.ensure(signal);
     await engine.setPlacement(target.z, target.slope);
     try {
-      const { at } = await worldSight.sight(tileCentre(target.x, target.y, target.z), signal, { strict: false });
+      const { at } = await worldSight.sight(tileCentre(target.x, target.y, target.z), signal);
       const mark = await engine.actionMark();
       await engine.moveCursor(at, { targetWidth: 32, then: "click", holdMs: MOTOR_TIMING.quickPressMs }, signal);
       // A refusal is left to the planned action, which reports the reason properly.

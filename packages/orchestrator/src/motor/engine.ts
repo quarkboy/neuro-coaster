@@ -130,26 +130,6 @@ export class MotorEngine {
     return Number.isFinite(speed) && speed > 0 ? speed : 0;
   }
 
-  /** The game can guard a furniture right-click by tile and height. */
-  get canRemoveAddition(): boolean {
-    return this.capabilities.canRemoveAddition === true;
-  }
-
-  /** The game build can drive its own construction windows (pointer capture). */
-  get canCapture(): boolean {
-    return this.available && (this.capabilities.version ?? 0) >= 2;
-  }
-
-  /** The game build can also drive its management windows (lists, dropdown entries, text prompts). */
-  get canOperate(): boolean {
-    return this.available && (this.capabilities.version ?? 0) >= 3;
-  }
-
-  /** `neuroMotor.version` of the running game, if it has one. */
-  get version(): number | undefined {
-    return this.capabilities.version;
-  }
-
   /** Why there is no motor (`headless`, `unpatched`, an unsupported version), when there is none. */
   get unavailableReason(): string | undefined {
     return this.available ? undefined : this.capabilities.reason;
@@ -350,7 +330,7 @@ export class MotorEngine {
    * While captured, cursor clicks are real clicks. Returns whether it is captured now.
    */
   async capture(enabled: boolean): Promise<boolean> {
-    if (!this.canCapture) return false;
+    if (!this.available) return false;
     if (!enabled && !this.capturing) return false;
     this.capturing = (await this.client.request("motor_capture", { enabled })).captured;
     return this.capturing;
@@ -358,27 +338,27 @@ export class MotorEngine {
 
   /** Pins the height (and footpath slope) the construction tools build at; null unpins. */
   async setPlacement(z: number | null, pathSlope = 0): Promise<void> {
-    if (!this.canCapture) return;
+    if (!this.available) return;
     await this.client.request("motor_placement", z === null ? { z } : { z, pathSlope });
   }
 
   async resetConstructionView(underground: boolean): Promise<void> {
-    if (this.canCapture) await this.client.request("motor_placement", { z: null, underground });
+    if (this.available) await this.client.request("motor_placement", { z: null, underground });
   }
 
   async uiState(): Promise<MotorUiState | null> {
-    if (!this.canCapture) return null;
+    if (!this.available) return null;
     return (await this.client.request("motor_ui_state", {})).state;
   }
 
   async locate(params: MotorLocateParams): Promise<MotorListItem | null> {
-    if (!this.canCapture) return null;
+    if (!this.available) return null;
     return (await this.client.request("motor_locate", params)).item;
   }
 
   /** What the main view shows at a screen point, and whether a click there reaches the world. */
   async pick(point: ScreenXY, options: { entities?: boolean; peepDrop?: boolean } = {}): Promise<MotorPickResult | null> {
-    if (!this.canCapture) return null;
+    if (!this.available) return null;
     return this.client.request("motor_pick", {
       x: Math.round(point.x),
       y: Math.round(point.y),
@@ -389,19 +369,19 @@ export class MotorEngine {
 
   /** Replaces what the open text prompt holds; false when there is none. */
   async typeText(text: string): Promise<boolean> {
-    if (!this.canOperate) return false;
+    if (!this.available) return false;
     return (await this.client.request("motor_type_text", { text })).typed;
   }
 
   /** Sequence number of the newest action the game has run. */
   async actionMark(): Promise<number> {
-    if (!this.canCapture) return 0;
+    if (!this.available) return 0;
     return (await this.client.request("motor_actions", { after: Number.MAX_SAFE_INTEGER })).seq;
   }
 
   /** Actions the game has really run (no ghost previews) since a mark. */
   async actionsSince(mark: number): Promise<MotorActionEntry[]> {
-    if (!this.canCapture) return [];
+    if (!this.available) return [];
     return (await this.client.request("motor_actions", { after: mark })).entries;
   }
 

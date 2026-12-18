@@ -8,7 +8,7 @@ import {
   type TileXY,
 } from "@neuro-coaster/protocol";
 import type { MotorEngine } from "./engine.ts";
-import { UiFlowError } from "./ui-operator.ts";
+import { UiFlowError } from "./ui-gestures.ts";
 
 
 /** Convert inclusive world rectangles to the final mask. A second press on a tile toggles it. */

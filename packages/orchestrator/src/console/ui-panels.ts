@@ -109,8 +109,6 @@ function renderMotor(motor, speed) {
   if (motor.state === 'off') {
     hint.textContent = MOTOR_OFF_REASONS[motor.reason] ||
       'No cursor (' + (motor.reason || 'unknown') + '). The patched build is out of date: run scripts/build-openrct2.sh and npm run build:plugin.';
-  } else if (motor.management === false) {
-    hint.textContent = 'This patched build is older (cursor API ' + motor.version + '): rides are built with the cursor, but prices, staff and finances are applied directly. Run scripts/build-openrct2.sh to update it.';
   } else if (motor.state === 'instant') {
     hint.textContent = 'Instant: builds and changes appear at once, with no cursor motion.';
   } else {

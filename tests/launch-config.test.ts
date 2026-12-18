@@ -106,7 +106,7 @@ test("the console reports what the cursor is doing, pushes changes as they happe
   assert.deepEqual(bare.getStateSnapshot().motor, { state: "off", reason: "headless" });
   bare.dispose();
 
-  let status: MotorStatus = { state: "ready", version: 3, management: true };
+  let status: MotorStatus = { state: "ready" };
   const controller = new SessionController({ director, settings, neuro, getMotorStatus: () => status });
   const pushed: ConsoleStateSnapshot[] = [];
   const unsubscribe = controller.onStateChange((state) => pushed.push(state));

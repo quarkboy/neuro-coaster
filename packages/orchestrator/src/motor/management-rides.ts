@@ -10,12 +10,16 @@ import {
 } from "@neuro-coaster/protocol";
 import { MOTOR_TIMING } from "./trajectories.ts";
 import type { RideInspectPage } from "../stage/stage.ts";
-import { finiteNumber as num, MAX_SPINNER_CLICKS, resultOf, UiFlowError, type FlowOutcome } from "./ui-operator.ts";
+import { UiFlowError } from "./ui-gestures.ts";
+import { num, MAX_SPINNER_CLICKS, resultOf, type FlowOutcome } from "./ui-operator.ts";
 
 import { argEquals, spinTo, type ManagementContext } from "./management-controls.ts";
 
 /** Pages of the windows the flows visit. */
 const RIDE_PAGE_MAIN = 0;
+const RIDE_PAGE_VEHICLE = 1;
+const RIDE_PAGE_OPERATING = 2;
+const RIDE_PAGE_MAINTENANCE = 3;
 const RIDE_PAGE_COLOUR = 4;
 const RIDE_PAGE_MEASUREMENTS = 6;
 const RIDE_PAGE_INCOME = 8;
@@ -185,7 +189,7 @@ export function rideFlows({ operator: op, link, note }: ManagementContext) {
     const ride = num(call.args.ride);
     if (ride === undefined) return null;
     await openRide(ride, signal);
-    await op.selectTab("ride", ride, 3, signal);
+    await op.selectTab("ride", ride, RIDE_PAGE_MAINTENANCE, signal);
     // The game shares the confirmation window class with demolition.
     // Only accept a newly opened prompt following our own Refurbish click.
     if (await op.inspect("ride_prompt"))
@@ -262,7 +266,7 @@ export function rideFlows({ operator: op, link, note }: ManagementContext) {
     const vehicle = call.action === "ridesetvehicle";
     const inspection = setting === RideSetSetting.INSPECTION_INTERVAL;
     await openRide(id, signal);
-    await op.selectTab("ride", id, vehicle ? 1 : inspection ? 3 : 2, signal);
+    await op.selectTab("ride", id, vehicle ? RIDE_PAGE_VEHICLE : inspection ? RIDE_PAGE_MAINTENANCE : RIDE_PAGE_OPERATING, signal);
     const matches = (e: MotorActionEntry) =>
       argEquals(e, "ride", id) && (vehicle ? argEquals(e, "type", call.args.type) : argEquals(e, "setting", setting));
     const mark = await op.engine.actionMark();

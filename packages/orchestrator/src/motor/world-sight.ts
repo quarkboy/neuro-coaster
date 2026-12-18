@@ -14,7 +14,7 @@ import { distance, MOTOR_TIMING, panDurationMs } from "./trajectories.ts";
 import { hoverItem, REACT_MS, UiFlowError } from "./ui-gestures.ts";
 
 /** Default view-turn budget before falling back to see-through options. */
-const DEFAULT_MAX_TURNS = 4;
+const MAX_TURNS = 4;
 
 /** Left-edge dock where open tool/construction windows stay out of the park center. */
 const WINDOW_HOME: ScreenXY = { x: 2, y: 30 };
@@ -59,12 +59,9 @@ const SEE_THROUGH_FOR: Record<string, readonly MotorSeeThrough[]> = {
   footpath: ["paths"],
 };
 
-export { UiFlowError };
-
 interface WorldSightConfig {
   keepOpen?: ReadonlySet<MotorWindowKind>;
   ownTiles?: ReadonlySet<string>;
-  maxTurns?: number;
 }
 
 interface WorldAimOptions {
@@ -120,7 +117,6 @@ export class WorldSight {
   private readonly choreographer: Choreographer;
   private readonly keepOpen: ReadonlySet<MotorWindowKind>;
   private readonly ownTiles: ReadonlySet<string>;
-  private readonly maxTurns: number;
   private turns = 0;
   private readonly seeThrough: MotorSeeThrough[] = [];
 
@@ -129,7 +125,6 @@ export class WorldSight {
     this.choreographer = choreographer;
     this.keepOpen = config.keepOpen ?? DEFAULT_KEEP_OPEN;
     this.ownTiles = config.ownTiles ?? new Set();
-    this.maxTurns = config.maxTurns ?? DEFAULT_MAX_TURNS;
   }
 
   get hasActiveSeeThrough(): boolean {
@@ -302,7 +297,7 @@ export class WorldSight {
       if (!blocker) break;
 
       const turnable = !SMALL_TYPES.has(blocker);
-      if (turnable && turnsHere < 3 && this.turns < this.maxTurns && (await this.turnView(signal))) {
+      if (turnable && turnsHere < 3 && this.turns < MAX_TURNS && (await this.turnView(signal))) {
         turnsHere++;
         this.turns++;
         at = await this.aim(point, signal, { keepOpen });
@@ -316,7 +311,7 @@ export class WorldSight {
         continue;
       }
 
-      if (turnsHere < 3 && this.turns < this.maxTurns && (await this.turnView(signal))) {
+      if (turnsHere < 3 && this.turns < MAX_TURNS && (await this.turnView(signal))) {
         turnsHere++;
         this.turns++;
         at = await this.aim(point, signal, { keepOpen });
@@ -398,8 +393,7 @@ export class WorldSight {
   /** Unticks every see-through option this resolver enabled during the current task. */
   async restoreSeeThrough(signal?: AbortSignal): Promise<void> {
     if (this.seeThrough.length === 0) return;
-    const ac = signal ? null : new AbortController();
-    const s = signal ?? ac!.signal;
+    const s = signal ?? new AbortController().signal;
     for (const option of this.seeThrough.splice(0)) {
       await this.setSeeThrough(option, false, s).catch(() => false);
     }

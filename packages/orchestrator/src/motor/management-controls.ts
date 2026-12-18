@@ -7,15 +7,16 @@ import {
   type MotorWindowKind,
   type ParkSnapshot,
   type ResearchSummary,
+  type LoadedObjectSummary,
   type RideSummary,
   type StaffSummary,
 } from "@neuro-coaster/protocol";
-import { finiteNumber as num, MAX_SPINNER_CLICKS, resultOf, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
+import { num, MAX_SPINNER_CLICKS, resultOf, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
 
 /** The game state and the direct route the flows fall back on; `IpcClient` in a live session. */
 export interface ManagementLink {
   getRides(): Promise<RideSummary[]>;
-  getObjects?(type: "ride"): Promise<{ objects: import("@neuro-coaster/protocol").LoadedObjectSummary[] }>;
+  getObjects?(type: "ride"): Promise<{ objects: LoadedObjectSummary[] }>;
   getStaff(): Promise<StaffSummary[]>;
   getSnapshot(): Promise<ParkSnapshot>;
   getResearch(): Promise<ResearchSummary>;

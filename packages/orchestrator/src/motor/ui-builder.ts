@@ -10,14 +10,15 @@ import type { BuildPlan } from "../solver/build-plan.ts";
 import type { BuildStepContext, StagedBuild } from "../stage/stage.ts";
 import type { Choreographer } from "./choreographer.ts";
 import type { MotorEngine } from "./engine.ts";
-import { UiFlowError } from "./ui-operator.ts";
+import { UiFlowError } from "./ui-gestures.ts";
 import { ConstructionView } from "./construction-view.ts";
 import { WorldSight } from "./world-sight.ts";
 
 import { pathPlacement } from "./build-paths.ts";
 import { ridePlacement } from "./build-rides.ts";
+import type { UiCoasterBuilder } from "./ui-coaster-builder.ts";
+import type { UiManagement } from "./ui-management.ts";
 
-export { exitHeight, pitchFor, type PathPiece } from "./build-paths.ts";
 
 /** Windows a build may leave behind, innermost first. */
 const BUILD_WINDOWS: readonly MotorWindowKind[] = [
@@ -38,9 +39,6 @@ const KEEP_OPEN: ReadonlySet<MotorWindowKind> = new Set<MotorWindowKind>([
   "dropdown",
 ]);
 
-/** View turns one build may spend getting things out of the way before it switches to see-through. */
-const MAX_TURNS = 4;
-
 /**
  * One build carried out through the game's own windows, the way a player
  * would: New Ride on the toolbar, the ride picked from its list, a design
@@ -56,8 +54,8 @@ const MAX_TURNS = 4;
  */
 export class UiBuild implements StagedBuild {
   private readonly view: ConstructionView;
-  settings?: import("./ui-management.ts").UiManagement;
-  construction?: import("./ui-coaster-builder.ts").UiCoasterBuilder;
+  settings?: UiManagement;
+  construction?: UiCoasterBuilder;
   private readonly rides: ReturnType<typeof ridePlacement>;
   private readonly paths: ReturnType<typeof pathPlacement>;
 
@@ -94,7 +92,6 @@ export class UiBuild implements StagedBuild {
     this.worldSight = new WorldSight(engine, choreographer, {
       keepOpen: KEEP_OPEN,
       ownTiles,
-      maxTurns: MAX_TURNS,
     });
     this.view = new ConstructionView(engine, this.worldSight, client);
     const tools = { engine, choreographer, worldSight: this.worldSight };
@@ -116,7 +113,7 @@ export class UiBuild implements StagedBuild {
     note: (message: string) => void = () => {},
     signal?: AbortSignal,
   ): Promise<UiBuild | null> {
-    if (!engine.canCapture || !engine.animating) return null;
+    if (!engine.animating) return null;
     const build = new UiBuild(engine, choreographer, client, plan, note);
     try {
       await engine.run(async (s) => {
@@ -177,13 +174,13 @@ export class UiBuild implements StagedBuild {
         }
         switch (step.kind) {
           case "track":
-            return await this.rides.placeFlatRide(step, call, s);
+            return await this.rides.placeFlatRide(call, s);
           case "entrance":
           case "exit":
             return await this.rides.placeHut(step, call, s);
           case "path":
           case "queue":
-            return await this.paths.placePath(step, call, s);
+            return await this.paths.placePath(call, s);
           case "open":
             return await this.rides.openRide(call, s);
           default:
@@ -215,7 +212,7 @@ export class UiBuild implements StagedBuild {
   }
 
   private async finishWindows(): Promise<void> {
-    if (!this.engine.canCapture) return;
+    if (!this.engine.available) return;
     await this.settings?.settle();
     const pinnedPieces = this.paths.takePinnedCount();
     if (pinnedPieces > 0) {

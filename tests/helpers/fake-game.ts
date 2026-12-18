@@ -29,7 +29,7 @@ import {
   type WorldXYZ,
 } from "@neuro-coaster/protocol";
 import type { MotorLink } from "../../packages/orchestrator/src/motor/engine.ts";
-import type { ManagementLink } from "../../packages/orchestrator/src/motor/ui-management.ts";
+import type { ManagementLink } from "../../packages/orchestrator/src/motor/management-controls.ts";
 
 interface Rect {
   left: number;
@@ -92,7 +92,6 @@ function inside(rect: Rect, p: ScreenXY): boolean {
  * OpenRCT2. It is also the `ManagementLink` (game state and direct actions).
  */
 export class FakeGame implements MotorLink, ManagementLink {
-  version = 3;
   screen = { width: 1200, height: 800 };
   cursor: ScreenXY = { x: 600, y: 400 };
   captured = false;
@@ -220,7 +219,7 @@ export class FakeGame implements MotorLink, ManagementLink {
   private answer(method: IpcMethod, params: unknown): unknown {
     switch (method) {
       case "motor_capabilities":
-        return { available: true, version: this.version, canRemoveAddition: this.version >= 3, screen: this.screen, cursor: { ...this.cursor, visible: true } };
+        return { available: true, version: 4, screen: this.screen, cursor: { ...this.cursor, visible: true } };
       case "motor_cursor": {
         const p = params as MotorCursorParams;
         const last = p.path.at(-1);
@@ -296,6 +295,13 @@ export class FakeGame implements MotorLink, ManagementLink {
       }
       case "motor_ui_state":
         return { state: this.uiState() };
+      case "motor_scenery": {
+        // The real game clicks under the cursor after checking it is on target.
+        const { call } = params as IpcParams<"motor_scenery">;
+        if (this.tool?.window !== "scenery") return { status: "unavailable" };
+        this.run(call.action, call.args, true);
+        return { status: "sent" };
+      }
       case "motor_locate":
         return { item: this.locate(params as MotorLocateParams) };
       case "motor_pick":
@@ -1492,6 +1498,9 @@ export class FakeGame implements MotorLink, ManagementLink {
       currentRide: -1,
       path: { queue: false, legacy: false, surface: 0, queueSurface: 0, railings: 0, mode: null, ghost: null },
       seeThrough: { ...this.seeThrough },
+      ...(this.isOpen("scenery")
+        ? { sceneryType: this.selectedScenery?.sceneryType, sceneryObject: this.selectedScenery?.sceneryObject, sceneryRotation: this.rotation }
+        : {}),
       dropdown: this.dropdown
         ? {
             count: this.dropdown.items.length,
@@ -1659,9 +1668,8 @@ export class FakeGame implements MotorLink, ManagementLink {
         return;
       case "scenery":
         if (this.selectedScenery) {
-          const action = this.selectedScenery.sceneryType === 0 ? "smallsceneryplace" : "footpathadditionplace";
-          if (action === "footpathadditionplace") this.additions.add(wx + "," + wy);
-          this.run(action, { x: wx, y: wy, z: 0, object: this.selectedScenery.sceneryObject }, true);
+          this.additions.add(wx + "," + wy);
+          this.run("footpathadditionplace", { x: wx, y: wy, z: 0, object: this.selectedScenery.sceneryObject }, true);
         }
         return;
       case "ride_construction":

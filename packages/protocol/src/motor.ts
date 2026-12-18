@@ -87,7 +87,6 @@ export interface ScreenXY {
 }
 
 export interface MotorCapabilitiesResult {
-  canRemoveAddition?: boolean;
   available: boolean;
   /** Why not, when unavailable: `headless` or `unpatched`. */
   reason?: string;

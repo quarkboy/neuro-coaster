@@ -12,7 +12,8 @@ import { findControl, renderWindowAudit, unexposedSettings, WINDOW_SPECS } from 
 import { rideFlows } from "../packages/orchestrator/src/motor/management-rides.ts";
 import { MotorEngine } from "../packages/orchestrator/src/motor/engine.ts";
 import { MotorStage } from "../packages/orchestrator/src/motor/motor-stage.ts";
-import { moneyText, UiManagement } from "../packages/orchestrator/src/motor/ui-management.ts";
+import { moneyText } from "../packages/orchestrator/src/motor/management-controls.ts";
+import { UiManagement } from "../packages/orchestrator/src/motor/ui-management.ts";
 import { UiOperator } from "../packages/orchestrator/src/motor/ui-operator.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { FakeGame } from "./helpers/fake-game.ts";
@@ -254,10 +255,9 @@ test("an abort in the middle of a flow leaves no window behind and gives the mou
   assert.equal(game.rides[0].price[0], 20, "nothing was changed behind the viewer's back");
 });
 
-test("MotorStage clicks management actions through the windows, and bypasses them at speed 0 and on older builds", async () => {
-  const run = async (speed: number, version: number): Promise<FakeGame> => {
+test("MotorStage clicks management actions through the windows, and bypasses them at speed 0", async () => {
+  const run = async (speed: number): Promise<FakeGame> => {
     const game = new FakeGame();
-    game.version = version;
     game.rides.push({ id: 3, name: "Twister", price: [20, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
     const engine = new MotorEngine({ client: game, getSpeed: () => speed, rng: () => 0.5 });
     await engine.init();
@@ -280,20 +280,15 @@ test("MotorStage clicks management actions through the windows, and bypasses the
     return game;
   };
 
-  const shown = await run(40, 3);
+  const shown = await run(40);
   assert.deepEqual(shown.direct, []);
   assert.equal(shown.clicks.filter((c) => c === "ride.primary_price_increase").length, 2);
 
   // motorSpeed 0 (bench, headless-like): one direct action, not a single motor request.
-  const instant = await run(0, 3);
+  const instant = await run(0);
   assert.deepEqual(instant.direct.map((c) => c.action), ["ridesetprice"]);
   assert.equal(instant.count("motor_cursor"), 0);
   assert.equal(instant.count("motor_capture"), 0);
-
-  // A patched build too old to have the management windows: direct as well.
-  const older = await run(40, 2);
-  assert.deepEqual(older.direct.map((c) => c.action), ["ridesetprice"]);
-  assert.equal(older.count("motor_cursor"), 0);
 
   // A stage without the hook leaves the calls to the engine.
   assert.equal((new HeadlessStage() as { performActions?: unknown }).performActions, undefined);
@@ -600,6 +595,7 @@ test("MotorStage drives peeppickup pair through guest pickup and world click, wi
 
 function makeStageFrom(game: FakeGame, engine: MotorEngine): MotorStage {
   const client = {
+    request: game.request.bind(game),
     executeBatch: game.executeBatch.bind(game),
     setHighlight: async () => ({ ok: true }),
     focusCamera: async () => ({ ok: true }),
@@ -709,16 +705,17 @@ test("WorldSight resolves covering windows, terrain rotation, and see-through vi
     await stage.settle();
   }
 
-  // 2) Terrain blocker (hill in front): rotates the view clockwise and places scenery through the window.
+  // 2) Terrain blocker (hill in front): rotates the view clockwise and places a bench through the window.
   {
     const game = new FakeGame();
+    game.footpaths.push({ x: 160, y: 128 });
     game.occluders.push({ x: 160, y: 128, type: "terrain", rotations: [0], pickX: 160, pickY: 160 });
     const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
     await engine.init();
     const stage = makeStageFrom(game, engine);
 
     const out = await stage.performAreaSteps(
-      [{ kind: "scenery", call: call("smallsceneryplace", { x: 160, y: 128, z: 0, direction: 0, object: 2, quadrant: 0 }), usesRide: false }],
+      [{ kind: "furnish", call: call("footpathadditionplace", { x: 160, y: 128, z: 0, object: 4 }), usesRide: false }],
       false,
     );
     assert.equal(out.results[0]?.ok, true);
@@ -728,16 +725,17 @@ test("WorldSight resolves covering windows, terrain rotation, and see-through vi
     await stage.settle();
   }
 
-  // 3) Occluding scenery/vegetation: toggles View menu -> vegetation see-through, places scenery, and settle() restores see-through.
+  // 3) Occluding scenery/vegetation: toggles View menu -> vegetation see-through, places a bench, and settle() restores see-through.
   {
     const game = new FakeGame();
+    game.footpaths.push({ x: 160, y: 128 });
     game.occluders.push({ x: 160, y: 128, type: "scenery", clearedBy: "vegetation", pickX: 160, pickY: 160 });
     const engine = new MotorEngine({ client: game, getSpeed: () => 40, rng: () => 0.5 });
     await engine.init();
     const stage = makeStageFrom(game, engine);
 
     const out = await stage.performAreaSteps(
-      [{ kind: "scenery", call: call("smallsceneryplace", { x: 160, y: 128, z: 0, direction: 0, object: 2, quadrant: 0 }), usesRide: false }],
+      [{ kind: "furnish", call: call("footpathadditionplace", { x: 160, y: 128, z: 0, object: 4 }), usesRide: false }],
       false,
     );
     assert.equal(out.results[0]?.ok, true);

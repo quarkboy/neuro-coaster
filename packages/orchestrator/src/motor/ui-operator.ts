@@ -33,8 +33,6 @@ const OPERATOR_WINDOWS: readonly MotorWindowKind[] = [
   "new_campaign",
 ];
 
-export { UiFlowError };
-
 interface OpenWindow {
   kind: MotorWindowKind;
   number?: number;
@@ -88,7 +86,7 @@ export class UiOperator {
 
   /** Whether the game can be operated this way right now. */
   get usable(): boolean {
-    return this.engine.canOperate && this.engine.animating;
+    return this.engine.animating;
   }
 
   /** A flow can take the pointer and fall back before opening its first window. */
@@ -101,14 +99,13 @@ export class UiOperator {
     return this.opened.length > 0 || this.sight.hasActiveSeeThrough;
   }
 
-  private remember(kind: MotorWindowKind, number?: number): void {
+  /**
+   * Notes a window so `settle()` and `dropEverything()` close it with the rest: one a flow
+   * opens, or one the game opens by itself. Safe to call before it is there.
+   */
+  adopt(kind: MotorWindowKind, number?: number): void {
     if (this.opened.some((w) => w.kind === kind && w.number === number)) return;
     this.opened.push(number === undefined ? { kind } : { kind, number });
-  }
-
-  /** Registers an externally opened window so `settle()` / `dropEverything()` cleans it up. */
-  trackWindow(kind: MotorWindowKind, number?: number): void {
-    this.remember(kind, number);
   }
 
   private forget(kind: MotorWindowKind, number?: number): void {
@@ -149,33 +146,18 @@ export class UiOperator {
    * (hidden by a narrow screen, say) the window is opened directly instead.
    */
   async openFromToolbar(toolbarKey: string, kind: MotorWindowKind, signal: AbortSignal): Promise<MotorWindowInfo> {
-    const already = await this.inspect(kind);
-    if (already) {
-      // Still open from an earlier step of the same scene.
-      this.remember(kind);
-      return already;
-    }
     // Noted first: if the flow is cut short the window must still be found and closed.
-    this.remember(kind);
+    this.adopt(kind);
+    // It can still be open from an earlier step of the same scene.
+    const already = await this.inspect(kind);
+    if (already) return already;
     if (await this.choreographer.clickWidget("top_toolbar", undefined, toolbarKey, {}, signal)) {
       const opened = await this.engine.waitFor(() => this.inspect(kind), REACT_MS, signal);
-      if (opened) {
-        this.remember(kind);
-        return opened;
-      }
+      if (opened) return opened;
     }
     const direct = await this.engine.openWindow({ kind });
     if (!direct) throw new UiFlowError(`the ${kind} window did not open`);
-    this.remember(kind);
     return (await this.inspect(kind)) ?? direct;
-  }
-
-  /**
-   * Notes a window the game opens by itself (or is about to), so it gets
-   * closed with the rest. Safe to call before it is there.
-   */
-  adopt(kind: MotorWindowKind, number?: number): void {
-    this.remember(kind, number);
   }
 
   /** Switches a window to a page by clicking its tab. */
@@ -381,9 +363,6 @@ export class UiOperator {
   }
 
   /** Drags an open window by its title bar to the left-edge dock. */
-  parkWindow(kind: MotorWindowKind, number: number | undefined, signal: AbortSignal): Promise<void> {
-    return this.sight.parkWindow(kind, number, signal);
-  }
 
   /**
    * Resolves a screen pixel near `point` where a world click lands on what
@@ -432,7 +411,7 @@ export class UiOperator {
    * everything the flows opened (newest first), and gives the mouse back.
    */
   async settle(signal?: AbortSignal): Promise<void> {
-    if (!this.engine.canCapture) return;
+    if (!this.engine.available) return;
     try {
       if ((this.opened.length > 0 || this.sight.hasActiveSeeThrough) && this.engine.animating && !signal?.aborted) {
         await this.engine.capture(true);
@@ -472,8 +451,6 @@ export class UiOperator {
     await this.engine.capture(false).catch(() => false);
   }
 }
-
-export { num as finiteNumber };
 
 /** A planned action carried out by clicking, or null when it was left to a direct action. */
 export type FlowOutcome = EngineActionResult | null;

@@ -76,8 +76,8 @@ interface NeuroMotorApi {
     easing?: string;
     cursor?: string;
   }): number;
-  sceneryClick?(args: Record<string, number>): boolean;
-  rightClickAddition?(target: { x: number; y: number; z: number }): boolean;
+  sceneryClick(args: Record<string, number>): boolean;
+  rightClickAddition(target: { x: number; y: number; z: number }): boolean;
   press(options?: { sound?: boolean }): void;
   release(): void;
   click(options?: { sound?: boolean; holdMs?: number }): void;
@@ -103,7 +103,7 @@ interface NeuroMotorApi {
   typeText(text: string): boolean;
 }
 
-const SUPPORTED_VERSION = 3;
+const SUPPORTED_VERSION = 4;
 const POLL_MS = 20;
 /** How long pointer capture outlives the last motor request. */
 const CAPTURE_LEASE_MS = 5000;
@@ -288,7 +288,7 @@ function finishPath(motor: NeuroMotorApi, path: ActivePath, cancelled: boolean):
   if (activePath === path) activePath = null;
   if (!cancelled) {
     if (path.then === "removeAddition" && path.additionTarget) {
-      motor.rightClickAddition?.(path.additionTarget);
+      motor.rightClickAddition(path.additionTarget);
     } else if (path.then === "click") {
       motor.click({ sound: path.sound, ...(path.holdMs !== undefined ? { holdMs: path.holdMs } : {}) });
     } else if (path.then === "press") {
@@ -379,7 +379,6 @@ export function motorCapabilities(): MotorCapabilitiesResult {
   return {
     available: true,
     version: motor.version,
-    canRemoveAddition: typeof motor.rightClickAddition === "function",
     screen: { width: state.screenWidth, height: state.screenHeight },
     cursor: { x: state.x, y: state.y, visible: state.visible },
   };
@@ -604,7 +603,7 @@ export function motorCapture(params: Partial<MotorCaptureParams>, clientId: numb
 
 export function sceneryClick(call: EngineActionCall, viewZ: number, agent: string) {
   const motor = getMotor();
-  if (!motor?.sceneryClick || capturedActor(call.action)?.id !== agent) return false;
+  if (!motor || capturedActor(call.action)?.id !== agent) return false;
   const { args, action, expectedFeature: feature } = call;
   const old = feature ?? call.expectedWall ?? call.expectedDecoration;
   const placing = action.endsWith("place");

@@ -57,9 +57,8 @@ export function createPresentation(
   }
   function getMotorStatus(): MotorStatus {
     if (!motor.available) return { state: "off", reason: motor.unavailableReason ?? "unknown" };
-    const detail = { version: motor.version, management: motor.canOperate };
-    if (motor.speed === 0) return { state: "instant", ...detail };
-    return { state: motor.busy ? "working" : "ready", ...detail };
+    if (motor.speed === 0) return { state: "instant" };
+    return { state: motor.busy ? "working" : "ready" };
   }
   return { stage, motor, initMotor, getMotorStatus };
 }

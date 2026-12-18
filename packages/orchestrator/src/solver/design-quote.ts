@@ -3,7 +3,7 @@ import type { TileGrid } from "../world/tile-grid.ts";
 import type { WalkedPiece } from "./track-walker.ts";
 
 /** TrackPlaceAction checks each sequence against its own ground level.
- * Undefined means an older engine supplied no prices. Null rejects the site. */
+ * Undefined means the spec carries no prices. Null rejects the site. */
 export function quoteDesign(grid: TileGrid, pieces: WalkedPiece[], elements: readonly {type:number}[],
   spec: CoasterRideSpec): number | null | undefined {
   let cost = 0;

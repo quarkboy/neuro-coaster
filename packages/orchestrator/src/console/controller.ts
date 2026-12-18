@@ -19,10 +19,6 @@ export interface MotorStatus {
   state: "off" | "instant" | "working" | "ready";
   /** Why it is off: `headless`, `unpatched`, or an unsupported version. */
   reason?: string;
-  /** `neuroMotor` API version of the running game. */
-  version?: number;
-  /** False on an older patched build that can build through windows but not manage through them. */
-  management?: boolean;
 }
 
 interface AgentActiveMenuSnapshot {

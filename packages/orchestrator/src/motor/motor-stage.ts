@@ -144,7 +144,7 @@ export class MotorStage extends BaseStage {
     try {
       await this.engine.run(async (s) => {
         if (!(await this.engine.inspectWindow("park"))) return;
-        const captured = this.engine.canCapture && this.engine.animating ? await this.engine.capture(true) : false;
+        const captured = this.engine.animating ? await this.engine.capture(true) : false;
         try {
           await this.choreographer.closeWindow("park", undefined, s);
         } finally {

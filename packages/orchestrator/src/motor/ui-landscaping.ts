@@ -15,8 +15,10 @@ import {
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { BuildStep } from "../solver/build-plan.ts";
 import type { BuildStepContext } from "../stage/stage.ts";
+import { tileCentre } from "./build-tools.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
-import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
+import { centre, hasRect, UiFlowError } from "./ui-gestures.ts";
+import { num, resultOf, type FlowOutcome, type UiOperator } from "./ui-operator.ts";
 
 const TOOL_WINDOWS: ReadonlyArray<{ toolbar: string; kind: MotorWindowKind }> = [
   { toolbar: "clear_scenery", kind: "clear_scenery" },
@@ -135,12 +137,7 @@ export class UiLandscaping {
         if (outcome === null) {
           await this.operator.engine.run(async (s) => {
             await this.operator.prepare(s);
-            for (const entry of TOOL_WINDOWS) {
-              if (await this.operator.inspect(entry.kind)) {
-                if (entry.kind === "scenery") this.selectedSceneryKey = null;
-                await this.operator.close(entry.kind, undefined, s);
-              }
-            }
+            await this.closeToolWindows(s);
           }, signal).catch(() => {});
           await this.operator.engine.capture(false).catch(() => false);
           await this.fallbackStep(step, { index: i, total: steps.length, signal });
@@ -194,29 +191,32 @@ export class UiLandscaping {
       case "waterlower":
         return this.runWaterHeight(step, call.action === "waterraise" ? "up" : "down", signal);
       case "footpathadditionremove":
-        return this.runRemoveAddition(step, signal);
+        return this.removeAddition(step, signal);
       case "footpathadditionplace":
-        return this.runSceneryPlace(step, signal);
+        return this.placeAddition(step, signal);
       default:
         return null;
     }
   }
 
+  /** Only one tool window stays open at a time; the game keeps a single active tool. */
+  private async closeToolWindows(signal: AbortSignal, keep?: MotorWindowKind): Promise<void> {
+    for (const { kind } of TOOL_WINDOWS) {
+      if (kind === keep || !(await this.operator.inspect(kind))) continue;
+      if (kind === "scenery") this.selectedSceneryKey = null;
+      await this.operator.close(kind, undefined, signal);
+    }
+  }
+
   private async openToolWindow(kind: MotorWindowKind, signal: AbortSignal): Promise<void> {
     const op = this.operator;
-    for (const entry of TOOL_WINDOWS) {
-      if (entry.kind === kind) continue;
-      if (await op.inspect(entry.kind)) {
-        if (entry.kind === "scenery") this.selectedSceneryKey = null;
-        await op.close(entry.kind, undefined, signal);
-      }
-    }
+    await this.closeToolWindows(signal, kind);
     const spec = TOOL_WINDOWS.find((t) => t.kind === kind);
     if (!spec) throw new UiFlowError(`unknown tool window ${kind}`);
     const alreadyOpen = (await op.inspect(kind)) !== null;
     await op.openFromToolbar(spec.toolbar, spec.kind, signal);
     if (!alreadyOpen) {
-      await op.parkWindow(spec.kind, undefined, signal);
+      await op.sight.parkWindow(spec.kind, undefined, signal);
     }
   }
 
@@ -289,10 +289,9 @@ export class UiLandscaping {
     if (!sq || (selType !== undefined && selType !== MapSelectType.FULL)) return null;
 
     // If surface paint style was previously picked, reopening `land` clears `gLandToolTerrainSurface`.
-    if ((await op.engine.uiState())?.land?.surface !== undefined && (await op.engine.uiState())!.land!.surface !== -1) {
-      if (await op.inspect("land")) {
-        await op.close("land", undefined, signal);
-      }
+    const picked = (await op.engine.uiState())?.land?.surface;
+    if (picked !== undefined && picked !== -1 && (await op.inspect("land"))) {
+      await op.close("land", undefined, signal);
     }
     await this.openToolWindow("land", signal);
     await op.setChecked("land", undefined, "mountain_mode", false, signal);
@@ -343,16 +342,16 @@ export class UiLandscaping {
     return entry ? resultOf(entry) : null;
   }
 
-  private async runRemoveAddition(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
+  private async removeAddition(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
     const op = this.operator;
     const { args } = step.call;
     const x = num(args.x), y = num(args.y), z = num(args.z);
-    if (!op.engine.canRemoveAddition || x === undefined || y === undefined || z === undefined) return null;
+    if (x === undefined || y === undefined || z === undefined) return null;
     // The clear tool enables right-click removal without previewing another object.
     await this.openToolWindow("clear_scenery", signal);
     this.selectedSceneryKey = null;
     const spot = await op.findInWorld(
-      { x: x + TILE_SIZE / 2, y: y + TILE_SIZE / 2, z },
+      tileCentre(x, y, z),
       p => p.type === "path_addition" && p.x === x && p.y === y && p.z === z,
       signal, { entities: true, reach: 24, strict: true },
     );
@@ -379,9 +378,7 @@ export class UiLandscaping {
 
     const selectionMatches = async () => {
       const state = await op.engine.uiState();
-      // Older motors expose only the window, without its selected entry.
-      return state?.sceneryObject === undefined ||
-        (state.sceneryType === sceneryType && state.sceneryObject === objectIdx);
+      return state?.sceneryType === sceneryType && state.sceneryObject === objectIdx;
     };
     if (this.selectedSceneryKey !== sceneryKey || !(await selectionMatches())) {
       let located = await op.engine.locate({
@@ -400,16 +397,8 @@ export class UiLandscaping {
           sceneryObject: objectIdx,
           tab: true,
         });
-        if (!tabLoc || tabLoc.left === undefined || tabLoc.top === undefined || tabLoc.right === undefined || tabLoc.bottom === undefined) {
-          throw new UiFlowError(`scenery tab for ${sceneryKey} is not reachable`);
-        }
-        await op.clickAt(
-          {
-            x: Math.round((tabLoc.left + tabLoc.right) / 2),
-            y: Math.round((tabLoc.top + tabLoc.bottom) / 2),
-          },
-          signal,
-        );
+        if (!tabLoc || !hasRect(tabLoc)) throw new UiFlowError(`scenery tab for ${sceneryKey} is not reachable`);
+        await op.clickAt(centre(tabLoc), signal);
         located = await op.engine.locate({
           kind: "scenery",
           sceneryType,
@@ -430,7 +419,6 @@ export class UiLandscaping {
       }
       this.selectedSceneryKey = sceneryKey;
     }
-
   }
 
   private async palette(call: EngineActionCall, signal: AbortSignal) {
@@ -470,13 +458,7 @@ export class UiLandscaping {
     if (place) await this.selectObject(type, Number(args.object), signal);
     else await this.openToolWindow("scenery", signal);
     const state = await op.engine.uiState();
-    if (state?.sceneryRotation === undefined) {
-      // Older motors can still click an unguarded, ground-level prop.
-      if (action === "smallsceneryplace" && !call.exactScenery && !old && !args.z) {
-        return this.runSceneryPlace(step, signal);
-      }
-      return null;
-    }
+    if (state?.sceneryRotation === undefined) return null;
     await op.setChecked("scenery", undefined, "repaint", paint, signal);
     if (place && type !== SceneryType.WALL && await op.clickable("scenery", undefined, "rotate")) {
       const turns = (direction + state.rotation - state.sceneryRotation) & 3;
@@ -501,7 +483,7 @@ export class UiLandscaping {
     // differs from the banner window's button at the same position.
     if (!place && !paint && feature?.bannerId !== undefined) {
       const id = feature.bannerId;
-      op.trackWindow("sign", id);
+      op.adopt("sign", id);
       try {
         await op.need("sign window", () => op.inspect("sign", id), signal);
         const check = async () => {
@@ -535,23 +517,21 @@ export class UiLandscaping {
     return entry ? resultOf(entry) : fail("No matching game action after " + action);
   }
 
-  private async runSceneryPlace(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
+  private async placeAddition(step: BuildStep, signal: AbortSignal): Promise<FlowOutcome> {
     const op = this.operator;
     const objectIdx = num(step.call.args.object);
     const wx = num(step.call.args.x);
     const wy = num(step.call.args.y);
     if (objectIdx === undefined || wx === undefined || wy === undefined) return null;
 
-    const isSmall = step.call.action === "smallsceneryplace";
-    if (!isSmall) await this.selectObject(SceneryType.PATH_ITEM, objectIdx, signal);
+    await this.selectObject(SceneryType.PATH_ITEM, objectIdx, signal);
     const z = num(step.call.args.z) ?? step.z ?? 0;
-    await op.engine.setPlacement(isSmall ? null : z);
+    await op.engine.setPlacement(z);
     try {
       const spot = await op.findInWorld(
-        { x: wx + TILE_SIZE / 2, y: wy + TILE_SIZE / 2, z },
+        tileCentre(wx, wy, z),
         (p) =>
-          (isSmall ? p.type === "terrain" || p.type === "scenery" :
-            (p.type === "footpath" || p.type === "path_addition") && p.z === z) &&
+          (p.type === "footpath" || p.type === "path_addition") && p.z === z &&
           p.x === wx &&
           p.y === wy,
         signal,
@@ -565,7 +545,7 @@ export class UiLandscaping {
         mark,
         step.call.action,
         signal,
-        (e) => num(e.args.x) === wx && num(e.args.y) === wy && (isSmall || num(e.args.z) === z) && num(e.args.object) === objectIdx,
+        (e) => num(e.args.x) === wx && num(e.args.y) === wy && num(e.args.z) === z && num(e.args.object) === objectIdx,
       );
       return entry ? resultOf(entry) : null;
     } finally {
@@ -573,5 +553,3 @@ export class UiLandscaping {
     }
   }
 }
-
-export type { EngineActionCall };

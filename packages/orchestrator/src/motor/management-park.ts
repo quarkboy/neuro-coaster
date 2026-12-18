@@ -1,13 +1,15 @@
 import { foodVouchers } from "../world/food-vouchers.ts";
 import { AdCampaignType, TILE_SIZE, type EngineActionCall, type MotorActionEntry, type RideSummary } from "@neuro-coaster/protocol";
 import { MOTOR_TIMING } from "./trajectories.ts";
-import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome } from "./ui-operator.ts";
+import { UiFlowError } from "./ui-gestures.ts";
+import { num, resultOf, type FlowOutcome } from "./ui-operator.ts";
 
 import { argEquals, spinTo, type ManagementContext } from "./management-controls.ts";
 
 const FINANCES_PAGE_SUMMARY = 0;
 const FINANCES_PAGE_MARKETING = 4;
 const RESEARCH_PAGE_FUNDING = 1;
+const PARK_PAGE_ENTRANCE = 0;
 const PARK_PAGE_PRICE = 3;
 /** Research priority checkboxes, by bit. */
 const PRIORITY_KEYS = [
@@ -63,7 +65,7 @@ export function parkFlows({ operator: op, link }: ManagementContext) {
       return null;
     const key = setting === 0 ? "land" : "rights";
     await op.openFromToolbar("park", "park", signal);
-    await op.selectTab("park", undefined, 0, signal);
+    await op.selectTab("park", undefined, PARK_PAGE_ENTRANCE, signal);
     op.adopt("land_rights");
     await op.click("park", undefined, "buy_land_rights", signal);
     await op.need("land rights window", () => op.inspect("land_rights"), signal);
@@ -166,7 +168,7 @@ export function parkFlows({ operator: op, link }: ManagementContext) {
     if (type === undefined || type < 0 || type > 5 || weeks === undefined) return null;
     const food = type === AdCampaignType.food_voucher;
     const unavailable = { ok: false, error: 1, cost: 0, errorMessage: "Food voucher item unavailable. Check open stalls." };
-    const needsRide = type === 1 || type === 5;
+    const needsRide = type === AdCampaignType.ride_voucher || type === AdCampaignType.ride_ads;
     let ride: RideSummary | undefined;
     if (needsRide) {
       if (item === undefined) return null;

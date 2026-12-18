@@ -508,7 +508,7 @@ test("MotorStage walks the cursor through build steps, glides the camera, and fa
 });
 
 test("path pieces: which slope button continues a path, and at what height a piece is left", async () => {
-  const { exitHeight, pitchFor } = await import("../packages/orchestrator/src/motor/ui-builder.ts");
+  const { exitHeight, pitchFor } = await import("../packages/orchestrator/src/motor/build-paths.ts");
   const flat = { x: 320, y: 320, z: 112, slope: 0 };
   // Direction 2 is +x. A piece that rises towards +x is left 16 higher that way, and at its base the other way.
   const ramp = { x: 320, y: 320, z: 112, slope: 4 | 2 };

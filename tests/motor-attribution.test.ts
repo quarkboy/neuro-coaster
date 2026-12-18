@@ -31,7 +31,7 @@ function park() {
     registerPlugin(plugin: { main(): void }) { plugin.main(); },
     ui: {}, network, Date: { now: () => now },
     neuroMotor: {
-      version: 3, state: () => ({ visible: true, captured }),
+      version: 4, state: () => ({ visible: true, captured }),
       capture(enabled: boolean) { return captured = enabled; },
     },
     map: { rides: [{ id: 7, price: [], vehicles: [], stations: [], object: { index: 0 } }] },

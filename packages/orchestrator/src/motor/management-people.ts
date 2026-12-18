@@ -13,7 +13,8 @@ import {
 } from "@neuro-coaster/protocol";
 import { DEFAULT_KEEP_OPEN } from "./world-sight.ts";
 import { MOTOR_TIMING } from "./trajectories.ts";
-import { finiteNumber as num, resultOf, UiFlowError, type FlowOutcome } from "./ui-operator.ts";
+import { UiFlowError } from "./ui-gestures.ts";
+import { num, resultOf, type FlowOutcome } from "./ui-operator.ts";
 
 import { argEquals, finish, type ManagementContext } from "./management-controls.ts";
 
@@ -207,12 +208,7 @@ export function peopleFlows({ operator: op, link, note }: ManagementContext) {
         try {
           await op.need("patrol tool", async () => (await op.engine.uiState())?.patrolStaffId === id, s);
           started = true;
-          // An older plugin can reject the new window kind before the
-          // game even inspects it. It still supports single-tile drags.
-          const canResize = await op.clickable("patrol_area", undefined, "size_increase").catch((error) => {
-            if (String(error).includes("Unknown window kind 'patrol_area'")) return false;
-            throw error;
-          });
+          const canResize = await op.clickable("patrol_area", undefined, "size_increase");
           const maxSize = canResize ? 16 : 1;
           let strokes = patrolBrushes(initial, target, maxSize);
           let recoveries = 0;
