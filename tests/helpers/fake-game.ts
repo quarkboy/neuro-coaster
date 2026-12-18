@@ -109,7 +109,7 @@ export class FakeGame implements MotorLink, ManagementLink {
   /** When false the price arrows of ride windows are disabled, as in a pay-for-entry park. */
   ridePricesEditable = true;
   cash = 1_000_000;
-  /** Landscaping tool state for `FakeGame`. */
+  /** What the land, water and clear-scenery tools are set to. */
   landSize = 1;
   landSurface = -1;
   landPaintMode = false;
@@ -235,7 +235,7 @@ export class FakeGame implements MotorLink, ManagementLink {
             const picked = this.pick(this.cursor);
             if (picked.type === "path_addition" && picked.x === x && picked.y === y && picked.z === z) {
               this.additions.delete(x + "," + y);
-              this.run("footpathadditionremove", { x, y, z }, true);
+              this.run("footpathadditionremove", { x, y, z });
             }
           } else if (p.then === "click") {
             this.press();
@@ -299,7 +299,7 @@ export class FakeGame implements MotorLink, ManagementLink {
         // The real game clicks under the cursor after checking it is on target.
         const { call } = params as IpcParams<"motor_scenery">;
         if (this.tool?.window !== "scenery") return { status: "unavailable" };
-        this.run(call.action, call.args, true);
+        this.run(call.action, call.args);
         return { status: "sent" };
       }
       case "motor_locate":
@@ -405,7 +405,7 @@ export class FakeGame implements MotorLink, ManagementLink {
     const results: EngineActionResult[] = [];
     for (const call of calls) {
       this.direct.push(call);
-      const entry = this.run(call.action, call.args, false);
+      const entry = this.run(call.action, call.args);
       results.push({ ok: entry.ok, error: entry.ok ? 0 : 1, cost: entry.cost, ...(entry.error ? { errorMessage: entry.error } : {}) });
       if (!entry.ok && stopOnError) break;
     }
@@ -420,7 +420,7 @@ export class FakeGame implements MotorLink, ManagementLink {
   }
 
   /** Runs one game action against the fake park and logs it. */
-  private run(action: string, args: Record<string, unknown>, _fromWindow: boolean): MotorActionEntry {
+  private run(action: string, args: Record<string, unknown>): MotorActionEntry {
     const entry: MotorActionEntry = { seq: ++this.seq, action, args, ok: true, cost: 0 };
     const fail = (why: string): void => {
       entry.ok = false;
@@ -657,19 +657,19 @@ export class FakeGame implements MotorLink, ManagementLink {
         if (!ride) return null;
         const light = (status: number): Omit<FakeWidget, keyof Rect> => ({
           page: 0,
-          click: () => void this.run("ridesetstatus", { ride: ride.id, status }, true),
+          click: () => void this.run("ridesetstatus", { ride: ride.id, status }),
         });
         const price = (index: 0 | 1, delta: number): Omit<FakeWidget, keyof Rect> => ({
           page: 8,
           disabled: !this.ridePricesEditable,
-          click: () => void this.run("ridesetprice", { ride: ride.id, price: ride.price[index] + delta, isPrimaryPrice: index === 0 }, true),
+          click: () => void this.run("ridesetprice", { ride: ride.id, price: ride.price[index] + delta, isPrimaryPrice: index === 0 }),
         });
         const typed = (index: 0 | 1): Omit<FakeWidget, keyof Rect> => ({
           page: 8,
           disabled: !this.ridePricesEditable,
           click: () =>
             this.openPrompt((ride.price[index] / 10).toFixed(2), (text) => {
-              this.run("ridesetprice", { ride: ride.id, price: Math.round(Number(text) * 10), isPrimaryPrice: index === 0 }, true);
+              this.run("ridesetprice", { ride: ride.id, price: Math.round(Number(text) * 10), isPrimaryPrice: index === 0 });
             }),
         });
         const window: FakeWindow = this.build("ride", ride.id, [
@@ -677,7 +677,7 @@ export class FakeGame implements MotorLink, ManagementLink {
           ["close_light", light(0)],
           ["open_light", light(1)],
           ["test_light", light(2)],
-          ["rename", { page: 0, click: () => this.openPrompt(ride.name, (name) => void this.run("ridesetname", { ride: ride.id, name }, true)) }],
+          ["rename", { page: 0, click: () => this.openPrompt(ride.name, (name) => void this.run("ridesetname", { ride: ride.id, name })) }],
           [
             "demolish",
             {
@@ -689,7 +689,7 @@ export class FakeGame implements MotorLink, ManagementLink {
                     {
                       click: () => {
                         this.close(prompt);
-                        this.run("ridedemolish", { ride: ride.id, modifyType: 0 }, true);
+                        this.run("ridedemolish", { ride: ride.id, modifyType: 0 });
                       },
                     },
                   ],
@@ -726,7 +726,7 @@ export class FakeGame implements MotorLink, ManagementLink {
                 click: () => {
                   const type = window.page;
                   const orders = type === 0 ? this.defaultHandymanOrders : type === 1 ? 3 : 0;
-                  const entry = this.run("staffhire", { autoPosition: true, staffType: type, costumeIndex: 0, staffOrders: orders }, true);
+                  const entry = this.run("staffhire", { autoPosition: true, staffType: type, costumeIndex: 0, staffOrders: orders });
                   if (entry.ok && entry.peep !== undefined) this.open("staff", entry.peep);
                 },
               },
@@ -754,7 +754,7 @@ export class FakeGame implements MotorLink, ManagementLink {
         const order = (bit: number): Omit<FakeWidget, keyof Rect> => ({
           page: 1,
           hidden: member.type > 1 || (member.type === 1 && bit > 1),
-          click: () => void this.run("staffsetorders", { id: member.id, staffOrders: member.orders ^ (1 << bit) }, true),
+          click: () => void this.run("staffsetorders", { id: member.id, staffOrders: member.orders ^ (1 << bit) }),
         });
         const window: FakeWindow = this.build("staff", member.id, [
           ...this.tabs(3, () => window),
@@ -769,7 +769,7 @@ export class FakeGame implements MotorLink, ManagementLink {
                     {
                       click: () => {
                         this.close(prompt);
-                        this.run("stafffire", { id: member.id }, true);
+                        this.run("stafffire", { id: member.id });
                       },
                     },
                   ],
@@ -789,7 +789,7 @@ export class FakeGame implements MotorLink, ManagementLink {
       case "finances": {
         const loan = (delta: number): Omit<FakeWidget, keyof Rect> => ({
           page: 0,
-          click: () => void this.run("parksetloan", { value: this.loan + delta }, true),
+          click: () => void this.run("parksetloan", { value: this.loan + delta }),
         });
         const campaign = (type: number): [string, Omit<FakeWidget, keyof Rect>] => [
           `campaign_${type + 1}`,
@@ -821,7 +821,7 @@ export class FakeGame implements MotorLink, ManagementLink {
                   {
                     click: () => {
                       this.close(dialog);
-                      this.run("parkmarketing", { type, item: selectedItem, duration: weeks }, true);
+                      this.run("parkmarketing", { type, item: selectedItem, duration: weeks });
                     },
                   },
                 ],
@@ -843,7 +843,7 @@ export class FakeGame implements MotorLink, ManagementLink {
         const priority = (bit: number): Omit<FakeWidget, keyof Rect> => ({
           page: 1,
           click: () =>
-            void this.run("parksetresearchfunding", { priorities: this.research.priorities ^ (1 << bit), fundingAmount: this.research.funding }, true),
+            void this.run("parksetresearchfunding", { priorities: this.research.priorities ^ (1 << bit), fundingAmount: this.research.funding }),
         });
         const names = ["transport", "gentle", "roller_coasters", "thrill", "water", "shops", "scenery"];
         const window: FakeWindow = this.build("research", 0, [
@@ -855,7 +855,7 @@ export class FakeGame implements MotorLink, ManagementLink {
               menu: () =>
                 ["None", "Minimum", "Normal", "Maximum"].map((text, level) => ({
                   text,
-                  pick: () => void this.run("parksetresearchfunding", { priorities: this.research.priorities, fundingAmount: level }, true),
+                  pick: () => void this.run("parksetresearchfunding", { priorities: this.research.priorities, fundingAmount: level }),
                 })),
             },
           ],
@@ -866,7 +866,7 @@ export class FakeGame implements MotorLink, ManagementLink {
       case "park": {
         const fee = (delta: number): Omit<FakeWidget, keyof Rect> => ({
           page: 3,
-          click: () => void this.run("parksetentrancefee", { value: Math.max(0, this.entranceFee + delta) }, true),
+          click: () => void this.run("parksetentrancefee", { value: Math.max(0, this.entranceFee + delta) }),
         });
         const window: FakeWindow = this.build("park", 0, [
           ...this.tabs(7, () => window),
@@ -876,7 +876,7 @@ export class FakeGame implements MotorLink, ManagementLink {
               page: 3,
               click: () =>
                 this.openPrompt((this.entranceFee / 10).toFixed(2), (text) => {
-                  this.run("parksetentrancefee", { value: Math.round(Number(text) * 10) }, true);
+                  this.run("parksetentrancefee", { value: Math.round(Number(text) * 10) });
                 }),
             },
           ],
@@ -895,12 +895,12 @@ export class FakeGame implements MotorLink, ManagementLink {
             {
               page: 0,
               click: () => {
-                const entry = this.run("peeppickup", { type: 0, id: guest.id, x: guest.at.x, y: 0, z: 0, playerId: 0 }, true);
+                const entry = this.run("peeppickup", { type: 0, id: guest.id, x: guest.at.x, y: 0, z: 0, playerId: 0 });
                 if (entry.ok) this.tool = { window: "guest", key: "pickup" };
               },
             },
           ],
-          ["rename", { page: 0, click: () => this.openPrompt(guest.name, (name) => void this.run("guestsetname", { peep: guest.id, name }, true)) }],
+          ["rename", { page: 0, click: () => this.openPrompt(guest.name, (name) => void this.run("guestsetname", { peep: guest.id, name })) }],
         ]);
         return window;
       }
@@ -1205,7 +1205,6 @@ export class FakeGame implements MotorLink, ManagementLink {
                     brakeSpeed: pv.brakeSpeed,
                     trackPlaceFlags: pv.chainLift ? 1 : 0,
                   },
-                  true,
                 );
               },
             },
@@ -1234,7 +1233,6 @@ export class FakeGame implements MotorLink, ManagementLink {
                     trackType: last.trackType,
                     sequence: 0,
                   },
-                  true,
                 );
               },
             },
@@ -1609,9 +1607,9 @@ export class FakeGame implements MotorLink, ManagementLink {
     const wx = Math.floor(this.cursor.x / 32) * 32;
     const wy = Math.floor(this.cursor.y / 32) * 32;
     if (this.dragTool.window === "land") {
-      this.run(delta < 0 ? "landraise" : "landlower", { x: wx, y: wy, x1: wx, y1: wy, x2: wx, y2: wy, selectionType: 4 }, true);
+      this.run(delta < 0 ? "landraise" : "landlower", { x: wx, y: wy, x1: wx, y1: wy, x2: wx, y2: wy, selectionType: 4 });
     } else if (this.dragTool.window === "water") {
-      this.run(delta < 0 ? "waterraise" : "waterlower", { x1: wx, y1: wy, x2: wx, y2: wy }, true);
+      this.run(delta < 0 ? "waterraise" : "waterlower", { x1: wx, y1: wy, x2: wx, y2: wy });
     }
   }
 
@@ -1655,21 +1653,21 @@ export class FakeGame implements MotorLink, ManagementLink {
       case "guest":
         if (this.tool.key === "pickup" && this.pickedGuestId !== null && !this.blockWorldPickupPlace) {
           const dropY = Math.floor((this.cursor.y + 16) / 32) * 32;
-          this.run("peeppickup", { type: 2, id: this.pickedGuestId, x: wx, y: dropY, z: 0, playerId: 0 }, true);
+          this.run("peeppickup", { type: 2, id: this.pickedGuestId, x: wx, y: dropY, z: 0, playerId: 0 });
         }
         return;
       case "clear_scenery":
-        this.run("clearscenery", { x1: wx, y1: wy, x2: wx, y2: wy, itemsToClear: this.clearFlags }, true);
+        this.run("clearscenery", { x1: wx, y1: wy, x2: wx, y2: wy, itemsToClear: this.clearFlags });
         return;
       case "land":
         if (this.landPaintMode && this.landSurface >= 0) {
-          this.run("surfacesetstyle", { x1: wx, y1: wy, x2: wx, y2: wy, surfaceStyle: this.landSurface, edgeStyle: 65535 }, true);
+          this.run("surfacesetstyle", { x1: wx, y1: wy, x2: wx, y2: wy, surfaceStyle: this.landSurface, edgeStyle: 65535 });
         }
         return;
       case "scenery":
         if (this.selectedScenery) {
           this.additions.add(wx + "," + wy);
-          this.run("footpathadditionplace", { x: wx, y: wy, z: 0, object: this.selectedScenery.sceneryObject }, true);
+          this.run("footpathadditionplace", { x: wx, y: wy, z: 0, object: this.selectedScenery.sceneryObject });
         }
         return;
       case "ride_construction":
@@ -1687,7 +1685,6 @@ export class FakeGame implements MotorLink, ManagementLink {
               station: 0,
               isExit: this.construction.hut === "exit",
             },
-            true,
           );
         } else if (this.construction?.state === "place") {
           const delta = dirDelta(this.construction.direction);
@@ -1718,7 +1715,6 @@ export class FakeGame implements MotorLink, ManagementLink {
               brakeSpeed: 0,
               trackPlaceFlags: 0,
             },
-            true,
           );
         }
         return;

@@ -5,8 +5,6 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { RideType, TrackElemType as E, dirDelta } from "@neuro-coaster/protocol";
-import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { LiveDirectorEngine } from "../packages/orchestrator/src/director/live-engine.ts";
 import { payloadOf } from "../packages/orchestrator/src/director/live/proposals.ts";
@@ -14,6 +12,7 @@ import { boatCanReturn, customRideLayouts, dockHeight } from "../packages/orches
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { makeGrid } from "./helpers/offline-world.ts";
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
+import { withHeadlessGame } from "./helpers/live-session.ts";
 
 test("custom course menus only cover the supported ride types and count playable holes", () => {
   assert.deepEqual(customRideLayouts(RideType.FERRIS_WHEEL), []);
@@ -44,14 +43,9 @@ for (const [scenario, rideTypes] of [
     const config = loadConfig();
     const scenarioPath = path.join(config.rct2DataPath, "Scenarios", scenario + ".SC6");
     if (!fs.existsSync(scenarioPath)) return t.skip("Scenario unavailable");
-    const launcher = new OpenRct2Launcher(config);
-    const userDataPath = fs.mkdtempSync(path.join(config.rootDir, "run/custom-rides-"));
-    const ipcPort = 19884;
-    const client = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
-    const world = new WorldModel(client);
-    try {
-      launcher.start({ headless: true, scenarioPath, userDataPath, ipcPort, hostPort: 11884 });
-      await client.connect();
+    await withHeadlessGame({ userDir: "run/test-custom-rides", ipcPort: 19884, hostPort: 11884, scenarioPath }, async (client) => {
+      const world = new WorldModel(client);
+      t.after(() => world.dispose());
       world.attach();
       const engine = new LiveDirectorEngine({
         client, world, stage: new HeadlessStage(), tracksDir: path.join(config.rct2DataPath, "Tracks"),
@@ -99,12 +93,7 @@ for (const [scenario, rideTypes] of [
           assert.ok(proposal.summary.includes((plan.exitTiles + plan.queueTiles) + " new path tiles"));
         }
       }
-    } finally {
-      world.dispose();
-      client.close();
-      await launcher.stop();
-      fs.rmSync(userDataPath, { recursive: true, force: true });
-    }
+    });
   });
 }
 
@@ -130,14 +119,9 @@ test("authored designs build through the live menu, including a second station a
   const config = loadConfig();
   const scenarioPath = path.join(config.rct2DataPath, "Scenarios", "Build your own Six Flags Park.SC6");
   if (!fs.existsSync(scenarioPath)) return t.skip("Scenario unavailable");
-  const launcher = new OpenRct2Launcher(config);
-  const userDataPath = fs.mkdtempSync(path.join(config.rootDir, "run/custom-designs-"));
-  const ipcPort = 19884;
-  const client = new IpcClient({host:"127.0.0.1",port:ipcPort,requestTimeoutMs:15000});
-  const world = new WorldModel(client);
-  try {
-    launcher.start({headless:true, scenarioPath, userDataPath, ipcPort, hostPort:11884});
-    await client.connect();
+  await withHeadlessGame({ userDir: "run/test-custom-designs", ipcPort: 19884, hostPort: 11884, scenarioPath }, async (client) => {
+    const world = new WorldModel(client);
+    t.after(() => world.dispose());
     world.attach();
     const engine = new LiveDirectorEngine({
       client, world, stage:new HeadlessStage(), tracksDir:path.join(config.rct2DataPath,"Tracks"),
@@ -182,10 +166,5 @@ test("authored designs build through the live menu, including a second station a
       assert.equal(ride.stations.filter(s => s.hasEntrance && s.hasExit).length,
         type === RideType.LIFT || type === RideType.CHAIRLIFT ? 2 : 1);
     }
-  } finally {
-    world.dispose();
-    client.close();
-    await launcher.stop();
-    fs.rmSync(userDataPath,{recursive:true,force:true});
-  }
+  });
 });

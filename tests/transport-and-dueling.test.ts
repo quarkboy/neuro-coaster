@@ -413,7 +413,7 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
 
 test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel dueling coasters", async () => {
   const game = {
-    userDir: "run/test-tactics-user",
+    userDir: "run/test-transport-user",
     ipcPort: 19863,
     hostPort: 11904,
     settings: { autoPauseOnModal: false },
@@ -552,7 +552,7 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
 
 test("Live headless OpenRCT2 refuses a transport route or coaster station whose site was built on after the menu opened", async () => {
   const game = {
-    userDir: "run/test-tactics-replan-user",
+    userDir: "run/test-transport-replan-user",
     ipcPort: 19865,
     hostPort: 11906,
     settings: { autoPauseOnModal: false },

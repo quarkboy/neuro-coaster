@@ -359,10 +359,10 @@ Test layers:
 - **Planner unit tests** build a `TileGrid` by hand and assert on the plan. Fast, and the right place for most new logic.
 - **Director tests** include `director-lifecycle.test.ts` for queue recovery and modal cleanup. Integration tests use `tests/helpers/stub-engine.ts` and `mock-neuro-server.ts` to check registration, mode rules and argument handling.
 - **Fake-game tests** use `tests/helpers/fake-game.ts`, an in-memory plugin stand-in.
-- **Shared fixtures:** `tests/helpers/offline-world.ts` (flat grids, basic track segments, a plain coaster spec), `menu.ts` (`parseOptions` for numbered choices in a state text) and `live-session.ts` (`withLiveDirector`, which launches a headless game with the director on a mock Neuro server and closes both). `tunnel-site.ts` prepares the same ridge for graphical and headless crossings. A new live test needs its own user folder and ports.
+- **Shared fixtures:** `tests/helpers/offline-world.ts` (flat grids, basic track segments, a plain coaster spec), `menu.ts` (`parseOptions` for numbered choices in a state text) and `live-session.ts` (`withLiveDirector`, which launches a headless game with the director on a mock Neuro server and closes both, and `withHeadlessGame`, which launches one with only an IPC client). `tunnel-site.ts` prepares the same ridge for graphical and headless crossings. A new live test needs its own user folder and ports.
 - **Live tests** launch headless OpenRCT2 on multiple scenarios through `createSession()`. They are part of `npm test`, so the suite needs the game and its data in place (`npm run doctor` checks both).
 
-By area: `landscaping.test.ts` covers furnishing, scenery and terraforming; `tactics.test.ts` covers transport, attractors and dueling; `polish.test.ts` covers colour themes and the draft on a stage; `layering.test.ts` and `wording.test.ts` hold the two conventions in §6.
+By area: `landscaping.test.ts` covers furnishing, scenery and terraforming; `transport-and-dueling.test.ts` covers transport, attractors and dueling; `color-themes.test.ts` covers colour themes; `coaster-draft.test.ts` covers the draft on a stage and its failure handling; `layering.test.ts` and `wording.test.ts` hold the two conventions in §6.
 
 Headless tests cannot verify gestures. Run the patched graphical client with `node scripts/test-build-motor.ts` to exercise a Crazy Castle flat ride from selection through placement, entrances, paths, naming, pricing and opening. The check fails on direct execution, lingering capture, an active tool or an open footpath window.
 

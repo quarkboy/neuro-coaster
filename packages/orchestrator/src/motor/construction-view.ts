@@ -31,8 +31,7 @@ export class ConstructionView {
       ["trackplace", "trackremove", "footpathplace"].includes(call.action) &&
       typeof x === "number" &&
       typeof y === "number" &&
-      typeof z === "number" &&
-      this.client.getMapTiles
+      typeof z === "number"
     ) {
       const map = await this.client
         .getMapTiles({ x0: worldToTile(x), y0: worldToTile(y), width: 1, height: 1 })

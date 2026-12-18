@@ -4,7 +4,6 @@ import path from "node:path";
 import test from "node:test";
 import { RideMode, RideType, TrackElemType as E, TrackPlaceFlag } from "@neuro-coaster/protocol";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import {
   getSupportedMacroElements,
   isCustomCoasterEligible,
@@ -20,23 +19,10 @@ import { trackPlaceCall } from "../packages/orchestrator/src/solver/track-steps.
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { startDraft } from "./helpers/coaster-drafts.ts";
+import { withHeadlessGame } from "./helpers/live-session.ts";
 
-async function withEngine(scenarioPath: string, run: (client: IpcClient) => Promise<void>) {
-  const config = loadConfig();
-  const userDataPath = fs.mkdtempSync(path.join(config.rootDir, "run/compatibility-"));
-  const launcher = new OpenRct2Launcher(config);
-  const ipcPort = 19882;
-  const client = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
-  try {
-    launcher.start({ scenarioPath, headless: true, userDataPath, ipcPort, hostPort: 11882 });
-    await client.connect(150);
-    await run(client);
-  } finally {
-    client.close();
-    await launcher.stop();
-    fs.rmSync(userDataPath, { recursive: true, force: true });
-  }
-}
+const withEngine = (scenarioPath: string, run: (client: IpcClient) => Promise<void>) =>
+  withHeadlessGame({ userDir: "run/test-compatibility", ipcPort: 19882, hostPort: 11882, scenarioPath }, run);
 
 test("native coaster capabilities, compound track, lifts and returning shuttles", async (t) => {
   await withEngine(loadConfig().defaultScenario, async (client) => {

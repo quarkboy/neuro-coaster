@@ -1,13 +1,10 @@
 import { LiveDirectorEngine } from "../packages/orchestrator/src/director/live-engine.ts";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { DIR_DELTAS, LAND_STEP_Z, type PathLayer, type InventedRideInfo } from "@neuro-coaster/protocol";
 import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live/footpath-style.ts";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
-import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { executeBuildPlan, type BuildResult } from "../packages/orchestrator/src/director/build-executor.ts";
 import { withRideOptions, type BuildPlan } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { FLAT_RIDE_SPECS, planFlatRideSites } from "../packages/orchestrator/src/solver/flat-rides.ts";
@@ -18,6 +15,7 @@ import { analyzePark } from "../packages/orchestrator/src/world/analyzer.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
+import { withHeadlessGame } from "./helpers/live-session.ts";
 
 /** Sites best-first, each as a ready-to-run plan carrying the custom name. */
 function* named(sites: Iterable<{ plan: BuildPlan }>, name: string): Generator<BuildPlan> {
@@ -37,22 +35,7 @@ async function buildFirstViable(client: IpcClient, plans: Iterable<BuildPlan>, s
 }
 
 test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster with connected paths", async () => {
-  const config = loadConfig();
-  const testUserDir = path.join(config.rootDir, "run/test-placement-user");
-  const ipcPort = 19854;
-  const hostPort = 11900;
-
-  const launcher = new OpenRct2Launcher(config);
-  const client = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
-
-  try {
-    launcher.start({
-      headless: true,
-      userDataPath: testUserDir,
-      ipcPort,
-      hostPort,
-    });
-    await client.connect();
+  await withHeadlessGame({ userDir: "run/test-placement-user", ipcPort: 19854, hostPort: 11900 }, async (client, config) => {
 
     // The map cache under test: kept current from the plugin's dirty events, never force-reloaded here.
     const world = new WorldModel(client);
@@ -406,9 +389,5 @@ test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster
     const afterSnap = await client.getSnapshot();
     assert.equal(afterSnap.date.ticksElapsed > snap.date.ticksElapsed, true);
     world.dispose();
-  } finally {
-    client.close();
-    await launcher.stop();
-    fs.rmSync(testUserDir, { recursive: true, force: true });
-  }
+  });
 });

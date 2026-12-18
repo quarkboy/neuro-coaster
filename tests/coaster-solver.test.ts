@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import {
   RideMode,
@@ -11,9 +9,6 @@ import {
   type CoasterSimResult,
   type TrackSegmentInfo,
 } from "@neuro-coaster/protocol";
-import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
-import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import {
   addOccupiedSpans,
   buildOccupiedSpans,
@@ -36,6 +31,7 @@ import { makeGrid, makeOfflineSegments as makeBasicSegments } from "./helpers/of
 
 import { DraftOptions, zToFeet } from "../packages/orchestrator/src/coaster/draft-options.ts";
 import { stationHistory, appendSection } from "../packages/orchestrator/src/coaster/draft-history.ts";
+import { withHeadlessGame } from "./helpers/live-session.ts";
 
 const E = TrackElemType;
 
@@ -367,22 +363,7 @@ test("diagnostics and applyCoasterFix diagnose stalls, high lateral G, overspeed
 });
 
 test("Live headless integration: A* closes drafted coaster for authentic ratings, and fixes resolve stall & high lateral G", async () => {
-  const config = loadConfig();
-  const testUserDir = path.join(config.rootDir, "run/test-coaster-solver-user");
-  const ipcPort = 19858;
-  const hostPort = 11894;
-
-  const launcher = new OpenRct2Launcher(config);
-  const client = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
-
-  try {
-    launcher.start({
-      headless: true,
-      userDataPath: testUserDir,
-      ipcPort,
-      hostPort,
-    });
-    await client.connect(150); // Allow cold engine startup on shared runners.
+  await withHeadlessGame({ userDir: "run/test-coaster-solver-user", ipcPort: 19858, hostPort: 11894 }, async (client) => {
 
     const [rideObjects, segments] = await Promise.all([
       client.getObjects("ride"),
@@ -571,11 +552,7 @@ test("Live headless integration: A* closes drafted coaster for authentic ratings
       afterGSim.maxLateralG < gSim.maxLateralG,
       `Expected banking turn to lower maxLateralG (${afterGSim.maxLateralG} < ${gSim.maxLateralG})`,
     );
-  } finally {
-    client.close();
-    await launcher.stop();
-    fs.rmSync(testUserDir, { recursive: true, force: true });
-  }
+  });
 });
 
 test("custom coaster eligibility, quarter banked helices, upInclineRequiresLift, and launched ranking", () => {

@@ -261,15 +261,7 @@ test("MotorStage clicks management actions through the windows, and bypasses the
     game.rides.push({ id: 3, name: "Twister", price: [20, 0], status: 1, at: { x: 600, y: 200, z: 0 }, listPage: 0 });
     const engine = new MotorEngine({ client: game, getSpeed: () => speed, rng: () => 0.5 });
     await engine.init();
-    const client = { executeBatch: game.executeBatch.bind(game), setHighlight: async () => ({ ok: true }) } as unknown as IpcClient;
-    Object.assign(client, {
-      getRides: game.getRides.bind(game),
-      getStaff: game.getStaff.bind(game),
-      getSnapshot: game.getSnapshot.bind(game),
-      getResearch: game.getResearch.bind(game),
-      getGuestsSummary: game.getGuestsSummary.bind(game),
-    });
-    const stage = new MotorStage(client, engine, { rng: () => 0.5 });
+    const stage = makeStageFrom(game, engine);
     assert.equal(stage.canIdle(), true);
     const res = await stage.performActions([call("ridesetprice", { ride: 3, price: 22, isPrimaryPrice: true })], false);
     assert.equal(res.results[0]?.ok, true);
@@ -593,6 +585,7 @@ test("MotorStage drives peeppickup pair through guest pickup and world click, wi
   }
 });
 
+/** A motor stage whose client is the fake game: its windows, its state and its direct actions. */
 function makeStageFrom(game: FakeGame, engine: MotorEngine): MotorStage {
   const client = {
     request: game.request.bind(game),

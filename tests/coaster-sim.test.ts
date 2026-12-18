@@ -4,12 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { TrackElemType, tileToWorld, type CoasterSimPieceInput, type TrackSegmentInfo } from "@neuro-coaster/protocol";
-import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
-import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { parseTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { walkTrack } from "../packages/orchestrator/src/solver/track-walker.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
+import { withHeadlessGame } from "./helpers/live-session.ts";
 
 const ELEM = {
   FLAT: 0,
@@ -46,24 +44,10 @@ function buildPieces(
   }));
 }
 
-test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
-  const config = loadConfig();
-  const testUserDir = path.join(config.rootDir, "run/test-coaster-sim-user");
+test("the native scratch simulator measures a drafted circuit and exports it as .td6", async (t) => {
   const tmpTd6Dir = fs.mkdtempSync(path.join(os.tmpdir(), "neuro-coaster-td6-"));
-  const ipcPort = 19857;
-  const hostPort = 11895;
-
-  const launcher = new OpenRct2Launcher(config);
-  const client = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
-
-  try {
-    launcher.start({
-      headless: true,
-      userDataPath: testUserDir,
-      ipcPort,
-      hostPort,
-    });
-    await client.connect(160);
+  t.after(() => fs.rmSync(tmpTd6Dir, { recursive: true, force: true }));
+  await withHeadlessGame({ userDir: "run/test-coaster-sim-user", ipcPort: 19857, hostPort: 11895 }, async (client) => {
 
     // 1. Capabilities + ride spec
     const caps = await client.coasterCapabilities();
@@ -406,10 +390,5 @@ test("Phase 2 neuroCoaster C++ scratch simulator and .td6 export", async () => {
     const parsed = parseTd6(fs.readFileSync(td6Path), "neuro-test");
     assert.equal(parsed.rideType, chosen.spec.rideType);
     assert.equal(parsed.trackElements.length, closedTrack.length);
-  } finally {
-    client.close();
-    await launcher.stop();
-    fs.rmSync(testUserDir, { recursive: true, force: true });
-    fs.rmSync(tmpTd6Dir, { recursive: true, force: true });
-  }
+  });
 });

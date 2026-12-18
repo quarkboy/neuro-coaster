@@ -11,7 +11,6 @@ import {
   type TileSummary,
 } from "@neuro-coaster/protocol";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { SessionController } from "../packages/orchestrator/src/console/controller.ts";
 import { ConsoleServer } from "../packages/orchestrator/src/console/server.ts";
@@ -27,6 +26,7 @@ import { HeadlessStage, type Stage } from "../packages/orchestrator/src/stage/st
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { makeStubWorld, StubDirectorEngine } from "./helpers/stub-engine.ts";
+import { withHeadlessGame } from "./helpers/live-session.ts";
 
 function makeTile(x: number, y: number, overrides: Partial<TileSummary> = {}): TileSummary {
   return {
@@ -478,23 +478,13 @@ test("multi-agent SessionController + ConsoleServer handles independent toggles,
   }
 });
 
-test("live headless OpenRCT2 plugin tracks multi-client attribution, ride owners, and auto-released reservations", async () => {
-  const config = loadConfig();
-  const launcher = new OpenRct2Launcher(config);
+test("live headless OpenRCT2 plugin tracks multi-client attribution, ride owners, and auto-released reservations", async (t) => {
   const ipcPort = 19869;
-  const hostPort = 11910;
-  const neuro = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
   const evil = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
   const neuroDirtyEvents: Array<Extract<IpcEvent, { event: "map_dirty" }>["payload"]> = [];
 
-  try {
-    launcher.start({
-      headless: true,
-      userDataPath: path.resolve(config.rootDir, "run/test-multiplayer-plugin-user"),
-      ipcPort,
-      hostPort,
-    });
-    await neuro.connect();
+  await withHeadlessGame({ userDir: "run/test-multiplayer-plugin-user", ipcPort, hostPort: 11910 }, async (neuro) => {
+    t.after(() => evil.close());
     await evil.connect();
 
     const ping = await neuro.ping();
@@ -595,11 +585,7 @@ test("live headless OpenRCT2 plugin tracks multi-client attribution, ride owners
     } finally {
       evil2.close();
     }
-  } finally {
-    neuro.close();
-    evil.close();
-    await launcher.stop();
-  }
+  });
 });
 
 test("live Twin-Neuro (Neuro vs. Evil) multi-agent session builds concurrently with distinct ride owners", async () => {

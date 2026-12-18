@@ -1,29 +1,10 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
 import { PROTOCOL_VERSION, decodeMapTiles } from "@neuro-coaster/protocol";
-import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
-import { OpenRct2Launcher } from "../packages/orchestrator/src/bridge/launcher.ts";
-import { loadConfig } from "../packages/orchestrator/src/config.ts";
+import { withHeadlessGame } from "./helpers/live-session.ts";
 
 test("headless OpenRCT2 loads neuro-coaster plugin and handles IPC round-trips", async () => {
-  const config = loadConfig();
-  const testUserDir = path.join(config.rootDir, "run/test-headless-user");
-  const ipcPort = 19853;
-  const hostPort = 11899;
-
-  const launcher = new OpenRct2Launcher(config);
-  const client = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 10_000 });
-
-  try {
-    launcher.start({
-      headless: true,
-      userDataPath: testUserDir,
-      ipcPort,
-      hostPort,
-    });
-    await client.connect();
+  await withHeadlessGame({ userDir: "run/test-headless-user", ipcPort: 19853, hostPort: 11899 }, async (client) => {
 
     const ping = await client.ping();
     assert.equal(ping.protocolVersion, PROTOCOL_VERSION);
@@ -110,9 +91,5 @@ test("headless OpenRCT2 loads neuro-coaster plugin and handles IPC round-trips",
       lines: ["line 1"],
     });
     assert.deepEqual(hud, { applied: false, reason: "headless" });
-  } finally {
-    client.close();
-    await launcher.stop();
-    fs.rmSync(testUserDir, { recursive: true, force: true });
-  }
+  });
 });
