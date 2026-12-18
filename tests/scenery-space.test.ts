@@ -10,6 +10,7 @@ import { validateDecorations } from "../packages/orchestrator/src/director/live/
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const shrub: LoadedObjectSummary = {
   identifier: "custom.bush", type: "small_scenery", name: "Bush", availableToBuild: true,
@@ -99,7 +100,7 @@ test("stack budgets include the base and never buy an incomplete pair", async ()
   assert.deepEqual((await plan(160)).steps.map(s => s.call.args.z), [0, 120]);
 });
 
-test("live stacked landscaping fills four raised corners and removes them without disturbing the base", async () => {
+test("live stacked landscaping fills four raised corners and removes them without disturbing the base", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-scenery-space", ipcPort: 19776, hostPort: 11776 }, async ({ session }) => {
     const { engine, world } = session;
     const view = await engine.refreshWorld();

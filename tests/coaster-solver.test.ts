@@ -32,6 +32,7 @@ import { makeGrid, makeOfflineSegments as makeBasicSegments } from "./helpers/of
 import { DraftOptions, zToFeet } from "../packages/orchestrator/src/coaster/draft-options.ts";
 import { stationHistory, appendSection } from "../packages/orchestrator/src/coaster/draft-history.ts";
 import { withHeadlessGame } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const E = TrackElemType;
 
@@ -362,7 +363,7 @@ test("diagnostics and applyCoasterFix diagnose stalls, high lateral G, overspeed
   assert.equal(afterBank.sections[4]!.pieces[0]!.type, E.RIGHT_BANK_TO_FLAT);
 });
 
-test("Live headless integration: A* closes drafted coaster for authentic ratings, and fixes resolve stall & high lateral G", async () => {
+test("Live headless integration: A* closes drafted coaster for authentic ratings, and fixes resolve stall & high lateral G", needsGame(), async () => {
   await withHeadlessGame({ userDir: "run/test-coaster-solver-user", ipcPort: 19858, hostPort: 11894 }, async (client) => {
 
     const [rideObjects, segments] = await Promise.all([

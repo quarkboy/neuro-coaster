@@ -15,6 +15,7 @@ import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/worl
 import { advanceHead } from "../packages/orchestrator/src/solver/track-walker.ts";
 import { buildOccupiedSpans, isTrackFootprintClear } from "../packages/orchestrator/src/coaster/catalog.ts";
 import { makeGrid, makeOfflineSegments } from "./helpers/offline-world.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 function setTile(grid: TileGrid, x: number, y: number, patch: Partial<TileSummary>): void {
   const t = grid.get(x, y);
@@ -523,7 +524,7 @@ test("legacy TD6 aliases depend on ride family", () => {
   assert.equal(td6TrackType(252, 54), 252);
 });
 
-test("scanTd6Directory parses real RCT2 .td6 coaster designs cleanly", () => {
+test("scanTd6Directory parses real RCT2 .td6 coaster designs cleanly", needsGame(), () => {
   const config = loadConfig();
   const tracksDir = path.join(config.rct2DataPath, "Tracks");
   const designs = scanTd6Directory(tracksDir);

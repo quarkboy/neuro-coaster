@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { RideMode, RideType, TrackElemType as E, TrackPlaceFlag } from "@neuro-coaster/protocol";
@@ -20,11 +19,12 @@ import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { startDraft } from "./helpers/coaster-drafts.ts";
 import { withHeadlessGame } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const withEngine = (scenarioPath: string, run: (client: IpcClient) => Promise<void>) =>
   withHeadlessGame({ userDir: "run/test-compatibility", ipcPort: 19882, hostPort: 11882, scenarioPath }, run);
 
-test("native coaster capabilities, compound track, lifts and returning shuttles", async (t) => {
+test("native coaster capabilities, compound track, lifts and returning shuttles", needsGame(), async (t) => {
   await withEngine(loadConfig().defaultScenario, async (client) => {
     const segmentsByType = new Map((await client.getTrackSegments()).map((s) => [s.type, s]));
     const objects = (await client.getObjects("ride")).objects;
@@ -143,9 +143,10 @@ test("native coaster capabilities, compound track, lifts and returning shuttles"
   });
 });
 
-test("a deliberate holding-brake stop releases before the vertical plunge", async (t) => {
-  const scenario = path.join(loadConfig().rct2DataPath, "Scenarios", "Extreme Heights.SC6");
-  if (!fs.existsSync(scenario)) return t.skip("Extreme Heights is unavailable");
+const extremeHeights = path.join(loadConfig().rct2DataPath, "Scenarios", "Extreme Heights.SC6");
+
+test("a deliberate holding-brake stop releases before the vertical plunge", needsGame(extremeHeights), async () => {
+  const scenario = extremeHeights;
   await withEngine(scenario, async (client) => {
     const segments = new Map((await client.getTrackSegments()).map((s) => [s.type, s]));
     const rideType = 44;
@@ -166,9 +167,8 @@ test("a deliberate holding-brake stop releases before the vertical plunge", asyn
   });
 });
 
-test("Extreme Heights builds both launch towers and a Heartline transfer circuit", async t => {
-  const scenario = path.join(loadConfig().rct2DataPath, "Scenarios", "Extreme Heights.SC6");
-  if (!fs.existsSync(scenario)) return t.skip("Extreme Heights is unavailable");
+test("Extreme Heights builds both launch towers and a Heartline transfer circuit", needsGame(extremeHeights), async t => {
+  const scenario = extremeHeights;
   await withEngine(scenario, async client => {
     const segmentsByType = new Map((await client.getTrackSegments()).map(s => [s.type, s]));
     const objects = (await client.getObjects("ride")).objects;

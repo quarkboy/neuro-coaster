@@ -49,7 +49,7 @@ export function coasterObjects(research: ResearchSummary) {
   return new Map(research.inventedRides.filter(r => r.category === "rollercoaster").map(r => [r.objectIndex, r.name]));
 }
 
-export function coasterEntries(world: DirectorWorldView) {
+function coasterEntries(world: DirectorWorldView) {
   const goal = coasterGoal(world.snapshot);
   if (!goal) return [];
   const entries = coasterObjects(world.research);

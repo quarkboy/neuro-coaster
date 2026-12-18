@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { getStableActions } from "../packages/orchestrator/src/director/schemas.ts";
 import { removalOrigin, trackRemoveCall } from "../packages/orchestrator/src/solver/track-steps.ts";
 
@@ -9,6 +8,7 @@ import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { challenge, ledger, pace } from "../packages/orchestrator/src/director/scenario.ts";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import path from "node:path";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("Monthly targets distinguish ticket revenue and shop net, including negative stock entries", () => {
   const {snapshot:s} = makeStubWorld();
@@ -38,7 +38,7 @@ test("Long coaster checklist counts equal thresholds once per vehicle", () => {
   assert.match(rows[4],/low excitement/);
 });
 
-test("Factory Capers can open via SDK and respects the operator switch", async () => {
+test("Factory Capers can open via SDK and respects the operator switch", needsGame(), async () => {
   await withLiveDirector({userDir:"run/gate-test",ipcPort:23761,hostPort:23762,
     scenarioPath:path.join(loadConfig().rct2DataPath,"Scenarios","Factory Capers.SC6")},async ({session,srv})=>{
     assert.equal((await session.ipc.getSnapshot()).parkOpen,false);
@@ -63,9 +63,7 @@ test("Undo uses the sequence zero base height on descending track", () => {
 
 for (const [i, name] of ["Lucky Lake","Rainbow Summit","Electric Fields","Bumbly Bazaar","Infernal Views","Dark Age - Robin Hood","Dark Age - Castle"].entries()) {
   const scenarioPath = path.join(loadConfig().rct2DataPath, "Scenarios", name + ".SC6");
-  test(name + " reports scenario rules and supports the appropriate actions", {
-    skip: name.startsWith("Dark Age") && !existsSync(scenarioPath) && "Time Twister unavailable",
-  }, async () => {
+  test(name + " reports scenario rules and supports the appropriate actions", needsGame(name.startsWith("Dark Age") ? scenarioPath : undefined), async () => {
     await withLiveDirector({userDir:"run/scenario-test-"+i,ipcPort:13630+2*i,hostPort:13631+2*i,
       scenarioPath},async ({session,srv})=>{
       const s = await session.ipc.getSnapshot();

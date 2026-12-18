@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { existsSync } from "node:fs";
 import { resolveFootpathStyle } from "../packages/orchestrator/src/director/live/footpath-style.ts";
 import { encodeMapTiles } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
@@ -14,6 +13,7 @@ import { surveyLand } from "../packages/orchestrator/src/director/live/land.ts";
 import { makeGrid } from "./helpers/offline-world.ts";
 import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const style = { surfaceObject: 0, railingsObject: 0, isLegacyPathObject: false };
 
@@ -80,7 +80,7 @@ test("a path expansion bridges a public path and returns to owned dry land", () 
   assert.ok([...planPathExpansions(grid,style)].every(p => !p.plan.footprint.some(t => t.x === 4)));
 });
 
-test("Dusty Greens SDK survey, cancellation, cap, purchase and stale quote", async () => {
+test("Dusty Greens SDK survey, cancellation, cap, purchase and stale quote", needsGame(), async () => {
   await withLiveDirector({ userDir:"run/test-land",ipcPort:16670,hostPort:16671,
     scenarioPath:path.join(loadConfig().rct2DataPath,"Scenarios","Dusty Greens.SC6") }, async ({session,srv}) => {
     const {engine,world} = session;
@@ -107,9 +107,7 @@ for (const [i, name] of ["Lucky Lake", "Rainbow Summit", "South America - Inca L
   "Asia - Japanese Coastal Reclaim", "North America - Grand Canyon", "South America - Rain Forest Plateau",
   "Prehistoric - After the Asteroid"].entries()) {
   const scenarioPath = path.join(loadConfig().rct2DataPath, "Scenarios", name + ".SC6");
-  test(name + " builds a connected path extension and opens a ride", {
-    skip: i >= 2 && !existsSync(scenarioPath) && (i === 6 ? "Time Twister unavailable" : "Wacky Worlds unavailable"),
-  }, async () => {
+  test(name + " builds a connected path extension and opens a ride", needsGame(i >= 2 ? scenarioPath : undefined), async () => {
     await withLiveDirector({ userDir: "run/test-spatial-" + i, ipcPort: 16868 + i*2, hostPort: 16869 + i*2,
       scenarioPath }, async ({session}) => {
       const {engine, world, ipc} = session;

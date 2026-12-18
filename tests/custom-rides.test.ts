@@ -1,9 +1,9 @@
 import { designHelp, designRide } from "../packages/orchestrator/src/solver/ride-design.ts";
 import { layoutTd6 } from "../packages/orchestrator/src/solver/td6-placement.ts";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { needsGame } from "./helpers/needs-game.ts";
 import { RideType, TrackElemType as E, dirDelta } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { LiveDirectorEngine } from "../packages/orchestrator/src/director/live-engine.ts";
@@ -39,10 +39,9 @@ for (const [scenario, rideTypes] of [
   ["Alpine Adventures", [RideType.BOAT_HIRE]],
   ["Crazy Castle", [RideType.BOAT_HIRE]],
 ] as const) {
-  test(`custom_ride builds and opens generated layouts in ${scenario}`, async (t) => {
+  const scenarioPath = path.join(loadConfig().rct2DataPath, "Scenarios", scenario + ".SC6");
+  test(`custom_ride builds and opens generated layouts in ${scenario}`, needsGame(scenarioPath), async (t) => {
     const config = loadConfig();
-    const scenarioPath = path.join(config.rct2DataPath, "Scenarios", scenario + ".SC6");
-    if (!fs.existsSync(scenarioPath)) return t.skip("Scenario unavailable");
     await withHeadlessGame({ userDir: "run/test-custom-rides", ipcPort: 19884, hostPort: 11884, scenarioPath }, async (client) => {
       const world = new WorldModel(client);
       t.after(() => world.dispose());
@@ -115,10 +114,10 @@ test("the 23 tracked non-coasters have presets and ride-specific palettes", () =
   assert.throws(() => designRide(RideType.MAZE, "@E", [], new Map()), /existing maze cell/);
 });
 
-test("authored designs build through the live menu, including a second station and a covered drop", async (t) => {
+const sixFlags = path.join(loadConfig().rct2DataPath, "Scenarios", "Build your own Six Flags Park.SC6");
+test("authored designs build through the live menu, including a second station and a covered drop", needsGame(sixFlags), async (t) => {
   const config = loadConfig();
-  const scenarioPath = path.join(config.rct2DataPath, "Scenarios", "Build your own Six Flags Park.SC6");
-  if (!fs.existsSync(scenarioPath)) return t.skip("Scenario unavailable");
+  const scenarioPath = sixFlags;
   await withHeadlessGame({ userDir: "run/test-custom-designs", ipcPort: 19884, hostPort: 11884, scenarioPath }, async (client) => {
     const world = new WorldModel(client);
     t.after(() => world.dispose());

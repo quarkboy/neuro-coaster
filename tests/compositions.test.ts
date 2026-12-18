@@ -6,6 +6,7 @@ import { makeParkGrid } from "./helpers/offline-world.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { planDecorateArea } from "../packages/orchestrator/src/solver/scenery.ts";
 import { validateDecorations } from "../packages/orchestrator/src/director/live/decoration-budget.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("a plaza shares one quote, tile reservations and density limit across categories", async () => {
   const grid = makeParkGrid(32,32);
@@ -39,7 +40,7 @@ test("a plaza shares one quote, tile reservations and density limit across categ
   }
 });
 
-test("live compositions label only signs, keep paths open and clean up every category", async () => {
+test("live compositions label only signs, keep paths open and clean up every category", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-compositions", ipcPort: 19780, hostPort: 11780 }, async ({ session }) => {
     const { engine, world } = session;
     const view = await engine.refreshWorld();

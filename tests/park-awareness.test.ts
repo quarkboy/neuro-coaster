@@ -10,6 +10,7 @@ import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { makeStubWorld, StubDirectorEngine } from "./helpers/stub-engine.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("remote bundle starts only after day, breakdown and crash hooks are available", () => {
   const source = fs.readFileSync("dist/plugin/neuro-coaster.js", "utf8");
@@ -119,7 +120,7 @@ test("a falling rating warns before failure and offers inspection even above 450
   }
 });
 
-test("pinned OpenRCT2 delivers each day and refreshes the SDK brief", async () => {
+test("pinned OpenRCT2 delivers each day and refreshes the SDK brief", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-awareness", ipcPort: 19881, hostPort: 11881,
     scenarioPath: path.resolve("vendor/rct2/Scenarios/Crazy Castle.SC6") }, async ({ session, srv }) => {
     const days: number[] = [];

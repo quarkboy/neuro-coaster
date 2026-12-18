@@ -347,8 +347,10 @@ See [portable builds](portable-builds.md) for platform-specific pins and smoke t
 |---|---|
 | `npm run check:docs` | Local links, headings, SDK actions and top-level arguments, IPC rows, protocol version and generated control audit. |
 | `npm run audit:source` | Reports the largest modules and functions and exact duplicate bodies for review. |
+| `npm run audit:exports` | Fails when a package exports a function, class, constant or enum that no other file uses. |
 | `npm run check` | Both TypeScript projects compile. |
 | `npm test` | All suites, offline and live. Runs two test files concurrently to limit simultaneous game processes. |
+| `npm run test:offline` | The same files with every test marked `needsGame()` skipped. Needs no game files, and is what CI runs. |
 | `npm run build:plugin` | The plugin bundles. Required before live tests after plugin or protocol edits. |
 | `npm run doctor` | Binaries, data, plugin bundle, patch freshness, and a live ping. |
 | `npm run bench` | Five-day headless `MockDirector` run with a scorecard. |
@@ -360,7 +362,7 @@ Test layers:
 - **Director tests** include `director-lifecycle.test.ts` for queue recovery and modal cleanup. Integration tests use `tests/helpers/stub-engine.ts` and `mock-neuro-server.ts` to check registration, mode rules and argument handling.
 - **Fake-game tests** use `tests/helpers/fake-game.ts`, an in-memory plugin stand-in.
 - **Shared fixtures:** `tests/helpers/offline-world.ts` (flat grids, basic track segments, a plain coaster spec), `menu.ts` (`parseOptions` for numbered choices in a state text) and `live-session.ts` (`withLiveDirector`, which launches a headless game with the director on a mock Neuro server and closes both, and `withHeadlessGame`, which launches one with only an IPC client). `tunnel-site.ts` prepares the same ridge for graphical and headless crossings. A new live test needs its own user folder and ports.
-- **Live tests** launch headless OpenRCT2 on multiple scenarios, through `createSession()` or with a bare IPC client. They are part of `npm test`, so the suite needs the game and its data in place (`npm run doctor` checks both).
+- **Live tests** launch headless OpenRCT2 on multiple scenarios, through `createSession()` or with a bare IPC client. They are part of `npm test`, so the suite needs the game and its data in place (`npm run doctor` checks both). Each one passes `needsGame()` from `tests/helpers/needs-game.ts` as its test options, which is how `npm run test:offline` knows to skip it. Pass an expansion scenario's path to also skip the test where that pack is not installed.
 
 By area: `landscaping.test.ts` covers furnishing, scenery and terraforming; `transport-and-dueling.test.ts` covers transport, attractors and dueling; `color-themes.test.ts` covers colour themes; `coaster-draft.test.ts` covers the draft on a stage and its failure handling; `layering.test.ts` and `wording.test.ts` hold the two conventions in §6.
 

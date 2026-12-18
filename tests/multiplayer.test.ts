@@ -27,6 +27,7 @@ import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { makeStubWorld, StubDirectorEngine } from "./helpers/stub-engine.ts";
 import { withHeadlessGame } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 function makeTile(x: number, y: number, overrides: Partial<TileSummary> = {}): TileSummary {
   return {
@@ -478,7 +479,7 @@ test("multi-agent SessionController + ConsoleServer handles independent toggles,
   }
 });
 
-test("live headless OpenRCT2 plugin tracks multi-client attribution, ride owners, and auto-released reservations", async (t) => {
+test("live headless OpenRCT2 plugin tracks multi-client attribution, ride owners, and auto-released reservations", needsGame(), async (t) => {
   const ipcPort = 19869;
   const evil = new IpcClient({ host: "127.0.0.1", port: ipcPort, requestTimeoutMs: 15_000 });
   const neuroDirtyEvents: Array<Extract<IpcEvent, { event: "map_dirty" }>["payload"]> = [];
@@ -588,7 +589,7 @@ test("live headless OpenRCT2 plugin tracks multi-client attribution, ride owners
   });
 });
 
-test("live Twin-Neuro (Neuro vs. Evil) multi-agent session builds concurrently with distinct ride owners", async () => {
+test("live Twin-Neuro (Neuro vs. Evil) multi-agent session builds concurrently with distinct ride owners", needsGame(), async () => {
   const neuroMock = new MockDirector({ port: 0, thinkMs: 50, stepIntervalMs: 120, loop: true });
   const evilMock = new MockDirector({ port: 0, thinkMs: 70, stepIntervalMs: 150, loop: true });
   await Promise.all([neuroMock.start(), evilMock.start()]);

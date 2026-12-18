@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { RideType } from "@neuro-coaster/protocol";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
-test("Neuro places live ride pieces, rejects stale and illegal edits, undoes and scraps or opens", async () => {
+test("Neuro places live ride pieces, rejects stale and illegal edits, undoes and scraps or opens", needsGame(), async () => {
   await withLiveDirector({
     userDir: "run/test-ride-draft", ipcPort: 19968, hostPort: 11968,
     settings: { autoPauseOnModal: true },

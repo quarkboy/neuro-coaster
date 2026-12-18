@@ -6,6 +6,7 @@ import { makeParkGrid } from "./helpers/offline-world.ts";
 import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { planDecorateArea, sceneryMenu } from "../packages/orchestrator/src/solver/scenery.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 function fixture() {
   const grid = makeParkGrid(32, 32);
@@ -64,7 +65,7 @@ test("lilies stay off dry ground unless deliberately selected, stacks prefer sol
   assert.deepEqual(picks(plan).slice(0, 2), [3, 4]);
 });
 
-test("SDK scenery search returns a usable identifier and reports the actual purchase", async () => {
+test("SDK scenery search returns a usable identifier and reports the actual purchase", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-creative", ipcPort: 19868, hostPort: 11868,
     scenarioPath: path.resolve("vendor/rct2/Scenarios/Bumbly Bazaar.SC6") }, async ({ srv }) => {
     const report = async (id: string, action: string, args: Record<string, unknown>, match: string) => {

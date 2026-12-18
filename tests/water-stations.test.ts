@@ -11,6 +11,7 @@ import { rideAccess } from "../packages/orchestrator/src/solver/ride-operations.
 import { planFlatRideOrStallAtSite } from "../packages/orchestrator/src/solver/flat-rides.ts";
 import { makeOfflineSegments, makeOfflineSpec, makeParkGrid } from "./helpers/offline-world.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("deep water supports a connected station but never substitutes for ground under track supports", () => {
   const grid = makeParkGrid();
@@ -45,7 +46,7 @@ test("deep water supports a connected station but never substitutes for ground u
   }
 });
 
-test("Lucky Lake opens a custom Mouse Cars coaster with station, huts and access over water", async () => {
+test("Lucky Lake opens a custom Mouse Cars coaster with station, huts and access over water", needsGame(), async () => {
   await withLiveDirector({
     userDir: "run/test-water-station", ipcPort: 18341, hostPort: 18342,
     scenarioPath: path.join(loadConfig().rct2DataPath, "Scenarios", "Lucky Lake.SC6"),
@@ -120,7 +121,7 @@ const lakeBuilds = [
 ] as const;
 
 for (const [index, builds] of lakeBuilds.entries()) {
-  test("Lucky Lake opens accessible water builds for " + builds.map(b => b[1]).join(", "), async () => {
+  test("Lucky Lake opens accessible water builds for " + builds.map(b => b[1]).join(", "), needsGame(), async () => {
     await withLiveDirector({
       userDir: "run/test-lake-builds-" + index, ipcPort: 18631 + index, hostPort: 18732 + index,
       scenarioPath: path.join(loadConfig().rct2DataPath, "Scenarios", "Lucky Lake.SC6"),

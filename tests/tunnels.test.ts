@@ -20,6 +20,7 @@ import { advanceHead } from "../packages/orchestrator/src/solver/track-walker.ts
 import { tunnelCandidates, tunnelDescription } from "../packages/orchestrator/src/coaster/tunnels.ts";
 import { isTrackFootprintClear, buildOccupiedSpans, getSupportedMacroElements } from "../packages/orchestrator/src/coaster/catalog.ts";
 import { findReturnToStationPath, canCloseCircuit } from "../packages/orchestrator/src/coaster/router.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("full cover, lakebeds, blocked portals and multi-tile elements", () => {
   const grid = makeGrid(8, 8, 112);
@@ -165,7 +166,7 @@ test("both queue and exit use a buried ramp and respect reserved track", () => {
   }
 });
 
-test("OpenRCT2 builds an actual buried coaster return, walkway and queue beneath a lakebed and elevated path", async () => {
+test("OpenRCT2 builds an actual buried coaster return, walkway and queue beneath a lakebed and elevated path", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-tunnels", ipcPort: 14662, hostPort: 14663 }, async ({ session }) => {
     const client = session.ipc;
     const { x, y, z, read, apply } = await prepareTunnelSite(client);
@@ -284,7 +285,7 @@ test("station menus balance open ground and reachable tunnels and drop stale hin
   assert.deepEqual(scan(true), scan(false));
 });
 
-test("OpenRCT2 builds the tunnel opening advertised by the station menu", async () => {
+test("OpenRCT2 builds the tunnel opening advertised by the station menu", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-tunnel-site", ipcPort: 15662, hostPort: 15663 }, async ({ session }) => {
     const client = session.ipc;
     const getGrid = async () => TileGrid.fromMapResult(await client.getMapTiles());

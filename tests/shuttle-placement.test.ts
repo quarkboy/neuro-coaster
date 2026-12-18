@@ -4,8 +4,9 @@ import test from "node:test";
 import { RideMode, RideModifyType } from "@neuro-coaster/protocol";
 import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
-test("Infernal Views opens Cobra as a shuttle and attributes demolition to its agent", async () => {
+test("Infernal Views opens Cobra as a shuttle and attributes demolition to its agent", needsGame(), async () => {
   await withLiveDirector({
     userDir: "run/test-infernal-cobra", ipcPort: 19577, hostPort: 12142,
     scenarioPath: path.join(loadConfig().rct2DataPath, "Scenarios", "Infernal Views.SC6"),
@@ -52,7 +53,7 @@ test("Infernal Views opens Cobra as a shuttle and attributes demolition to its a
   });
 });
 
-test("Mutant Mouse loads above its exit with the correct spinning cars", async () => {
+test("Mutant Mouse loads above its exit with the correct spinning cars", needsGame(), async () => {
   await withLiveDirector({
     userDir: "run/test-mutant-mouse", ipcPort: 19329, hostPort: 11845,
     scenarioPath: path.join(loadConfig().rct2DataPath, "Scenarios", "Build your own Six Flags Park.SC6"),

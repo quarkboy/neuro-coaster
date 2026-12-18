@@ -7,6 +7,7 @@ import { guestEdgeOpen } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { ParkWork, WorkStopped } from "../packages/orchestrator/src/director/live/work.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 function midway() {
   const grid = makeParkGrid(32, 32);
@@ -91,7 +92,7 @@ test("work stops at a checkpoint and preserves external speed changes", async ()
   assert.equal(speed, 2);
 });
 
-test("Crazy Castle closes and reopens a multi-entry loop through the SDK with matching cleaning coverage", async () => {
+test("Crazy Castle closes and reopens a multi-entry loop through the SDK with matching cleaning coverage", needsGame(), async () => {
   await withLiveDirector(
     { userDir: "run/test-path-access", ipcPort: 21634, hostPort: 11634 },
     async ({ session, srv }) => {

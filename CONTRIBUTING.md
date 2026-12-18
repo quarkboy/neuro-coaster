@@ -8,12 +8,13 @@ Use Linux and Node.js 24 for the same environment as CI. Open a branch from `mas
 npm ci
 npm run check:docs
 npm run audit:source
+npm run audit:exports
 node_modules/.bin/tsc -p tsconfig.json
 npm run build:plugin
 npm run test:offline
 ```
 
-The [CI workflow](.github/workflows/ci.yml) also downloads the pinned OpenRCT2 scripting declarations for the plugin type check, scans Git history with Gitleaks and checks dependencies with npm audit. Update the declaration checksum alongside an OpenRCT2 version change. Keep tests that rely on game assets out of the offline suite.
+The [CI workflow](.github/workflows/ci.yml) also downloads the pinned OpenRCT2 scripting declarations for the plugin type check, scans Git history with Gitleaks and checks dependencies with npm audit. Update the declaration checksum alongside an OpenRCT2 version change. The offline suite runs every test file and skips the tests marked with `needsGame()` from `tests/helpers/needs-game.ts`. Give that marker to any test that starts OpenRCT2 or reads the licensed game files. A test that needs the game without the marker fails in CI.
 
 ## Gameplay changes
 

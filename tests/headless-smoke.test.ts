@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PROTOCOL_VERSION, decodeMapTiles } from "@neuro-coaster/protocol";
 import { withHeadlessGame } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
-test("headless OpenRCT2 loads neuro-coaster plugin and handles IPC round-trips", async () => {
+test("headless OpenRCT2 loads neuro-coaster plugin and handles IPC round-trips", needsGame(), async () => {
   await withHeadlessGame({ userDir: "run/test-headless-user", ipcPort: 19853, hostPort: 11899 }, async (client) => {
 
     const ping = await client.ping();

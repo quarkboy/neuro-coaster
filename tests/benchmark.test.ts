@@ -8,6 +8,7 @@ import type { DirectorWorldView } from "../packages/orchestrator/src/world/world
 import type { BuildCategory } from "../packages/orchestrator/src/director/schemas.ts";
 import { NeuroClient } from "../packages/orchestrator/src/neuro/client.ts";
 import { StubDirectorEngine, stubProposal } from "./helpers/stub-engine.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 function makeBenchWorld(): DirectorWorldView {
   return {
@@ -156,7 +157,7 @@ test("MockDirector with loop=true continues emitting valid actions beyond initia
   }
 });
 
-test("Headless Crazy Castle benchmark meets scorecard checks with zero rejected actions", async () => {
+test("Headless Crazy Castle benchmark meets scorecard checks with zero rejected actions", needsGame(), async () => {
   const scorecard = await runBenchmark({
     targetDays: 4,
     maxWallMs: 40_000,

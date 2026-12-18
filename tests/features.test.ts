@@ -7,6 +7,7 @@ import { cleaningGraph } from "../packages/orchestrator/src/world/handyman.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const statue: LoadedObjectSummary = { type: "large_scenery", name: "Statue", index: 1, identifier: "custom.statue",
   price: 100, flags: 1, availableToBuild: true, isSign: false,
@@ -54,7 +55,7 @@ test("banners require connected path edges and leave no-entry signs alone", () =
   assert.equal(plan({ ...job, mode: "restyle", signText: "Open" }).steps.length, 0);
 });
 
-test("live landmarks, freestanding signs, scrolling walls and path banners preserve the park", async () => {
+test("live landmarks, freestanding signs, scrolling walls and path banners preserve the park", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-features", ipcPort: 19779, hostPort: 11779 }, async ({ session }) => {
     const { engine, world, ipc } = session;
     const view = await engine.refreshWorld();

@@ -38,6 +38,7 @@ import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { StubDirectorEngine, makeStubWorld } from "./helpers/stub-engine.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const SAMPLE_ADDITIONS: LoadedObjectSummary[] = [
   { type: "footpath_addition", index: 0, identifier: "rct2.footpath_item.bench1", name: "Wood Bench" },
@@ -560,7 +561,7 @@ test("decoration preserves reservations, path extensions and a flat building sit
   assert.equal(sceneryContext(grid, world).inspect(grid.get(9, 11)!).visible, 0);
 });
 
-test("live decoration can repaint, replace and remove its own props and refuses stale edits", async () => {
+test("live decoration can repaint, replace and remove its own props and refuses stale edits", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-decor-edits", ipcPort: 19877, hostPort: 11947 }, async ({ session }) => {
     const { engine, world, ipc } = session;
     const before = await world.getGrid();
@@ -870,7 +871,7 @@ test("ParkDirector registers furnish_area, decorate_area, terraform_zone cleanly
   }
 });
 
-test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone execute cleanly on Crazy Castle", async () => {
+test("Live headless OpenRCT2 furnish_area, decorate_area, and terraform_zone execute cleanly on Crazy Castle", needsGame(), async () => {
   const game = {
     userDir: "run/test-landscaping-user",
     ipcPort: 19862,

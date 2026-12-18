@@ -37,6 +37,7 @@ import { withLiveDirector } from "./helpers/live-session.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { StubDirectorEngine, makeRainWorld, makeStubWorld } from "./helpers/stub-engine.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("ParkDirector registers PARK_DIRECTOR, enforces chaos toggle, and executes inspect_park", async () => {
   const srv = await MockNeuroServer.start();
@@ -208,7 +209,7 @@ test("ParkDirector triggers crisis actions/force on rain and falls back cleanly 
   }
 });
 
-test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a ride and hire staff", async () => {
+test("E2E live Crazy Castle: mock Neuro WS server drives ParkDirector to build a ride and hire staff", needsGame(), async () => {
   const game = {
     userDir: "run/test-director-e2e",
     ipcPort: 19855,

@@ -2,7 +2,6 @@ import { plantEdits, plantFreeGrid, neededPlants } from "../packages/orchestrato
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { existsSync } from "node:fs";
 import { RideType, type EngineActionCall, type RideSummary } from "@neuro-coaster/protocol";
 import type { LiveContext } from "../packages/orchestrator/src/director/live/context.ts";
 import { manageStaff } from "../packages/orchestrator/src/director/live/management.ts";
@@ -14,6 +13,7 @@ import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { makeGrid } from "./helpers/offline-world.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 function fixture() {
   const grid = makeGrid(10, 7);
@@ -158,9 +158,7 @@ const scenario = (file: string) => path.join(loadConfig().rct2DataPath, "Scenari
 const ashes = scenario("Europe - Renovation");
 test(
   "From the Ashes reconnects existing paths, refurbishes and reopens without demolition",
-  {
-    skip: !existsSync(ashes) && "Wacky Worlds unavailable",
-  },
+  needsGame(ashes),
   async () => {
     await withLiveDirector(
       { userDir: "run/test-operations", ipcPort: 17482, hostPort: 17483, scenarioPath: ashes },
@@ -214,7 +212,7 @@ test(
   },
 );
 
-test("Magic Mountain extends an inherited queue and keeps the exit connected", async () => {
+test("Magic Mountain extends an inherited queue and keeps the exit connected", needsGame(), async () => {
   await withLiveDirector(
     {
       userDir: "run/test-queue-retrofit",

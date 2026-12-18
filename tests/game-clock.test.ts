@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PauseReminders } from "../packages/orchestrator/src/director/clock.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("pause reminders use real time, defer during decisions, cap at ten minutes and reset", () => {
   const reminders = new PauseReminders();
@@ -18,7 +19,7 @@ test("pause reminders use real time, defer during decisions, cap at ten minutes 
   assert.equal(reminders.observe(true, true, now + 30000), true);
 });
 
-test("live SDK simulation multipliers match the OpenRCT2 clock, including pause and resume", async () => {
+test("live SDK simulation multipliers match the OpenRCT2 clock, including pause and resume", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-game-clock", ipcPort: 18743, hostPort: 18744 }, async ({ session, srv }) => {
     let seq = 0;
     for (const [multiplier, level] of [[2,2],[4,3],[8,4],[0,4],[1,1]]) {

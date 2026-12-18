@@ -39,5 +39,6 @@ jobs:
       - run: npm run check
       - run: npm run check:docs
       - run: npm run audit:source
+      - run: npm run audit:exports
       - run: npm run build:plugin
       - run: npm run test:offline

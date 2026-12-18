@@ -14,6 +14,7 @@ import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { parseOptions } from "./helpers/menu.ts";
 import { StubDirectorEngine } from "./helpers/stub-engine.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/fix/finish/scrap, and reconnects with only builder tools", async () => {
   const srv = await MockNeuroServer.start();
@@ -206,7 +207,7 @@ test("ParkDirector manages COASTER_BUILDER lifecycle, step_id guards, undo/tune/
   }
 });
 
-test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, and exports a custom coaster", async () => {
+test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, and exports a custom coaster", needsGame(), async () => {
   const config = loadConfig();
   const testUserDir = path.join(config.rootDir, "run/test-coaster-builder-user");
   const tracksOutDir = path.join(testUserDir, "track");
@@ -499,7 +500,7 @@ test("Live headless OpenRCT2 E2E COASTER_BUILDER builds, closes, tunes, opens, a
   });
 });
 
-test("MockDirector coaster_demo playbook builds, closes, and opens a custom roller coaster on Crazy Castle", async () => {
+test("MockDirector coaster_demo playbook builds, closes, and opens a custom roller coaster on Crazy Castle", needsGame(), async () => {
   const config = loadConfig();
   const mock = new MockDirector({
     port: 0,

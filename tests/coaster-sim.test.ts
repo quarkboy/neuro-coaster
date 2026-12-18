@@ -8,6 +8,7 @@ import { parseTd6 } from "../packages/orchestrator/src/solver/td6.ts";
 import { walkTrack } from "../packages/orchestrator/src/solver/track-walker.ts";
 import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { withHeadlessGame } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const ELEM = {
   FLAT: 0,
@@ -44,7 +45,7 @@ function buildPieces(
   }));
 }
 
-test("the native scratch simulator measures a drafted circuit and exports it as .td6", async (t) => {
+test("the native scratch simulator measures a drafted circuit and exports it as .td6", needsGame(), async (t) => {
   const tmpTd6Dir = fs.mkdtempSync(path.join(os.tmpdir(), "neuro-coaster-td6-"));
   t.after(() => fs.rmSync(tmpTd6Dir, { recursive: true, force: true }));
   await withHeadlessGame({ userDir: "run/test-coaster-sim-user", ipcPort: 19857, hostPort: 11895 }, async (client) => {

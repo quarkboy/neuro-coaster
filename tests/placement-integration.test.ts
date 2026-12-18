@@ -16,6 +16,7 @@ import { TileGrid } from "../packages/orchestrator/src/world/tile-grid.ts";
 import { WorldModel } from "../packages/orchestrator/src/world/world-model.ts";
 import { computeStaffPatrolAssignments } from "../packages/orchestrator/src/world/zones.ts";
 import { withHeadlessGame } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 /** Sites best-first, each as a ready-to-run plan carrying the custom name. */
 function* named(sites: Iterable<{ plan: BuildPlan }>, name: string): Generator<BuildPlan> {
@@ -34,7 +35,7 @@ async function buildFirstViable(client: IpcClient, plans: Iterable<BuildPlan>, s
   return last ?? { ok: false, cost: 0, queueTiles: 0, exitTiles: 0, error: "No buildable site found." };
 }
 
-test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster with connected paths", async () => {
+test("headless Crazy Castle integration places stall, flat ride, and TD6 coaster with connected paths", needsGame(), async () => {
   await withHeadlessGame({ userDir: "run/test-placement-user", ipcPort: 19854, hostPort: 11900 }, async (client, config) => {
 
     // The map cache under test: kept current from the plugin's dirty events, never force-reloaded here.

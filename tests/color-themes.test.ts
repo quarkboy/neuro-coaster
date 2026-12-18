@@ -20,6 +20,7 @@ import { withLiveDirector } from "./helpers/live-session.ts";
 import { parseOptions } from "./helpers/menu.ts";
 import { MockNeuroServer } from "./helpers/mock-neuro-server.ts";
 import { StubDirectorEngine, makeStubCoasterDraft } from "./helpers/stub-engine.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("color themes resolve valid palettes, build appearance calls, and inject before open in BuildPlan", () => {
   const neon = resolveColorTheme("neon", "any");
@@ -174,7 +175,7 @@ test("ParkDirector forwards color_theme on choose_site and finish_coaster with o
   }
 });
 
-test("Live headless OpenRCT2 applies color_theme palettes on flat rides and custom coasters", async () => {
+test("Live headless OpenRCT2 applies color_theme palettes on flat rides and custom coasters", needsGame(), async () => {
   const game = {
     userDir: "run/test-color-themes-user",
     ipcPort: 19864,

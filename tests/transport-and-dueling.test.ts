@@ -48,6 +48,7 @@ import path from "node:path";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { parseOptions } from "./helpers/menu.ts";
 import { makeOfflineSegments, makeOfflineSpec, makeParkGrid } from "./helpers/offline-world.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const E = TrackElemType;
 
@@ -411,7 +412,7 @@ test("dueling helpers order tracks, place outer-hut parallel stations, and time 
   assert.equal(crowded!.openBuildTiles, openBuildTiles - 3);
 });
 
-test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel dueling coasters", async () => {
+test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel dueling coasters", needsGame(), async () => {
   const game = {
     userDir: "run/test-transport-user",
     ipcPort: 19863,
@@ -550,7 +551,7 @@ test("Live headless OpenRCT2 builds 2-station Monorail and synchronized parallel
   });
 });
 
-test("Live headless OpenRCT2 refuses a transport route or coaster station whose site was built on after the menu opened", async () => {
+test("Live headless OpenRCT2 refuses a transport route or coaster station whose site was built on after the menu opened", needsGame(), async () => {
   const game = {
     userDir: "run/test-transport-replan-user",
     ipcPort: 19865,
@@ -793,7 +794,7 @@ test("Chairlift point-to-point transport, verified attractor approaches, and mir
   );
 });
 
-test("Live headless OpenRCT2 builds 2-station Miniature Railway and Chairlift routes", async () => {
+test("Live headless OpenRCT2 builds 2-station Miniature Railway and Chairlift routes", needsGame(), async () => {
   const buildTransportInScenario = async (
     scenarioFilename: string,
     userDir: string,

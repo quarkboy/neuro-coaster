@@ -6,6 +6,7 @@ import { cleaningGraph } from "../packages/orchestrator/src/world/handyman.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 const fence: LoadedObjectSummary = { type: "wall", identifier: "rct2.scenery_wall.wfw1", name: "Wooden Fence",
   index: 1, height: 16, flags: 1, availableToBuild: true, isSign: false, price: 40 };
@@ -62,7 +63,7 @@ test("borders respect sloped land, reverse-side walls, entrances, reservations a
   assert.equal(plan({ placement: "stacked" }).steps.length, 0);
 });
 
-test("live borders preserve paths and pre-existing walls, and reject stale edits", async () => {
+test("live borders preserve paths and pre-existing walls, and reject stale edits", needsGame(), async () => {
   await withLiveDirector({ userDir: "run/test-walls", ipcPort: 19777, hostPort: 11777 }, async ({ session }) => {
     const { engine, world, ipc } = session;
     const view = await engine.refreshWorld();

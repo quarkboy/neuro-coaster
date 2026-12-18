@@ -6,6 +6,7 @@ import { loadConfig } from "../packages/orchestrator/src/config.ts";
 import { staffCountError } from "../packages/orchestrator/src/director/engine.ts";
 import { cleaningGraph } from "../packages/orchestrator/src/world/handyman.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
+import { needsGame } from "./helpers/needs-game.ts";
 
 test("crew size is bounded and only applies to automatic handyman hires", () => {
   for (const count of [0, -1, 1.5, 9]) assert.ok(staffCountError("hire_handyman", count));
@@ -16,7 +17,7 @@ test("crew size is bounded and only applies to automatic handyman hires", () => 
   assert.equal(staffCountError("hire_handyman", undefined, 1), undefined);
 });
 
-test("Lucky Lake hires the crew before painting and assigns even partial hires", async () => {
+test("Lucky Lake hires the crew before painting and assigns even partial hires", needsGame(), async () => {
   await withLiveDirector({
     userDir: "run/test-crew-lake",
     ipcPort: 18451,
