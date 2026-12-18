@@ -1,8 +1,8 @@
 import { CLEARANCE_Z, DIR_DELTAS, decodeMapTiles, tileToWorld, type TileSummary } from "@neuro-coaster/protocol";
 import type { TileGrid } from "../../world/tile-grid.ts";
-import { formatDollars } from "../currency.ts";
 import type { LiveContext } from "./context.ts";
 import type { ActionExecutionFeedback } from "../engine.ts";
+import { landMessages } from "../messages.ts";
 
 export interface LandRequest {
   action: "survey" | "buy" | "cancel";
@@ -91,17 +91,12 @@ export function surveyLand(grid: TileGrid, near?: LandRequest["near"]) {
     }
   }
   const parcels = [...best.values()].sort((a, b) => b.size - a.size || a.score - b.score);
-  const advice = [
-    startAtGate &&
-      "start with path_expansion from the park entrance",
-    dry + " clear flat tiles near paths for compact builds",
-    hills && hills + " sloping tiles (try prefer_tunnels)",
-    water && water + " water tiles (bridge or tunnel under the bed)",
-    rights && rights + " rights tiles (cross above or below ground)",
-    remoteLand && !best.has("land1") && "land for sale beyond the boundary (extend rights first)",
-    rules?.heightCap && "local height cap applies",
-    rules?.landscapeLocked && "no grading",
-  ].filter(Boolean).join(", ");
+  const advice = landMessages.advice({
+    startAtGate, dry, hills, water, rights,
+    forSaleBeyond: remoteLand && !best.has("land1"),
+    heightCap: rules?.heightCap,
+    noGrading: rules?.landscapeLocked,
+  });
   return { parcels, advice };
 }
 
@@ -113,7 +108,7 @@ export class LandDesk {
   async run(ctx: LiveContext, request: LandRequest): Promise<ActionExecutionFeedback> {
     if (request.action === "cancel") {
       this.quotes.clear();
-      return { ok: true, message: "Land quotes cancelled." };
+      return { ok: true, message: landMessages.quotesCancelled() };
     }
     if (request.action === "survey") {
       const { parcels, advice } = surveyLand(await ctx.world.getGrid(), request.near);
@@ -121,22 +116,20 @@ export class LandDesk {
       const rows = parcels.map(p => {
         const id = this.next++;
         this.quotes.set(id, p);
-        return "#" + id + " " + p.kind + " " + p.size + "×" + p.size + " at (" + p.x + "," + p.y + ") " +
-          formatDollars(p.price) + ", " + p.distance + " tiles from path, " + p.water + " wet, relief " + p.relief/8;
+        return landMessages.parcel({ ...p, id, relief: p.relief / 8 });
       });
       return { ok: true, message: [advice, ...rows, rows.length ?
-        "manage_land buy with quote and max_cost_dollars, or cancel. Rights exclude ground-level building." :
-        "No adjoining parcel for sale."].join("\n") };
+        landMessages.howToBuy() : landMessages.nothingForSale()].join("\n") };
     }
     const p = request.quote === undefined ? undefined : this.quotes.get(request.quote);
     const fail = (message: string) => ({ ok: false, message });
     if (!p || request.cap === undefined || !Number.isFinite(request.cap) || request.cap < p.price)
-      return fail("Missing, expired or over-budget land quote. Survey again or check the cap.");
+      return fail(landMessages.badQuote());
     this.quotes.clear();
     const area = { x0: p.x, y0: p.y, width: p.size, height: p.size };
     const tiles = decodeMapTiles(await ctx.client.getMapTiles(area));
     if (tiles.length !== p.size*p.size || !tiles.every(t => available(t, p.kind)))
-      return fail("Parcel changed. Survey again.");
+      return fail(landMessages.parcelChanged());
     const centre = tiles[Math.floor(tiles.length/2)]!;
     const call = { action: "landbuyrights", landZ: Math.max(centre.surfaceZ, centre.waterHeight), args: {
       x1: tileToWorld(p.x), y1: tileToWorld(p.y), x2: tileToWorld(p.x + p.size - 1), y2: tileToWorld(p.y + p.size - 1), setting: p.kind === "land" ? 0 : 1,
@@ -144,15 +137,14 @@ export class LandDesk {
     const [query, snapshot] = await Promise.all([ctx.client.queryBatch([call]), ctx.client.getSnapshot()]);
     const check = query.results[0];
     if (!check?.ok || check.cost !== p.price || (!snapshot.attendance?.noMoney && snapshot.cash < p.price))
-      return fail("Price, funds or permission changed. Survey again.");
+      return fail(landMessages.termsChanged());
     const result = await ctx.scenes.act([call]);
     ctx.world.markDirty({ full: false, rects: [{ x0:p.x, y0:p.y, x1:p.x+p.size-1, y1:p.y+p.size-1 }] });
     const grid = await ctx.world.getGrid();
     if (!tiles.every(t => {
       const n = grid.get(t.x,t.y);
       return p.kind === "land" ? n?.owned : n?.hasRights;
-    })) return fail("Could not verify the entire purchase. Check ownership before buying again.");
-    return { ok: true, message: "Acquired " + tiles.length + " " + p.kind + " tiles for " +
-      formatDollars(result.results[0]?.cost ?? p.price) + ". Start a fresh build search." };
+    })) return fail(landMessages.unverified());
+    return { ok: true, message: landMessages.acquired(tiles.length, p.kind, result.results[0]?.cost ?? p.price) };
   }
 }

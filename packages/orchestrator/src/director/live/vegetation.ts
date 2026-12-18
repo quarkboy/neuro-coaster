@@ -3,7 +3,7 @@ import { plantEdits, plantFreeGrid, neededPlants, type PlantEdit } from "../../s
 import type { TileGrid } from "../../world/tile-grid.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
 import type { LiveContext } from "./context.ts";
-import { formatDollars } from "../currency.ts";
+import { plantMessages } from "../messages.ts";
 
 export interface Clearing {
   edits: PlantEdit[];
@@ -60,7 +60,7 @@ export async function clearForBuild(ctx: LiveContext, clearing: Clearing, revisi
     (!snapshot.attendance?.noMoney && cost > snapshot.cash) ||
     ctx.world.changedSince(revision, boundsOfTiles(tiles)!)
   )
-    return "Plant clearance changed or no longer affordable. Scan again.";
+    return plantMessages.changed();
   const result = await executeStagedSteps(ctx.client, ctx.stage, steps, true);
   ctx.world.markDirty({ full: true, rects: [] });
   const fresh = await ctx.world.getGrid();
@@ -68,7 +68,7 @@ export async function clearForBuild(ctx: LiveContext, clearing: Clearing, revisi
     result.completedCount !== steps.length ||
     edits.some((e) => e.points.some((p) => fresh.get(p.x, p.y)?.hasScenery))
   )
-    return "Cleared " + result.completedCount + "/" + steps.length + " plant edits. Site still obstructed. Scan again.";
+    return plantMessages.stillObstructed(result.completedCount, steps.length);
 }
 
-export const clearingLabel = (c: Clearing) => c.edits.length + " vegetation removals, " + formatDollars(c.cost);
+export const clearingLabel = (c: Clearing) => plantMessages.clearing(c.edits.length, c.cost);

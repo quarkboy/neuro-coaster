@@ -13,6 +13,7 @@ import { runBuildPlan } from "../build-executor.ts";
 import type { StaticCatalog } from "./catalog.ts";
 import type { LiveContext } from "./context.ts";
 import type { BuildPlanPayload } from "./proposals.ts";
+import { rideDraftMessages } from "../messages.ts";
 
 export interface RideDraftView {
   stepId: number;
@@ -62,16 +63,16 @@ export class RideDraft {
     const spec = await ctx.catalog.coasterSpec(ride.rideType, ride.objectIndex);
     const grid = (await ctx.world.getGrid()).withSimulatedPaths([]);
     const plan = payload.replan(grid);
-    if (!plan || !spec) throw new Error("Draft site is no longer available.");
+    if (!plan || !spec) throw new Error(rideDraftMessages.siteGone());
     const session = new RideDraft(ctx, ride, catalog, grid, spec.supportedTrackTypes, opts, plan);
     try {
       session.steps = session.prefix([]).steps;
       session.plan.steps = session.steps;
       session.staged = ctx.stage.instant ? null : await ctx.stage.beginBuild?.(session.plan, opts.signal) ?? null;
       const result = await runBuildPlan(ctx.client, session.plan, ctx.stage, opts, session.staged);
-      if (!result.ok || result.rideId === undefined) throw new Error(result.error ?? "Failed to start ride.");
+      if (!result.ok || result.rideId === undefined) throw new Error(result.error ?? rideDraftMessages.startFailed());
       session.rideId = result.rideId;
-      return { session, feedback: await session.feedback("Placed the starting pieces. Choose the next move.") };
+      return { session, feedback: await session.feedback(rideDraftMessages.started()) };
     } catch (error) {
       if (session.rideId >= 0) await session.scrap();
       else await session.close();
@@ -98,7 +99,7 @@ export class RideDraft {
     for (const p of pieces.slice(this.steps.length)) for (const t of p.tiles) {
       const tile = this.grid.get(t.x,t.y);
       if (!tile?.owned || tile.hasTrack || tile.hasEntrance || tile.hasPath || tile.hasScenery ||
-          (layout.dock && tile.waterHeight !== baseZ)) throw new Error("Blocked tile.");
+          (layout.dock && tile.waterHeight !== baseZ)) throw new Error(rideDraftMessages.blockedTile());
     }
     return { design, steps };
   }
@@ -125,9 +126,9 @@ export class RideDraft {
     const head = walkTrack(design.trackElements.map(t => t.type), this.catalog.segmentsByType,
       {x:0,y:0,z:0,direction:this.plan.rotation})?.end;
     const position = type === RideType.MAZE
-      ? `Half-tile (${last.mazeX},${last.mazeY}). Finish on an east wall at odd X. @ moves, - fills.`
-      : towerTypes.has(type) ? `${this.history.length} vertical sections`
-      : head ? `From start (${head.x / TILE_SIZE},${head.y / TILE_SIZE}), height change ${head.z}, heading ${["W","S","E","N","SW","SE","NE","NW"][head.direction]}` : "";
+      ? rideDraftMessages.mazePosition(last.mazeX, last.mazeY)
+      : towerTypes.has(type) ? rideDraftMessages.towerPosition(this.history.length)
+      : head ? rideDraftMessages.trackPosition(head.x / TILE_SIZE, head.y / TILE_SIZE, head.z, head.direction) : "";
     try {
       this.design(this.history, false);
       choices.push("finish");
@@ -158,7 +159,7 @@ export class RideDraft {
           const restore = originals ? originals.slice(-done.length) : done.reverse().map(s => this.reverse(s));
           await this.ctx.client.executeBatch(restore.map(s => bindStep(s,this.rideId)));
         }
-        throw new Error(result ? describeEngineError([result]) : "No result from game.");
+        throw new Error(result ? describeEngineError([result]) : rideDraftMessages.noResult());
       }
       done.push(step);
     }
@@ -172,14 +173,14 @@ export class RideDraft {
   }
 
   async edit(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback> {
-    if (this.closed) return {ok:false,message:"Draft closed."};
-    if (stepId !== this.stepId) return this.feedback("Stale step_id.", false);
+    if (this.closed) return {ok:false,message:rideDraftMessages.closed()};
+    if (stepId !== this.stepId) return this.feedback(rideDraftMessages.staleStep(), false);
     if (move === "scrap") return this.scrap();
     try {
       if (move === "finish" || move === "auto") return await this.finish(move === "auto", name);
       const undo = move === "undo";
-      if (undo && !this.history.length) throw new Error("Already at the starting piece.");
-      if (!undo && !draftTokens(this.ride.rideType,this.supported).includes(move)) throw new Error("Unknown piece.");
+      if (undo && !this.history.length) throw new Error(rideDraftMessages.atStart());
+      if (!undo && !draftTokens(this.ride.rideType,this.supported).includes(move)) throw new Error(rideDraftMessages.unknownPiece());
       const history = undo ? this.history.slice(0,-1) : [...this.history,move];
       const {steps} = this.prefix(history);
       if (undo && this.ride.rideType === RideType.MAZE) {
@@ -196,7 +197,7 @@ export class RideDraft {
       this.steps = steps;
       this.history = history;
       this.stepId++;
-      return await this.feedback(undo ? "Undid the last piece." : `Placed ${move}.`);
+      return await this.feedback(undo ? rideDraftMessages.undone() : rideDraftMessages.placed(move));
     } catch (error) {
       if (this.closed) throw error;
       return this.feedback(String(error),false);
@@ -208,20 +209,20 @@ export class RideDraft {
     const design = this.design(this.history,false,auto);
     const layout = layoutTd6(design,rotation,this.catalog.segmentsByType);
     const fitted = layout && planTd6AtSite(this.grid,layout,site,undefined,baseZ);
-    if (!layout || !fitted) throw new Error("No room for this return or station paths. Undo or extend the draft.");
+    if (!layout || !fitted) throw new Error(rideDraftMessages.noRoomToFinish());
     const full = withRideOptions(td6BuildPlan(design,this.ride,layout,site,fitted,this.catalog.pathStyle), {...this.opts, name});
     this.plan.steps = full.steps.slice(this.steps.length);
     const res = await runBuildPlan(this.ctx.client,this.plan,this.ctx.stage,this.opts,this.staged,this.rideId);
-    if (!res.ok) return this.feedback(res.error ?? "Could not finish here. Undo or extend the draft.", false);
+    if (!res.ok) return this.feedback(res.error ?? rideDraftMessages.cannotFinish(), false);
     await this.close();
-    return {ok:true,rideId:this.rideId,message:`Opened ${res.name ?? this.ride.name} #${this.rideId}.`};
+    return {ok:true,rideId:this.rideId,message:rideDraftMessages.opened(res.name ?? this.ride.name, this.rideId)};
   }
 
   async scrap(): Promise<CommitSiteFeedback> {
     const res = await this.ctx.client.executeBatch([{action:"ridedemolish",args:{ride:this.rideId,modifyType:RideModifyType.DEMOLISH}}]);
     if (!res.results[0]?.ok) return this.feedback(describeEngineError(res.results),false);
     await this.close();
-    return {ok:true,message:`Scrapped ${this.ride.name} draft.`};
+    return {ok:true,message:rideDraftMessages.scrapped(this.ride.name)};
   }
 
   private async close() {

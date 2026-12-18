@@ -5,7 +5,7 @@ import { replanCustomCoasterStationSite, type CustomCoasterStationSite } from ".
 import { planBounds, withRideOptions, type BuildPlan, type BuildPlanKind } from "../../solver/build-plan.ts";
 import { executeBuildPlan, type BuildResult } from "../build-executor.ts";
 import type { CommitSiteFeedback, CommitSiteOptions, PlacementMenu, SiteProposal } from "../engine.ts";
-import { buildMessages, type BuiltKind } from "../messages.ts";
+import { buildMessages, type BuiltKind, diversionMessages } from "../messages.ts";
 import type { LiveContext } from "./context.ts";
 import { requestPatrols } from "./patrols.ts";
 import type { BuildPlanPayload, CoasterStationPayload } from "./proposals.ts";
@@ -81,7 +81,7 @@ export async function commitBuildPlan(
     };
 
     if (JSON.stringify(plan.diversion) !== JSON.stringify(payload.plan.diversion))
-      return {ok:false,message:"Path diversion changed. Choose a fresh site."};
+      return {ok:false,message:diversionMessages.changed()};
     const diversion = plan.diversion ? await divertPaths(ctx, plan.diversion, opts.signal) : undefined;
     let result: BuildResult;
     try {
@@ -89,14 +89,14 @@ export async function commitBuildPlan(
     } catch (error) {
       if (!diversion) throw error;
       const issue = await diversion.verify();
-      return {ok:false,message:String(error) + " " + (issue ??
-        "Detour retained, access verified." + await requestPatrols(ctx))};
+      return {ok:false,message:diversionMessages.buildFailed(String(error),
+        issue ?? diversionMessages.retained(await requestPatrols(ctx)))};
     }
     if (diversion) {
       result.cost += diversion.cost;
       const issue = await diversion.verify(result.ok ? result.rideId : undefined);
       if (issue) return {ok:result.ok, rideId:result.rideId, message:
-        (result.ok ? "Built " + menu.itemName + ". " : "Build failed. ") + issue};
+        diversionMessages.afterBuild(result.ok, menu.itemName, issue)};
     }
     if (!diversion && !result.ok && result.failure === "stale") {
       // The engine disagreed with the plan: re-read the map and try this same site once more.
@@ -107,7 +107,7 @@ export async function commitBuildPlan(
     }
 
     if (!result.ok) {
-      const retained = diversion ? " Detour retained, access verified." + await requestPatrols(ctx) : "";
+      const retained = diversion ? " " + diversionMessages.retained(await requestPatrols(ctx)) : "";
       return {
         ok: false,
         message:
@@ -120,7 +120,7 @@ export async function commitBuildPlan(
     markAction("confirmed");
     let warning = await requestPatrols(ctx);
     try { await ctx.stage.focus(proposal.focus); }
-    catch { warning += " Camera refocus failed."; }
+    catch { warning += buildMessages.cameraFailed(); }
     if (plan.kind === "path") {
       return { ok: true, message: buildMessages.pathExtended(plan.steps.length) + warning };
     }
@@ -135,7 +135,7 @@ export async function commitBuildPlan(
         rideId: result.rideId,
         costTenths: result.cost,
         colorTheme: plan.ride ? opts.colorTheme : undefined,
-      }) + (diversion ? " Detour access verified." : "") + warning,
+      }) + (diversion ? diversionMessages.detourVerified() : "") + warning,
     };
   } catch (e) {
     if (!payload.plan.diversion) throw e;

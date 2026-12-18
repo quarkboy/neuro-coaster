@@ -12,7 +12,6 @@ import type { WorldModel } from "../world/world-model.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import { COST_MARGIN } from "./build-executor.ts";
 import { SavedDesignMisses } from "./coaster-discovery.ts";
-import { formatDollars } from "./currency.ts";
 import type {
   ActionExecutionFeedback,
   CameraRequest,
@@ -53,6 +52,7 @@ import { ParkWork } from "./live/work.ts";
 import type { BuildMenuOption } from "./presenter.ts";
 import { CoasterTestWatch } from "./scenario.ts";
 import type { BuildCategory } from "./schemas.ts";
+import { buildMessages, siteMessages } from "./messages.ts";
 
 interface LiveDirectorEngineOptions {
   client: IpcClient;
@@ -184,8 +184,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     )) {
       const options = await this.listBuildCatalog("custom_coaster", world);
       if (options.length) {
-        result.feedback = (result.feedback ?? `No valid build sites found for ${result.itemName}.`) +
-          ' Another option is start_build(category="custom_coaster"). Pick a station and route suggested sections around obstacles.';
+        result.feedback = (result.feedback ?? siteMessages.none(result.itemName)) + siteMessages.tryCustomCoaster();
       }
     }
     if (result.proposals.length > 0) {
@@ -236,7 +235,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     if (menu.category === "prebuilt_coaster" && proposal.cost > 0) {
       const { cash, attendance } = await this.ctx.client.getSnapshot();
       if (!attendance?.noMoney && proposal.cost + COST_MARGIN > cash) {
-        return { ok: false, message: `Need ~${formatDollars(proposal.cost + COST_MARGIN)} with margin for ${menu.itemName}, have ${formatDollars(cash)}.` };
+        return { ok: false, message: buildMessages.needCash(menu.itemName, proposal.cost + COST_MARGIN, cash) };
       }
     }
     if (payload.clearance) {
@@ -245,7 +244,7 @@ export class LiveDirectorEngine implements DirectorEngine {
       payload.revision = this.ctx.world.getRevision();
     }
     if (payload.kind === "build_plan" && payload.interactive) {
-      if (this.rideDraft) return { ok: false, message: "Finish or scrap the current ride." };
+      if (this.rideDraft) return { ok: false, message: buildMessages.draftOpen() };
       return RideDraft.start(this.ctx,payload,opts).then(({session,feedback}) => {
         this.rideDraft = session;
         return feedback;
@@ -254,12 +253,12 @@ export class LiveDirectorEngine implements DirectorEngine {
     const result = await (payload.kind === "custom_coaster_station"
       ? this.coaster.start(menu, proposal, payload, opts)
       : commitBuildPlan(this.ctx, menu, proposal, payload, opts));
-    if (payload.clearance) result.message += " Land cleared first ("+clearingLabel(payload.clearance)+").";
+    if (payload.clearance) result.message += buildMessages.clearedFirst(clearingLabel(payload.clearance));
     return result;
   }
 
   async editRideDraft(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback> {
-    if (!this.rideDraft) return {ok:false,message:"No active ride draft."};
+    if (!this.rideDraft) return {ok:false,message:buildMessages.noRideDraft()};
     const feedback = await this.rideDraft.edit(stepId,move,name);
     if (feedback.ok && feedback.rideId !== undefined) feedback.message += await requestPatrols(this.ctx);
     if (!feedback.rideDraft) this.rideDraft = undefined;

@@ -1,5 +1,6 @@
 import { isGameSpeed, type GameSpeed } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../../bridge/ipc-client.ts";
+import { workMessages } from "../messages.ts";
 
 export const WORK_PROGRESS = "Work: ";
 
@@ -23,7 +24,7 @@ export class ParkWork {
   private hinted = false;
 
   private progress() {
-    const hint = this.hinted ? "" : " Use stop_work to interrupt.";
+    const hint = this.hinted ? "" : workMessages.stopHint();
     this.hinted = true;
     this.last = Date.now();
     this.notify?.(WORK_PROGRESS + this.status + hint);
@@ -43,14 +44,14 @@ export class ParkWork {
   }
 
   stop() {
-    if (!this.status) return { ok: false, message: "No interruptible maintenance job is running." };
+    if (!this.status) return { ok: false, message: workMessages.nothingRunning() };
     this.stopping = true;
-    return { ok: true, message: "Stopping after the current gesture or group. Completed edits stay in place." };
+    return { ok: true, message: workMessages.stopping() };
   }
 
   checkpoint = (detail: string) => {
     if (!this.status) return;
-    if (this.stopping) throw new WorkStopped("Stopped at " + this.status + " Completed edits retained.");
+    if (this.stopping) throw new WorkStopped(workMessages.stoppedAt(this.status));
     if (this.yieldRequested?.()) throw new WorkYielded();
     this.status = detail;
     if (!this.yieldRequested && Date.now() - this.last >= 10000) {
@@ -85,9 +86,9 @@ export class ParkWork {
         try {
           if ((await client.getSnapshot()).gameSpeed === 1) {
             const result = await client.executeBatch([{ action: "gamesetspeed", args: { speed: restore } }], true);
-            if (!result.results[0]?.ok) throw new Error("Speed rejected");
+            if (!result.results[0]?.ok) throw new Error(workMessages.speedRejected());
           }
-        } catch { this.notify?.("Could not restore simulation speed. Check the clock."); }
+        } catch { this.notify?.(workMessages.speedNotRestored()); }
       }
     }
   }

@@ -14,6 +14,7 @@ import {
 import { cleaningGraph, extendPatrols, patrolBoxes, planHandymen, type PathPoint } from "../../world/handyman.ts";
 import { computeStaffPatrolAssignments, type StaffPatrolBox } from "../../world/zones.ts";
 import type { LiveContext } from "./context.ts";
+import { patrolMessages } from "../messages.ts";
 
 export function rectangle(box: StaffPatrolBox) {
   const points: TileXY[] = [];
@@ -87,7 +88,7 @@ export async function paint(
   mode?: StaffSummary["patrolMode"],
 ): Promise<void> {
   if (ctx.work && !ctx.work.status && mode === "manual") {
-    return ctx.work.run(ctx.client, "Assigning manual patrol #" + member.id,
+    return ctx.work.run(ctx.client, patrolMessages.assigning(member.id),
       () => paint(ctx, member, points, mode), member.staffType === "handyman" ? "cleaningPatrol" : "general");
   }
   const id = member.id;
@@ -105,13 +106,13 @@ export async function paint(
   }
   // Bound each IPC round trip even for large parks on slow game ticks.
   for (let i = 0; i < calls.length; i += 128) {
-    ctx.work?.checkpoint(`Patrol #${id}, ${i}/${calls.length} rectangles complete.`);
+    ctx.work?.checkpoint(patrolMessages.rectangles(id, i, calls.length));
     await run(ctx, calls.slice(i, i + 128));
   }
   if (calls.length) {
     const actual = (await ctx.client.getStaff()).find((s) => s.id === id);
     if (!actual?.patrol || actual.patrol.length !== next.size || actual.patrol.some((p) => !next.has(pointKey(p)))) {
-      throw new Error("Game patrol differs from requested tiles for #" + id);
+      throw new Error(patrolMessages.mismatch(id));
     }
     member = actual;
   }
@@ -120,7 +121,7 @@ export async function paint(
   }
   if (member.staffType !== "handyman" || !points.length || inside(member, next)) return;
   const paths = points.filter((p): p is PathPoint => "adjacent" in p);
-  if (!paths.length) throw new Error("No drop site for handyman #" + id);
+  if (!paths.length) throw new Error(patrolMessages.noDropSite(id));
   const candidates = [...paths].sort(
     (a, b) =>
       Number(b.easyDrop) - Number(a.easyDrop) ||
@@ -131,11 +132,11 @@ export async function paint(
   for (const dest of candidates.slice(0, 5)) {
     await moveStaff(ctx, member, dest);
     const moved = (await ctx.client.getStaff()).find((s) => s.id === id);
-    if (!moved) throw new Error("Handyman #" + id + " disappeared during placement.");
+    if (!moved) throw new Error(patrolMessages.disappeared(id));
     if (inside(moved, next)) return;
     member = moved;
   }
-  throw new Error("Handyman #" + id + " is outside patrol after placement.");
+  throw new Error(patrolMessages.outside(id));
 }
 
 /** SDK builds release the writer before upkeep. Standalone callers without
@@ -151,11 +152,11 @@ export async function rebalanceStaffPatrolZones(ctx: LiveContext, role?: StaffSu
   const apply = () => applyPatrols(ctx, role);
   try {
     if (!ctx.work) return await apply();
-    return await ctx.work.run(ctx.client, "Updating patrols", apply,
+    return await ctx.work.run(ctx.client, patrolMessages.updating(), apply,
       role === "handyman" ? "cleaningPatrol" : "general");
   } catch (err) {
     if (err instanceof WorkYielded) throw err;
-    return " Patrol update incomplete. " + (err instanceof Error ? err.message : String(err)) + " Rebalance again to finish.";
+    return patrolMessages.incomplete(err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -175,14 +176,14 @@ async function applyPatrols(ctx: LiveContext, role?: StaffSummary["staffType"]) 
     );
     let completed = 0;
     for (const [id, paths] of plans) {
-      ctx.work?.checkpoint(`Handyman patrols ${completed++}/${plans.size} processed, now #${id}.`);
+      ctx.work?.checkpoint(patrolMessages.handymen(completed++, plans.size, id));
       try {
         await paint(ctx, staff.find((s) => s.id === id)!, paths);
         for (const p of paths) covered.add(pointKey(p));
-        if (!paths.length) warnings.push("No separate paths left for #" + id + " (roaming).");
+        if (!paths.length) warnings.push(patrolMessages.nothingLeft(id));
       } catch (err) {
         if (err instanceof WorkStopped) throw err;
-        warnings.push("#" + id + " " + String(err));
+        warnings.push(patrolMessages.failed(id, String(err)));
       }
     }
     // Placement can fail after the mask was already saved.
@@ -191,12 +192,12 @@ async function applyPatrols(ctx: LiveContext, role?: StaffSummary["staffType"]) 
       covered = new Set(actual.filter((s) => s.staffType === "handyman").flatMap((s) => s.patrol?.map(pointKey) ?? []));
     }
     const missing = [...graph.keys()].filter((k) => !covered.has(k)).length;
-    if (plans.size && missing) warnings.push(missing + " path tiles have no assigned handyman.");
+    if (plans.size && missing) warnings.push(patrolMessages.uncovered(missing));
   }
   const mechanics = staff.filter((s) => s.staffType === "mechanic" && (!s.patrolMode || s.patrolMode === "auto"));
   for (const a of computeStaffPatrolAssignments(grid, rides, mechanics)) {
-    ctx.work?.checkpoint("Mechanic patrol #" + a.staffId);
+    ctx.work?.checkpoint(patrolMessages.mechanic(a.staffId));
     await paint(ctx, mechanics.find((s) => s.id === a.staffId)!, a.boxes.flatMap(rectangle));
   }
-  return warnings.length ? " Patrol warning. " + warnings.join(" ") : "";
+  return warnings.length ? patrolMessages.warning(warnings) : "";
 }

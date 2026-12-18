@@ -17,6 +17,7 @@ import { pathAccess, type Gate } from "../../world/path-access.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
 import type { LiveContext } from "./context.ts";
 import type { PathAction } from "../engine.ts";
+import { pathMessages } from "../messages.ts";
 
 /** `BannerSetStyleType::NoEntry` in the game's banner style action. */
 const BANNER_STYLE_NO_ENTRY = 2;
@@ -54,14 +55,14 @@ async function toggle(ctx: LiveContext, f: SceneryFeature) {
   });
   const current = await read(ctx, f, f.direction);
   if (!current || current.bannerId !== f.bannerId || current.noEntry === f.noEntry)
-    throw new Error("Sign toggle unverified.");
+    throw new Error(pathMessages.signUnverified());
   return current;
 }
 
 async function remove(ctx: LiveContext, old: SceneryFeature) {
   const current = await read(ctx, old, old.direction);
   if (!current || current.bannerId !== old.bannerId || old.object !== current.object)
-    throw new Error("Sign changed.");
+    throw new Error(pathMessages.signChanged());
   const f = current.noEntry ? await toggle(ctx, current) : current;
   await edit(ctx, f, f.z, {
     action: "bannerremove",
@@ -130,7 +131,7 @@ export function pathWarning(
       continue;
     }
     if (tick - closure.tick >= TICKS_PER_WEEK && worsened(closure.before, observePaths(guests, closure.cells)))
-      return "Navigation complaints increased since closure " + id + ". Inspect paths and consider reopening.";
+      return pathMessages.closureWorsened(id);
   }
 }
 
@@ -181,14 +182,14 @@ export async function managePaths(
   const fail = (message: string) => ({ ok: false, message });
   if (action === "reconnect") {
     const link = before.links.find((l) => l.id === id);
-    if (!link) return fail("No matching missing connection. Inspect paths.");
+    if (!link) return fail(pathMessages.noMissingLink());
     return reconnect(ctx, link).catch((e) => fail(String(e)));
   }
   if (action === "remove") {
     const group = before.closures.find((c) => c.id === id);
-    if (!group?.removable) return fail("Use a current bare closure after at least one game week. Inspect paths.");
+    if (!group?.removable) return fail(pathMessages.notRemovable());
     const now = observePaths(await ctx.client.getGuestsSummary(), group.cells);
-    if (worsened(group.before, now)) return fail("Navigation worsened. Reopen this closure instead.");
+    if (worsened(group.before, now)) return fail(pathMessages.reopenInstead());
     const result = await removeSection(ctx, id, group.signs).catch((e) => fail(String(e)));
     if (!result.ok) return result;
     history.delete(id);
@@ -203,14 +204,7 @@ export async function managePaths(
     const after = await survey();
     return {
       ok: after.active === before.active && !left.length,
-      message:
-        result.message +
-        (left.length ? " Check remaining signs " + left.join(", ") + "." : " Removed closure signs.") +
-        " Guest paths " +
-        before.active +
-        " to " +
-        after.active +
-        ". Recheck staff coverage.",
+      message: pathMessages.removalSigns(result.message, left, before.active, after.active),
     };
   }
   const added: SceneryFeature[] = [];
@@ -219,42 +213,42 @@ export async function managePaths(
     if (action === "reopen") {
       const f = before.signed.find((f) => String(f.bannerId) === id);
       const group = before.closures.find((c) => c.id === id);
-      if (!group && !f) return fail("Inspect paths for a current closure or owned sign ID.");
+      if (!group && !f) return fail(pathMessages.unknownClosure());
       for (const sign of group?.signs ?? [f!]) await remove(ctx, sign);
       history.delete(id);
       after = await survey();
     } else {
       const route = before.detours.find((d) => d.id === id);
-      if (!route) return fail("Detour changed or unavailable. Inspect paths again.");
+      if (!route) return fail(pathMessages.detourUnavailable());
       const banner = (await ctx.client.getObjects("banner")).objects
         .filter((o) => o.availableToBuild)
         .sort((a, b) => (a.price ?? 0) - (b.price ?? 0))[0];
-      if (!banner) return fail("No researched path banners available.");
+      if (!banner) return fail(pathMessages.noBanners());
       const reservations = await ctx.client.listReservations();
       const reserved = new Set(reservations.reservations.flatMap((r) => r.tiles.map((t) => t.x + "," + t.y)));
       if (route.gates.some((g) => reserved.has(g.x + "," + g.y)))
-        return fail("A proposed sign overlaps a reserved build site.");
+        return fail(pathMessages.signOnReservedSite());
       const calls = route.gates.map((g) => place(g, banner.index));
       const dry = await ctx.client.queryBatch(calls);
       if (dry.results.length !== calls.length || dry.results.some((r) => !r.ok))
         return fail(describeEngineError(dry.results));
       const snap = await ctx.client.getSnapshot();
-      if (dry.results.reduce((n, r) => n + r.cost, 0) > snap.cash) return fail("Insufficient cash for all signs.");
+      if (dry.results.reduce((n, r) => n + r.cost, 0) > snap.cash) return fail(pathMessages.signsTooExpensive());
       const baseline = observePaths(await ctx.client.getGuestsSummary(), route.cells);
       // Place every sign before allowing the first one to restrict traffic.
       for (const [i, g] of route.gates.entries()) {
         await edit(ctx, g, g.z, calls[i]);
         const f = await read(ctx, g, g.direction);
         if (!f || f.noEntry || f.z !== g.z + BANNER_ABOVE_PATH || f.object !== banner.index)
-          throw new Error("Cannot verify new banner.");
+          throw new Error(pathMessages.bannerUnverified());
         added.push(f);
       }
       // Other agents may have built a ride during the graphical placement.
       const fresh = pathAccess(await ctx.world.getGrid(), await ctx.client.getRides(), added);
-      if (!fresh.detours.some((d) => d.id === route.id)) throw new Error("Detour changed during placement.");
+      if (!fresh.detours.some((d) => d.id === route.id)) throw new Error(pathMessages.detourChangedMidway());
       for (const f of added) await toggle(ctx, f);
       after = await survey();
-      if (after.active !== before.active - route.count) throw new Error("Guest access differs from preview.");
+      if (after.active !== before.active - route.count) throw new Error(pathMessages.accessDiffers());
       history.set(id, {
         signs: added,
         cells: route.cells,
@@ -265,14 +259,14 @@ export async function managePaths(
     }
     const summary =
       action === "close"
-        ? "Placed no-entry signs " + added.map((f) => f.bannerId).join(", ") + ". Reopen together with id " + id
-        : "Reopened " + id;
+        ? pathMessages.closed(added.map((f) => f.bannerId), id)
+        : pathMessages.reopened(id);
     return {
       ok: true,
-      message: `${summary}. Guest paths ${before.active} to ${after.active}. Use rebalance_cleaners to update patrols.`,
+      message: pathMessages.signsDone(summary, before.active, after.active),
     };
   } catch (error) {
-    if (action === "reopen") return fail(String(error) + " Inspect paths for remaining signs.");
+    if (action === "reopen") return fail(pathMessages.reopenFailed(String(error)));
     history.delete(id);
     const left: number[] = [];
     for (const f of added.reverse()) {
@@ -282,6 +276,6 @@ export async function managePaths(
         left.push(f.bannerId!);
       }
     }
-    return fail(String(error) + (left.length ? " Check remaining banners " + left.join(", ") : ""));
+    return fail(pathMessages.closeFailed(String(error), left));
   }
 }

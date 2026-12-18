@@ -1,6 +1,5 @@
 import { designTraits } from "../coaster-discovery.ts";
 import { COST_MARGIN } from "../build-executor.ts";
-import { formatDollars } from "../currency.ts";
 import { plantFreeGrid } from "../../solver/vegetation.ts";
 import { coasterGoal, qualifiedEntries } from "../scenario.ts";
 import { previewPlants, plantsFor, clearingFor, pendingPlant, clearingLabel, type Clearing } from "./vegetation.ts";
@@ -232,7 +231,7 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
         for (const proposal of proposals) {
           const payload = payloadOf(proposal);
           if (payload.kind === "build_plan") payload.interactive = ride;
-          proposal.summary = "Draft start (example footprint) " + proposal.summary;
+          proposal.summary = siteMessages.draftStart(proposal.summary);
         }
         return { itemName: ride.name + " draft", proposals };
       }
@@ -289,9 +288,9 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
           sizeX: td6.spaceRequiredX,
           sizeY: td6.spaceRequiredY,
           excitement: td6.excitement,
-        }) + (td6.saved ? " · player-saved design" : "") + (td6.lengthMetres ? ` · saved length ${td6.lengthMetres}m` : " · length unknown") +
-          (goal?.length && td6.lengthMetres && td6.lengthMetres < goal.length ? " · below target length" : "") +
-          (occupied.has(ride.objectIndex) ? " · duplicate entry, adds 0 to goal" : ""),
+        }) + (td6.saved ? siteMessages.playerSaved() : "") + siteMessages.savedLength(td6.lengthMetres) +
+          (goal?.length && td6.lengthMetres && td6.lengthMetres < goal.length ? siteMessages.belowTarget() : "") +
+          (occupied.has(ride.objectIndex) ? siteMessages.duplicateOption() : ""),
         rideItem: ride,
         td6Name: td6.name,
       }));
@@ -324,7 +323,7 @@ const PROPOSERS: Record<BuildCategory, CategoryProposer> = {
             rideName: ride.name,
             maxHeightFt: Math.round(spec.maxHeight * 5),
             ...designTraits(spec, segmentsByType),
-          }) + (occupied.has(ride.objectIndex) ? " · duplicate entry, adds 0 to goal" : ""),
+          }) + (occupied.has(ride.objectIndex) ? siteMessages.duplicateOption() : ""),
           rideItem: ride,
         });
       }
@@ -464,7 +463,7 @@ export async function proposeSites(
         continue;
       }
       payload.clearance = clearance;
-      p.summary += " (" + clearingLabel(clearance) + ", path checked after clearing)";
+      p.summary += siteMessages.withClearing(clearingLabel(clearance));
       p.tiles = [...p.tiles, ...clearance.edits.flatMap(e => e.points)];
       p.cost += clearance.cost;
     }
@@ -475,22 +474,22 @@ export async function proposeSites(
     const wetStation = payload.kind === "custom_coaster_station" &&
       payload.stationSite.stationTiles.some(t => grid.get(t.x,t.y)?.waterHeight);
     const routes = [
-      buried && "underground section",
-      cells.some(t => t?.hasRights && !t.owned) && "uses construction rights",
-      wetStation ? "station over water" : cells.some(t => t?.waterHeight) && "crosses water",
+      buried && siteMessages.underground(),
+      cells.some(t => t?.hasRights && !t.owned) && siteMessages.usesRights(),
+      wetStation ? siteMessages.stationOverWater() : cells.some(t => t?.waterHeight) && siteMessages.crossesWater(),
     ].filter(Boolean);
-    if (routes.length) p.summary += " (" + routes.join(", ") + ")";
+    if (routes.length) p.summary += siteMessages.routeNotes(routes);
   }
   if (option?.rideItem && (category === "prebuilt_coaster" || category === "custom_coaster") &&
       qualifiedEntries(world).has(option.rideItem.objectIndex)) {
-    result.itemName += " (duplicate entry, adds 0 to goal)";
+    result.itemName = siteMessages.duplicateEntry(result.itemName);
   }
   if (!accepted.length && category === "prebuilt_coaster") {
     result.noFit = !!option?.td6Name && !Number.isFinite(rejected.minimum);
     if (Number.isFinite(rejected.minimum)) {
-      result.feedback = `No affordable site found for ${result.itemName}. Cheapest estimate including margin ~${formatDollars(rejected.minimum)}, cash ${formatDollars(world.snapshot.cash)}.`;
+      result.feedback = siteMessages.unaffordable(result.itemName, rejected.minimum, world.snapshot.cash);
     } else if (rejected.supports) {
-      result.feedback = `No valid site found for ${result.itemName}. Terrain exceeded the support limit at candidate sites. Try a different design or flatter ground.`;
+      result.feedback = siteMessages.tooSteep(result.itemName);
     }
   }
   result.proposals = accepted;
@@ -726,7 +725,7 @@ async function proposeTd6Sites(
         pathCost, trackCost,
         baseZ: plan.baseZ,
         elevated,
-      }) + (change ? ` · reroute paths: build ${change.bypass.length}, remove ${change.remove.length} (included)` : ""),
+      }) + (change ? siteMessages.reroute(change.bypass.length, change.remove.length) : ""),
       cost,
       plan,
       revision,

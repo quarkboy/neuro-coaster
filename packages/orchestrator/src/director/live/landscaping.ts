@@ -10,7 +10,7 @@ import { countZoneBuildableTiles, planTerraformZone } from "../../solver/terrafo
 import { planFurnishArea } from "../../solver/upkeep.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
 import type { ActionExecutionFeedback, DecorateRequest, FurnishRequest, TerraformRequest } from "../engine.ts";
-import { landscapeMessages } from "../messages.ts";
+import { landscapeMessages, workMessages } from "../messages.ts";
 import type { LiveContext } from "./context.ts";
 
 /**
@@ -73,7 +73,7 @@ async function runAreaPlan(
     }
   });
   return ctx.work && plan.steps.length + plan.followUpSteps.length > 4
-    ? ctx.work.run(ctx.client, "Area maintenance", apply) : apply();
+    ? ctx.work.run(ctx.client, workMessages.areaMaintenance(), apply) : apply();
 }
 
 /**
@@ -114,7 +114,7 @@ async function runWithinBudget(
   // Reuse the active scenery tool across the batch. A stop can only
   // interrupt between complete groups (e.g. pedestal plus ornament).
   const exec = await executeStagedSteps(ctx.client, ctx.stage, chosen, groupSize > 1, undefined, i => {
-    if (i % groupSize === 0) ctx.work?.checkpoint(`Area maintenance, ${i}/${chosen.length} edits processed.`);
+    if (i % groupSize === 0) ctx.work?.checkpoint(workMessages.areaProgress(i, chosen.length));
   });
   if (groupSize === 2 && exec.completedCount % 2 === 1) {
     const base = chosen[exec.completedCount - 1]!;
@@ -243,9 +243,9 @@ export async function decorateArea(
     return { ok: false, message: landscapeMessages.decorateFailed(plan.label, res.error) };
   }
 
-  const lettering = !res.signs ? (opts.signText && (!opts.mode || opts.mode === "add") ? " No sign could be built." : "") :
-    res.named === res.signs ? ` Text: “${signName}”.` :
-    ` Updated text on ${res.named ?? 0} of ${res.signs} signs. Use restyle to retry.`;
+  const lettering = !res.signs ? (opts.signText && (!opts.mode || opts.mode === "add") ? landscapeMessages.noSign() : "") :
+    res.named === res.signs ? landscapeMessages.signText(signName) :
+    landscapeMessages.signsPartly(res.named ?? 0, res.signs);
   const applied = res.applied ?? [];
   const objects = new Map<string, number>();
   const locations = new Set<string>();
@@ -265,11 +265,9 @@ export async function decorateArea(
     if (obj) objects.set(obj.name, (objects.get(obj.name) ?? 0) + 1);
   }
   const names = [...objects].sort((a,b) => b[1] - a[1]).map(([name,n]) => n + "× " + name);
-  const summary = locations.size && names.length ? " " + names.slice(0, 5).join(", ") +
-    (names.length > 5 ? " and " + (names.length - 5) + (names.length === 6 ? " other kind" : " other kinds") : "") +
-    " at " + locations.size + (locations.size === 1 ? " site" : " sites") +
-    " starting at (" + [...locations][0] + ")." +
-    (locations.size > 1 ? " " + pathSide.size + "/" + locations.size + " beside paths." : "") : "";
+  const summary = locations.size && names.length
+    ? landscapeMessages.placedSummary({ names, sites: locations.size, first: [...locations][0]!, besidePaths: pathSide.size })
+    : "";
   const after = before && (await ctx.client.getRides()).find(r => r.id === rideId);
   const excitement = before && after && before.excitement >= 0 && after.excitement >= 0 && before.excitement !== after.excitement
     ? { before: before.excitement, after: after.excitement } : undefined;

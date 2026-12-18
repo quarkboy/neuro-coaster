@@ -14,7 +14,7 @@ import { deckKey, type TileGrid } from "../../world/tile-grid.ts";
 import type { LiveContext } from "./context.ts";
 import { guarded } from "./path-edits.ts";
 import { requestPatrols } from "./patrols.ts";
-import { formatDollars } from "../currency.ts";
+import { diversionMessages } from "../messages.ts";
 
 export function accessBaseline(grid: TileGrid, rides: RideSummary[], remove: TileSummary[]) {
   const excluded = new Set(remove.map(deckKey));
@@ -30,7 +30,7 @@ export function accessBaseline(grid: TileGrid, rides: RideSummary[], remove: Til
         !st.exit &&
         remove.some((t) => Math.abs(t.x - worldToTile(st.x)) + Math.abs(t.y - worldToTile(st.y)) <= 1)
       )
-        throw new Error("Path serves a shop or station.");
+        throw new Error(diversionMessages.servesStation());
       const { entranceOK, exitOK } = access(r.id, st);
       return { id: r.id, st, entranceOK, exitOK };
     }),
@@ -42,14 +42,14 @@ type Baseline = ReturnType<typeof accessBaseline>;
 
 export function accessProblem(grid: TileGrid, baseline: Baseline) {
   const missing = missingPaths(grid, baseline.expected);
-  if (missing.length) return missing.length + " regular path tiles disconnected.";
+  if (missing.length) return diversionMessages.disconnected(missing.length);
   const back = returnPaths(grid);
-  if (baseline.returns.some((k) => !back.has(k))) return "Guest return route lost.";
+  if (baseline.returns.some((k) => !back.has(k))) return diversionMessages.returnLost();
   const access = rideAccess(grid);
   for (const d of baseline.doors) {
     const now = access(d.id, d.st);
     if ((d.entranceOK && !now.entranceOK) || (d.exitOK && !now.exitOK))
-      return "Station access lost at ride #" + d.id + ".";
+      return diversionMessages.stationLost(d.id);
   }
 }
 
@@ -63,7 +63,7 @@ async function quote(ctx: LiveContext, path: PlannedPathTile[]) {
   if (!steps.length) return { steps, cost: 0 };
   const { reservations } = await ctx.client.listReservations(true);
   if (reservations.some((r) => r.tiles.some((t) => path.some((p) => p.x === t.x && p.y === t.y))))
-    throw new Error("Replacement path reserved by another builder.");
+    throw new Error(diversionMessages.reserved());
   const dry = await ctx.client.queryBatch(steps.map((s) => s.call));
   if (dry.results.length !== steps.length || dry.results.some((r) => !r.ok))
     throw new Error(describeEngineError(dry.results));
@@ -72,14 +72,12 @@ async function quote(ctx: LiveContext, path: PlannedPathTile[]) {
 
 async function lay(ctx: LiveContext, path: PlannedPathTile[], signal?: AbortSignal, limit = Infinity) {
   const { steps, cost } = await quote(ctx, path);
-  if (cost > limit) throw new Error("Repair cost increased. Review the revised quote.");
+  if (cost > limit) throw new Error(diversionMessages.costIncreased());
   const snap = await ctx.client.getSnapshot();
-  if (!snap.attendance?.noMoney && snap.cash < cost) throw new Error("Need " + formatDollars(cost) + " for detour.");
+  if (!snap.attendance?.noMoney && snap.cash < cost) throw new Error(diversionMessages.needCash(cost));
   const result = await executeStagedSteps(ctx.client, ctx.stage, steps, true, signal);
   if (result.completedCount !== steps.length)
-    throw new Error(
-      "Placed " + result.completedCount + "/" + steps.length + " detour tiles. " + describeEngineError(result.results),
-    );
+    throw new Error(diversionMessages.partlyLaid(result.completedCount, steps.length, describeEngineError(result.results)));
   return result.results.reduce((n, r) => n + r.cost, 0);
 }
 
@@ -127,21 +125,13 @@ async function check(ctx: LiveContext, baseline: Baseline, change: Diversion) {
   const problem = accessProblem(grid, baseline);
   if (!problem) return;
   const route = repairRoute(grid, baseline, change);
-  if (!route?.length) return problem + " No safe automatic route. Inspect paths.";
+  if (!route?.length) return diversionMessages.noRoute(problem);
   const estimate = await quote(ctx, route).catch(() => null);
-  if (!estimate) return problem + " Replacement route blocked. Inspect paths.";
+  if (!estimate) return diversionMessages.routeBlocked(problem);
   const { cost } = estimate;
   const snap = await ctx.client.getSnapshot();
   const id = "repair-" + ++sequence;
-  const message =
-    problem +
-    " Restore " +
-    route.length +
-    (route.length === 1 ? " tile (~" : " tiles (~") +
-    formatDollars(cost) +
-    ') with manage_paths(action="reconnect", id="' +
-    id +
-    '").';
+  const message = diversionMessages.repairOffer(problem, route.length, cost, id);
   repairs.set(ctx, {
     id,
     park: snap.parkName,
@@ -162,17 +152,17 @@ export function pendingRepair(ctx: LiveContext) {
 
 export async function repairPaths(ctx: LiveContext, id: string) {
   const job = repairs.get(ctx);
-  if (!job || job.id !== id) return { ok: false, message: "Expired path repair. Inspect paths." };
+  if (!job || job.id !== id) return { ok: false, message: diversionMessages.repairExpired() };
   const snap = await ctx.client.getSnapshot();
   repairs.delete(ctx);
   if (job.park !== snap.parkName || job.tick > snap.date.ticksElapsed)
-    return { ok: false, message: "Park changed. Inspect paths." };
+    return { ok: false, message: diversionMessages.parkChanged() };
   const grid = await refresh(ctx);
   const route = repairRoute(grid, job.baseline, job.change);
   let result = "";
   try {
     if (route?.length && JSON.stringify(route) === JSON.stringify(job.route)) {
-      result = "Built detour for " + formatDollars(await lay(ctx, route, undefined, job.cost)) + ". ";
+      result = diversionMessages.built(await lay(ctx, route, undefined, job.cost));
     }
   } catch (error) {
     result = String(error) + " ";
@@ -184,7 +174,7 @@ export async function repairPaths(ctx: LiveContext, id: string) {
     if (next) next.prompted = true;
     return { ok: false, message: result + issue };
   }
-  return { ok: true, message: result + "Access verified." + (await requestPatrols(ctx)) };
+  return { ok: true, message: result + diversionMessages.verified(await requestPatrols(ctx)) };
 }
 
 export async function divertPaths(ctx: LiveContext, change: Diversion, signal?: AbortSignal) {
@@ -204,7 +194,7 @@ export async function divertPaths(ctx: LiveContext, change: Diversion, signal?: 
     }) ||
     bypass.some((p) => initial.get(p.x, p.y)?.hasPath)
   )
-    throw new Error("Path diversion changed. Choose a fresh site.");
+    throw new Error(diversionMessages.changed());
   const baseline = accessBaseline(initial, await ctx.client.getRides(), remove);
   let cost = 0;
   let removed = 0;
@@ -226,7 +216,7 @@ export async function divertPaths(ctx: LiveContext, change: Diversion, signal?: 
       const cut = remove.slice(removed).map((p) => {
         const tile = live.get(p.x, p.y);
         if (!tile || !removable(live, tile) || tile.pathZ !== p.pathZ || tile.pathSlopeDir !== p.pathSlopeDir)
-          throw new Error("Path changed or protected.");
+          throw new Error(diversionMessages.pathChanged());
         return tile;
       });
       // Use actual reciprocal edges, never simulated path connectivity, as
@@ -235,7 +225,7 @@ export async function divertPaths(ctx: LiveContext, change: Diversion, signal?: 
       if (problem) throw new Error(problem);
       const diversion = bypass.map((p) => {
         const deck = live.get(p.x, p.y);
-        if (!deck?.hasPath || deck.pathZ !== p.baseZ || deck.pathIsQueue) throw new Error("Replacement path missing.");
+        if (!deck?.hasPath || deck.pathZ !== p.baseZ || deck.pathIsQueue) throw new Error(diversionMessages.replacementMissing());
         return { x: p.x, y: p.y, z: p.baseZ, edges: deck.pathEdges, slope: deck.pathSlopeDir };
       });
       const area = [{ x: t.x, y: t.y, z: t.pathZ, edges: cut[0]!.pathEdges, slope: t.pathSlopeDir }];
@@ -254,16 +244,9 @@ export async function divertPaths(ctx: LiveContext, change: Diversion, signal?: 
     }
   } catch (error) {
     const issue = await verify();
-    throw new Error(
-      "Stopped after " +
-        removed +
-        "/" +
-        remove.length +
-        " cuts. " +
-        String(error) +
-        " Completed paths retained. " +
-        (issue ?? "Access verified." + (await requestPatrols(ctx))),
-    );
+    throw new Error(diversionMessages.cutsStopped(
+      removed, remove.length, String(error), issue ?? diversionMessages.verified(await requestPatrols(ctx)),
+    ));
   }
   const issue = await verify();
   if (issue) throw new Error(issue);

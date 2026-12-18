@@ -13,9 +13,9 @@ import { doorstep, rideAccess } from "../../solver/ride-operations.ts";
 import { planAccess, type AccessJob } from "../../solver/ride-access.ts";
 import { pathSteps } from "../../solver/track-steps.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
-import { formatDollars } from "../currency.ts";
 import type { ActionExecutionFeedback } from "../engine.ts";
 import type { LiveContext } from "./context.ts";
+import { serviceMessages } from "../messages.ts";
 
 const intervals = [10, 20, 30, 45, 60, 120];
 export interface ServiceRequest {
@@ -30,7 +30,6 @@ export interface ServiceRequest {
 }
 const fail = (message: string) => ({ ok: false, message });
 const done = (message: string) => ({ ok: true, message });
-const needsClosure = "Use update_ride to close it first and wait until empty. Reopen separately after servicing.";
 
 async function quote(ctx: LiveContext, calls: EngineActionCall[], request: ServiceRequest, job: string) {
   const { results } = await ctx.client.queryBatch(calls);
@@ -38,19 +37,18 @@ async function quote(ctx: LiveContext, calls: EngineActionCall[], request: Servi
   const snapshot = await ctx.client.getSnapshot();
   const cost = snapshot.attendance?.noMoney ? 0 : results.reduce((v, r) => v + Math.max(0, r.cost), 0);
   if (request.max_cost_dollars === undefined)
-    return done(job + " quoted at " + formatDollars(cost) + ". No change. " +
-      (request.action === "extend_queue" ? "Close the ride first. " : "") + "Repeat with max_cost_dollars to proceed.");
+    return done(serviceMessages.quoted(job, cost, request.action === "extend_queue"));
   if (cost > Math.floor(request.max_cost_dollars * 10) || (cost > 0 && cost > snapshot.cash))
-    return fail(job + " needs " + formatDollars(cost) + ". Check cash and spending cap.");
+    return fail(serviceMessages.tooExpensive(job, cost));
   return null;
 }
 
 async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRequest, job: AccessJob) {
   const st = ride.stations.find((s) => (s.stationIndex ?? 0) === (request.station ?? 0));
-  if (!st) return fail("No such station. Inspect this ride for station numbers.");
+  if (!st) return fail(serviceMessages.noStation());
   // Only new path tiles are added. Closing stops new arrivals. Riders can finish on board.
   if (job === "extend_queue" && request.max_cost_dollars !== undefined && ride.status !== "closed")
-    return fail("Close the ride to extend its queue. No need to wait for riders to exit. Reopen after construction.");
+    return fail(serviceMessages.closeToExtend());
   const grid = await ctx.world.getGrid();
   const revision = ctx.world.getRevision();
   const before = rideAccess(grid)(ride.id, st);
@@ -72,23 +70,19 @@ async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRe
     );
     if (planningGrid !== grid) route = planAccess(planningGrid, ride, st, job);
   }
-  if (!route) return fail("No safe addition found. Check station access, existing queues and one-way signs.");
+  if (!route) return fail(serviceMessages.noRoute());
   const steps = pathSteps(route, (await ctx.catalog.load()).pathStyle);
   const clearing = await clearingFor(
     ctx,
     planningGrid,
     route.filter((p) => p.baseZ >= grid.get(p.x, p.y)!.surfaceZ),
   );
-  const label =
-    job + " at #" + ride.id + " (" + steps.length + (steps.length === 1 ? " tile)" : " tiles)") + (clearing ? " plus " + clearingLabel(clearing) : "");
+  const label = serviceMessages.accessJob(job, ride.id, steps.length, clearing ? clearingLabel(clearing) : undefined);
   if (clearing) {
-    if (!Number.isFinite(clearing.cost)) return fail("Vegetation cannot be removed.");
+    if (!Number.isFinite(clearing.cost)) return fail(serviceMessages.plantsFixed());
     if (request.max_cost_dollars === undefined)
-      return done(
-        label +
-          ". No change. Path price checked after clearing. Repeat with max_cost_dollars to allow clearing even if the path fails.",
-      );
-    if (clearing.cost > Math.floor(request.max_cost_dollars * 10)) return fail("Plant cost exceeds spending cap.");
+      return done(serviceMessages.clearingQuoted(label));
+    if (clearing.cost > Math.floor(request.max_cost_dollars * 10)) return fail(serviceMessages.plantsOverCap());
   }
   return ctx.scenes.scene(label, async () => {
     if (clearing) {
@@ -105,7 +99,7 @@ async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRe
       cap,
       label,
     );
-    if (check) return clearing ? fail("Vegetation cleared. " + check.message) : check;
+    if (check) return clearing ? fail(serviceMessages.afterClearing(check.message)) : check;
     const fresh = await ctx.world.getGrid();
     if (
       (!clearing && revision !== ctx.world.getRevision()) ||
@@ -114,7 +108,7 @@ async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRe
         return !t || t.hasPath || t.hasEntrance || t.hasScenery;
       })
     )
-      return fail("Site changed. Request a new route.");
+      return fail(serviceMessages.siteChanged());
     const result = await executeStagedSteps(ctx.client, ctx.stage, steps, true);
     ctx.world.markDirty({ full: true, rects: [] });
     const after = rideAccess(await ctx.world.getGrid())(ride.id, st);
@@ -127,9 +121,7 @@ async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRe
       (!before.exitOK || after.exitOK) &&
       (!before.entranceOK || after.entranceOK)
     ) {
-      return done(
-        label + " connected. Queue " + after.queue.length + " tiles. Check operations for other rides served.",
-      );
+      return done(serviceMessages.connected(label, after.queue.length));
     }
     // All steps were on empty tiles. Never remove the old queue or its midway.
     const undo = steps
@@ -141,18 +133,18 @@ async function accessJob(ctx: LiveContext, ride: RideSummary, request: ServiceRe
       }));
     const removed = undo.length ? (await ctx.client.executeBatch(undo, false)).completedCount : 0;
     ctx.world.markDirty({ full: true, rects: [] });
-    return fail(label + " did not connect. Removed " + removed + "/" + undo.length + " additions. Recheck access.");
+    return fail(serviceMessages.notConnected(label, removed, undo.length));
   });
 }
 
 export async function serviceRide(ctx: LiveContext, req: ServiceRequest): Promise<ActionExecutionFeedback> {
   const ride = (await ctx.client.getRides()).find((r) => r.id === req.ride_id);
   if (!ride || ride.classification !== "ride" || !ride.maintenance)
-    return fail("Select a ride, excluding shops and facilities.");
+    return fail(serviceMessages.notARide());
   // OpenRCT2 disables vehicle, operating and maintenance tabs on mini golf.
   const golf = ride.type === RideType.MINI_GOLF;
   if (golf && ["trains", "dispatch", "inspection"].includes(req.action))
-    return fail("Mini golf has no train, dispatch or inspection interval controls. Inspect station access instead.");
+    return fail(serviceMessages.golfInspect());
   const m = ride.maintenance;
   const id = ride.id;
   if (req.action === "inspect") {
@@ -164,50 +156,37 @@ export async function serviceRide(ctx: LiveContext, req: ServiceRequest): Promis
       const contents = !t ? "outside map" : t.hasPath ? (t.pathIsQueue ? "queue" : "path") :
         t.hasTrack ? "track" : t.hasEntrance ? "entrance" : t.hasScenery ? "scenery" :
         t.wallEdges ? "wall" : !t.owned ? "unowned" : "clear";
-      return " at (" + p.x + "," + p.y + ", " + contents + ")";
+      return serviceMessages.at(p.x, p.y, contents);
     };
     const trains = ride.operation?.numTrains;
-    const load = ["quarter", "half", "three quarters", "full", "any"][m.departFlags & Flag.WAIT_FOR_LOAD_MASK];
+    const load = serviceMessages.loads[m.departFlags & Flag.WAIT_FOR_LOAD_MASK];
     return done(
       [
-        "#" +
-          id +
-          " " +
-          ride.name +
-          " " +
-          ride.status +
-          (ride.brokenDown ? " broken" : "") +
-          (ride.crashed ? " crashed" : ""),
-        ...(golf ? ["Mini golf has no train, dispatch or inspection interval controls."] : [
-          m.reliability +
-            "% reliable, " +
-            ride.downtime +
-            "% downtime, inspections " +
-            (intervals[m.inspectionInterval] ? intervals[m.inspectionInterval] + " min" : "off"),
-          (trains ? trains + " trains × " + (ride.operation?.numCarsPerTrain ?? "?") + " cars" : "No active trains") +
-            (m.empty ? ", empty" : ", occupied") +
-            ", load " +
-            (m.departFlags & Flag.WAIT_FOR_LOAD ? (load ?? "unknown") : "off") +
-            ", min wait " +
-            (m.departFlags & Flag.WAIT_FOR_MINIMUM_LENGTH ? m.minWait + "s" : "off") +
-            ", max wait " +
-            (m.departFlags & Flag.WAIT_FOR_MAXIMUM_LENGTH ? m.maxWait + "s" : "off"),
+        serviceMessages.rideLine(ride),
+        ...(golf ? [serviceMessages.golfControls()] : [
+          serviceMessages.condition(m.reliability, ride.downtime, intervals[m.inspectionInterval]),
+          serviceMessages.operation({
+            trains,
+            cars: ride.operation?.numCarsPerTrain,
+            empty: m.empty,
+            load: m.departFlags & Flag.WAIT_FOR_LOAD ? (load ?? "unknown") : undefined,
+            minWait: m.departFlags & Flag.WAIT_FOR_MINIMUM_LENGTH ? m.minWait : undefined,
+            maxWait: m.departFlags & Flag.WAIT_FOR_MAXIMUM_LENGTH ? m.maxWait : undefined,
+          }),
         ]),
         ...ride.stations.map((s) => {
           const a = access(id, s);
-          return (
-            "Station " +
-            (s.stationIndex ?? 0) +
-            " entrance " +
-            (!s.hasEntrance ? "absent" : a.entranceOK ? "connected" : "unreachable" + describe(a.approach ?? a.queue.at(-1) ?? doorstep(s.entrance))) +
-            ", exit " +
-            (!s.hasExit ? "absent" : a.exitOK ? "connected" : "no route to gate" + describe(doorstep(s.exit))) +
-            ", queue " +
-            a.queue.length +
-            " tiles, " +
-            (s.queueMinutes ?? 0) +
-            " min"
-          );
+          return serviceMessages.station({
+            index: s.stationIndex ?? 0,
+            hasEntrance: s.hasEntrance,
+            entranceOK: a.entranceOK,
+            entranceAt: s.hasEntrance && !a.entranceOK ? describe(a.approach ?? a.queue.at(-1) ?? doorstep(s.entrance)) : "",
+            hasExit: s.hasExit,
+            exitOK: a.exitOK,
+            exitAt: s.hasExit && !a.exitOK ? describe(doorstep(s.exit)) : "",
+            queueTiles: a.queue.length,
+            queueMinutes: s.queueMinutes ?? 0,
+          });
         }),
       ].join("\n"),
     );
@@ -220,26 +199,26 @@ export async function serviceRide(ctx: LiveContext, req: ServiceRequest): Promis
     calls.push({ action: "ridesetsetting", args: { ride: id, setting, value } });
   if (req.action === "inspection") {
     const index = intervals.indexOf(req.minutes ?? -1);
-    if (index < 0) return fail("Choose inspection minutes from 10, 20, 30, 45, 60 or 120.");
-    if (m.inspectionInterval === index) return done("Inspection interval already set.");
+    if (index < 0) return fail(serviceMessages.inspectionChoices());
+    if (m.inspectionInterval === index) return done(serviceMessages.inspectionUnchanged());
     setting(Setting.INSPECTION_INTERVAL, index);
   } else if (req.action === "refurbish") {
-    if (ride.status !== "closed" || !m.empty) return fail(needsClosure);
-    if (ride.brokenDown || ride.crashed) return fail("Resolve the breakdown or crash before refurbishment.");
+    if (ride.status !== "closed" || !m.empty) return fail(serviceMessages.needsClosure());
+    if (ride.brokenDown || ride.crashed) return fail(serviceMessages.fixBeforeRefurbish());
     calls.push({ action: "ridedemolish", args: { ride: id, modifyType: RideModifyType.RENEW } });
-    const check = await quote(ctx, calls, req, "Refurbishment of #" + id);
+    const check = await quote(ctx, calls, req, serviceMessages.refurbishment(id));
     if (check) return check;
   } else {
     const spec = ride.operation && (await ctx.catalog.coasterSpec(ride.type, ride.operation.objectIndex));
-    if (!spec?.hasTrack || !ride.operation) return fail("Train and dispatch controls require a tracked ride.");
+    if (!spec?.hasTrack || !ride.operation) return fail(serviceMessages.needsTrack());
     if (req.action === "trains") {
-      if (ride.status !== "closed" || !m.empty) return fail(needsClosure);
-      if (ride.brokenDown || ride.crashed) return fail("Resolve ride failures before changing vehicles.");
+      if (ride.status !== "closed" || !m.empty) return fail(serviceMessages.needsClosure());
+      if (ride.brokenDown || ride.crashed) return fail(serviceMessages.fixBeforeVehicles());
       if (
         req.cars_per_train !== undefined &&
         (req.cars_per_train < spec.minCarsPerTrain || req.cars_per_train > spec.maxCarsPerTrain)
       )
-        return fail("Cars per train must be " + spec.minCarsPerTrain + "–" + spec.maxCarsPerTrain + ".");
+        return fail(serviceMessages.carsRange(spec.minCarsPerTrain, spec.maxCarsPerTrain));
       for (const [type, value] of [
         [Vehicle.NUM_CARS_PER_TRAIN, req.cars_per_train],
         [Vehicle.NUM_TRAINS, req.trains],
@@ -261,20 +240,18 @@ export async function serviceRide(ctx: LiveContext, req: ServiceRequest): Promis
       if (flags !== m.departFlags) setting(Setting.DEPARTURE, flags);
       if (min !== m.minWait) setting(Setting.MIN_WAITING_TIME, min);
       if (max !== m.maxWait) setting(Setting.MAX_WAITING_TIME, max);
-      if (!calls.length) return done("Dispatch already set.");
+      if (!calls.length) return done(serviceMessages.dispatchUnchanged());
     }
   }
-  if (!calls.length) return fail("Specify the requested ride setting.");
+  if (!calls.length) return fail(serviceMessages.nothingRequested());
   const result = await ctx.scenes.act(
     calls.map((c) => ({ ...c, rideService: true })),
     true,
   );
   if (result.completedCount !== calls.length)
-    return fail(
-      result.completedCount + "/" + calls.length + " changes applied. " + describeEngineError(result.results),
-    );
+    return fail(serviceMessages.partlyApplied(result.completedCount, calls.length, describeEngineError(result.results)));
   const after = (await ctx.client.getRides()).find((r) => r.id === id);
-  if (!after?.maintenance) return fail("Ride state unavailable after service.");
+  if (!after?.maintenance) return fail(serviceMessages.stateUnavailable());
   const next = after.maintenance;
   const values = new Map<number, number>([
     [Setting.DEPARTURE, next.departFlags],
@@ -283,12 +260,10 @@ export async function serviceRide(ctx: LiveContext, req: ServiceRequest): Promis
     [Setting.INSPECTION_INTERVAL, next.inspectionInterval],
   ]);
   if (calls.some((c) => c.action === "ridesetsetting" && values.get(Number(c.args.setting)) !== c.args.value))
-    return fail("The ride did not retain all settings. Inspect it before retrying.");
+    return fail(serviceMessages.settingsLost());
   if (req.action === "trains")
-    return done(
-      "Requested train configuration. Test or reopen and inspect actual counts. Station limits can reduce them.",
-    );
+    return done(serviceMessages.trainsRequested());
   if (req.action === "refurbish")
-    return done("Refurbished #" + id + " for " + formatDollars(result.results[0]!.cost) + ". Still closed.");
-  return done("Updated " + req.action + " on #" + id + ".");
+    return done(serviceMessages.refurbished(id, result.results[0]!.cost));
+  return done(serviceMessages.updated(req.action, id));
 }
