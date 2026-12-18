@@ -161,7 +161,7 @@ This table lists remaining limitations by ride family. The actual selection also
 
 ## 6. Specialized layouts
 
-| Newly eligible RTD | Supported layout | Limits |
+| RTD | Supported layout | Limits |
 |---|---|---|
 | `SpiralRollerCoaster` | Two linked 90° curved chain lifts, left or right | The station site must fit the climb and a return route. |
 | `FlyingRollerCoaster` | Inverted station, lift and circuit with paired flying twists | Sections must return to the starting rail orientation. |
@@ -174,7 +174,7 @@ These choices are generated from native pieces in `special-layouts.ts`. After st
 
 Run `node scripts/test-special-coaster-motor.ts` with the expansion scenarios installed to check native construction from the SDK catalog through opening. The script uses Extreme Heights for Heartline and Future World for both towers. It omits post-build patrol maintenance.
 
-## 7. Progress on the five priorities
+## 7. Specialty pieces: what works
 
 1. **Vertical drops and holding brakes.** A high chain lift gains 224 world Z units. The 90° plunge consumes 224 units or 208 with the holding brake. The simulator allows a deliberate brake stop. Vertical climbs are currently used only on shuttle spikes.
 2. **Inversions.** The catalog can join barrel rolls, zero-G rolls, inline twists and half loops into level-ended sections. The Immelmann and diving half loop require both twist and half-loop pieces. Native dive loops, quarter loops and large corkscrews remain future work.

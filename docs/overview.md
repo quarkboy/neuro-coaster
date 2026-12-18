@@ -52,7 +52,9 @@ The cursor and simulation patches add what a plugin cannot: an on-screen cursor 
 - Look things up: money, guests and what they are thinking, rides, staff, research, the scenario's goal, and areas of the park.
 - **Build rides, stalls, facilities,** ready-made coasters, transport rides, and new paths.
 - Open, close, test, rename, reprice or demolish a ride.
-- Hire and fire handymen, mechanics, security guards and entertainers.
+- Hire and fire handymen, mechanics, security guards and entertainers, set patrols, send a mechanic to a broken ride, and call for a litter clean-up.
+- Service a ride: inspections, queue and exit access, trains and dispatch, refurbishment.
+- Close, reopen, reconnect or remove stretches of path, and buy land or construction rights.
 - Take or repay loans, set the entry fee, steer research, run advertising.
 - Put out benches, bins and lamps, and repair vandalism.
 - Plant scenery around a ride or area.

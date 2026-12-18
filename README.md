@@ -130,7 +130,7 @@ Run `npm start -- help` for all options. Common flags:
 
 When running `console`, `watch`, or `headless`:
 
-- **Streamer Web Console:** `http://127.0.0.1:4185` (or your LAN IP when using `--console-host=0.0.0.0`). Supports remote **Start / Stop / Restart** of OpenRCT2 (with scenario, GUI/headless, single/versus, and Mock/Neuro SDK selection), **Pause / Resume**, one-click **1x / 2x / 4x / 8x** simulation speed buttons, a **Cursor Speed** slider (Instant, then 0.25x to 3x), a **Cursor** badge (*working*, *ready*, *instant*, *off*), agent nudges, and versus spotlight controls
+- **Streamer Web Console:** `http://127.0.0.1:4185` (or your LAN IP when using `--console-host=0.0.0.0`). Supports remote **Start / Stop / Restart** of OpenRCT2 (with scenario, GUI/headless, single/versus, and Mock/Neuro SDK selection), **Pause / Resume**, one-click **1x / 2x / 4x / 8x** simulation speed buttons, a **Cursor Speed** slider (Instant, then 0.25x to 4x), a **Cursor** badge (*working*, *ready*, *instant*, *off*), agent nudges, and versus spotlight controls
 - **OBS Browser Source Overlay:** `http://127.0.0.1:4185/overlay` (append `?token=...` when `CONSOLE_TOKEN` is set)
 - **In-Window Retro HUD:** Toggleable native OpenRCT2 window inside the game UI
 

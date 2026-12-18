@@ -8,12 +8,6 @@ The version is `PROTOCOL_VERSION` in that file, sent as `v` in every message. A 
 
 ---
 
-Version 20 adds the optional `pathRemoval.diversion` array to guarded path removals. A saved coaster can replace one bare tile per call after the director verifies the remaining network. The plugin rechecks the replacement decks, slopes and edges on every attempt, including occupancy retries. The builder’s own build reservation is allowed. Other reservations still block removal. An empty array means the remaining network already provides a route. Ordinary closures still require their owned no-entry signs.
-
-Version 19 separates navigation thoughts in the retention report and counts their overlap with low happiness, hunger, thirst and wanting to go home. Only aggregates and named ride targets are added.
-
-Version 18 adds guarded path edits to `EngineActionCall`. Both query and execution check `pathRemoval` against the closed area, its remaining path geometry, reservations, occupants and owned signs. The occupancy check returns a refusal without exporting guest coordinates. `openFence` checks the selected mesh fence. `relayEdges` checks the footpath and preserves its current surface and railings. Older plugins could ignore these guards, so the orchestrator requires a matching version.
-
 ## 1. Wire Framing
 
 Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin sockets carry strings only, so there is no binary framing.
@@ -28,7 +22,7 @@ Every message is one UTF-8 JSON object terminated by `\n`. OpenRCT2 plugin socke
 The ping result below is abbreviated.
 
 ```json
-{"v":21,"type":"res","id":1,"ok":true,"result":{"protocolVersion":20}}
+{"v":21,"type":"res","id":1,"ok":true,"result":{"protocolVersion":21}}
 ```
 Or on error:
 ```json
@@ -56,11 +50,11 @@ Or on error:
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `ping` | `{}` | `PingResult` | Protocol version, plugin version, API version, `hasUi`, mode, speed, park name, and connected multiplayer `players`. |
-| `get_snapshot` | `{}` | `ParkSnapshot` | Park KPIs, date, scenario objective, current weather. v17 adds attendance history, admissions, current and previous monthly marketing spend, and campaign rows from patch 0007. An absent campaign list means unavailable. An empty list means none active. v14 adds objectiveLength (metres), objectiveExcitement (hundredths) and objectiveMonthlyIncome (tenths of a dollar) to ScenarioInfo. |
+| `get_snapshot` | `{}` | `ParkSnapshot` | Park KPIs, date, scenario objective, current weather, attendance history, admissions, current and previous monthly marketing spend, and campaign rows from patch 0007. An absent campaign list means unavailable. An empty list means none active. `ScenarioInfo` carries objectiveLength (metres), objectiveExcitement (hundredths) and objectiveMonthlyIncome (tenths of a dollar). |
 | `get_rides` | `{}` | `{ rides: RideSummary[] }` | All rides/stalls/facilities with ratings, prices, stats, stations (including optional entrance and exit coordinates, heights and directions), optional `maintenance` (inspection interval index, reliability, empty flag, departure flags and waits), colours, crashed flag, attributed `owner` (`EditActor`), and `operation` (vehicle object, mode, lift speed, trains and cars) for simulating a ride as it is set up to run. |
 | `get_objects` | `{ objectType }` | `{ objects: LoadedObjectSummary[] }` | Loaded objects of one type (`"ride"`, `"footpath_surface"`, `"footpath_railings"`, `"footpath_addition"`, `"small_scenery"`, `"scenery_group"`, `"terrain_surface"`, `"terrain_edge"`, ...). Scenery carries `flags`, `price`, `height` and its groups; groups carry their `items`. |
 | `get_map_tiles` | `{ x0?, y0?, width?, height? }` | `MapTilesWire` | Columnar tile data for a rectangle (defaults to the whole map). See §5. |
-| `get_guests_summary` | `{}` | `GuestsSummary` | In-park guest needs, navigation complaint counts, top thoughts, 8×8 heat cells, sample guests. v17 adds retention aggregates from visible guest bars, cash and thoughts. v16 replaces litter identity and age fields with a session-local observationId and observedTicks since first sighting. Tile X/Y, world Z and vomit flags remain. |
+| `get_guests_summary` | `{}` | `GuestsSummary` | In-park guest needs, navigation complaint counts, top thoughts, 8×8 heat cells, sample guests, and retention aggregates from visible guest bars, cash and thoughts, with navigation thoughts counted separately and by overlap with low happiness, hunger, thirst and wanting to go home. Litter carries a session-local observationId, observedTicks since first sighting, tile X/Y, world Z and a vomit flag. |
 | `set_staff_patrol_mode` | `{ id, mode }` | `{ ok }` | Store a staff member’s patrol policy (`auto`, `manual` or `roam`). Patrol tile edits are separate game actions. |
 | `get_staff` | `{}` | `{ staff: StaffSummary[] }` | Hired staff with type, location, and orders. |
 | `get_research` | `{}` | `ResearchSummary` | Research funding/priorities and invented ride objects. |
@@ -182,7 +176,16 @@ Multiple `decorations` entries can share a tile. The decoder exposes all owned e
 
 Measured on Crazy Castle (100×100), headless: the full map is about 192 KB and one tick (~25 ms) to fetch; an 8×8 dirty rectangle is about 1.2 KB. One object per tile, the obvious alternative, measured 2,240 KB and three ticks for the full map.
 
-IPC v16 omits the internal scenery score from patch 0004. The ride report uses the published ratings, which can take time to update.
+The wire omits the internal scenery score from patch 0004. The ride report uses the published ratings, which can take time to update.
+
+### Guarded path edits
+
+An `EngineActionCall` can carry a guard that the plugin checks at both query and execution.
+
+- `pathRemoval` is checked against the closed area, its remaining path geometry, reservations, occupants and owned signs. The occupancy check returns a refusal without exporting guest coordinates. Ordinary closures require their owned no-entry signs.
+- `pathRemoval.diversion` lets a saved coaster replace one bare tile per call after the director has verified the remaining network. The plugin rechecks the replacement decks, slopes and edges on every attempt, including occupancy retries. The builder's own build reservation is allowed; other reservations still block removal. An empty array means the remaining network already provides a route.
+- `openFence` checks the selected mesh fence.
+- `relayEdges` checks the footpath and preserves its current surface and railings.
 
 The plugin checks an edit's `expectedDecoration` against the acting agent's park storage record and the current tile at both query and execution. A changed or shared tile fails the check. A restyle uses the game's single placement with the track design clearance flag to include removal costs in the quote.
 

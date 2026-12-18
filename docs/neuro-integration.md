@@ -1,6 +1,6 @@
 # Neuro Integration
 
-How Neuro-Coaster talks to Neuro: the SDK frames it sends and expects, every action with its arguments and replies, the state texts Neuro is shown, and the rules that decide what is accepted when. It describes the code as it is; [PLAN.md](../PLAN.md) §4 holds the high-level design.
+How Neuro-Coaster talks to Neuro: the SDK frames it sends and expects, every action with its arguments and replies, the state texts Neuro is shown, and the rules that decide what is accepted when. It describes the code as it is; [PLAN.md](../PLAN.md) §4 holds the design in brief.
 
 "Neuro" here means whatever is on the other end of the Neuro SDK socket: Neuro-sama, Gary, or the built-in `MockDirector`.
 
@@ -492,8 +492,8 @@ Some things interrupt Neuro with a question. Each is an `actions/force` naming o
 
 ```
 state:
-PARK EVENT (event_id=3): Ride #5 broke down (brakes failure)!
-1. Send/hire a mechanic and focus camera
+PARK EVENT (event_id=3): Ride #5 broke down!
+1. Use existing mechanic coverage or hire if uncovered, and focus camera
 2. Close the ride for now
 
 query:
@@ -502,7 +502,7 @@ Respond with resolve_event(event_id, choice).
 
 | Event | Raised when | Priority | Choice 1 | Choice 2 | Choice 3 | Default |
 |---|---|---|---|---|---|---|
-| Ride breakdown | The game reports a ride broke down. | `high` | Hires a mechanic and focuses the camera on the broken ride. | Closes the ride. | — | 1 |
+| Ride breakdown | The game reports a ride broke down. | `high` | Leaves the repair to a mechanic whose patrol covers the exit, or hires one if nobody does, and focuses the camera on the ride. | Closes the ride. | — | 1 |
 | Vehicle crash | The game reports a crash (with `rideId` resolved from the car when available). | `high` | Closes/resets crashed ride(s) (double close) and focuses camera. | Focuses camera and sends the `rides` inspection report. | — | 1 |
 | Rain | Rain, heavy rain or thunder in a money park with an Information Kiosk selling umbrellas below $20. | `medium` | Rechecks eligibility and raises prices below $20 to $20. | Nothing. | — | 1 |
 | Rain ended | A dry day after a rain event raised umbrella prices, with at least one affected kiosk still at $20. | `medium` | Restores each previous price. | Keeps $20. | Sets `price_dollars` at affected kiosks. | 1 |
@@ -516,7 +516,7 @@ Rules:
 
 - **Events only interrupt a quiet park.** Nothing is raised while a menu or draft is open, a build is running, actions are pending, another force is active, or another event is unanswered. During these periods a breakdown or crash sends an informational notice instead. Other forced prompts are skipped.
 - **Superseding mode transitions dismiss unanswered events.** If Neuro enters `PLACEMENT_MODE` or `COASTER_BUILDER` while an event is open, `activeCrisis` is cleared and its default will not run. The next prompt follows the delivery rules in §5.6.
-- **Timeout.** If no `resolve_event` arrives within 15 seconds, the default is applied and Neuro is told: `[Event #3 timed out -> default #1] Hired a new mechanic and assigned park patrol zones. Focused camera on ride "...".`
+- **Timeout.** If no `resolve_event` arrives within 15 seconds, the default is applied and Neuro is told: `[Event #3 timed out -> default #1] Existing repair coverage from mechanic #12. Check progress in rides. Focused camera on ride "...".`
 - **Cooldown.** The same kind of event is not raised again for 60 seconds (per ride, for breakdowns and identified crashes). Switching between wet and dry weather resets the previous weather event’s cooldown.
 - The outcome is sent as silent context, the same sentence the matching action would produce.
 
@@ -557,7 +557,7 @@ To watch the exchange by hand, run `npm start -- watch --mock` and open the cons
 
 - **Offline context queue is bounded.** When the Neuro socket drops, up to `maxQueuedContexts` (20 by default) unsent `context` messages are buffered and flushed on reconnect; older queued messages are dropped if a disconnect lasts long enough to exceed the buffer, and in-flight `action/result` replies from before the drop are never resent.
 - **Guest actions target sampled guests only.** `guest_action` requires a `guest_id` that appears in the `inspect_park("guests")` sample (up to 8 guests, prioritized by urgent needs or navigation complaints) and fails with `Guest #id not found in recent sample` otherwise.
-- **`ride_breakdown` choice 1 always hires a new mechanic.** It does not dispatch an already-hired mechanic specifically to the broken ride (the game engine dispatches nearby mechanics automatically).
+- **`ride_breakdown` choice 1 does not move anyone.** It hires only when no placed mechanic covers the ride's exit, and otherwise leaves the call to the game. Use `manage_staff` with `dispatch_mechanic` to set a mechanic down at the exit.
 - **Furniture clicks.** The motor selects the Scenery tab and object for placement, repairs and restyling. To remove an item it opens Clear Scenery and right-clicks the furniture at the requested height. Older motors and unreachable targets can fall back to direct actions. Non-square surface paints also use direct execution. Ride voucher campaigns and guest pickup use native windows, with direct placement if the guest drop misses.
 
 ---
