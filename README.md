@@ -152,7 +152,7 @@ When running `console`, `watch`, or `headless`:
 - `scripts/`: Setup, patched OpenRCT2 build (`build-openrct2.sh`), motor self-test, plugin build, environment `doctor`, and Gary launcher (`gary.sh`)
 - `openrct2/`: Pinned OpenRCT2 version, the source patches applied to it (`neuroMotor` cursor, scratch coaster simulator, scenery availability, ratings, wall and sign metadata, active campaigns), and the `neuroMotor` self-test plugin
 - `tests/`: Unit, integration, protocol, solver, camera/console, and benchmark tests; shared fixtures in `tests/helpers/`
-- `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the custom coaster compatibility guide, the IPC protocol, per-phase plans, and the generated window audit
+- `docs/`: The plain-language overview, the development guide, the Neuro integration reference, the custom coaster compatibility guide, the IPC protocol, the project history, and the generated window audit
 
 ## License
 

@@ -18,7 +18,7 @@ Contents:
 
 ## 1. Current status
 
-The [phase plans](phase-3-plan.md) are historical. The table lists where each larger feature stops today. See the [maintenance review](maintenance-review.md) for remaining work.
+[How the project was built](history.md) covers the phases. The table lists where each larger feature stops today. See the [maintenance review](maintenance-review.md) for remaining work.
 
 | Area | Current behavior | Boundary |
 |---|---|---|

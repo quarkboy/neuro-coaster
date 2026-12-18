@@ -74,7 +74,7 @@ UI methods return `{ applied: false, reason: "headless" }` when there is no `ui`
 
 ### 3.1 Motor Methods
 
-These drive the virtual cursor, camera glides and native windows of the patched GUI build (`globalThis.neuroMotor`, see [phase-1.5-plan.md](phase-1.5-plan.md) §3.4). Types are in `packages/protocol/src/motor.ts`. Screen positions are pixels; world positions are world units.
+These drive the virtual cursor, camera glides and native windows of the patched GUI build (`globalThis.neuroMotor`, declared in `NeuroMotor.h` in [the cursor patch](../openrct2/patches/0001-neuro-motor.patch)). Types are in `packages/protocol/src/motor.ts`. Screen positions are pixels; world positions are world units.
 
 | Method | Params | Result | Notes |
 |---|---|---|---|

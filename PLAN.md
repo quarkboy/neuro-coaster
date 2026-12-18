@@ -153,7 +153,7 @@ Inspection remains available during construction. Maintenance cancellation waits
 
 ## 6. History
 
-The project was built in phases, and each has a plan kept as a record of what was intended and what was built: [phase 1](docs/phase-1-plan.md) (plugin bridge, park management, site menus, saved designs), [phase 1.5](docs/phase-1.5-plan.md) (the virtual cursor), [phase 2](docs/phase-2-plan.md) (the scratch simulator and the coaster builder) and [phase 3](docs/phase-3-plan.md) (transport, dueling, attractors, landscaping, shared parks). Later work added interactive non-coaster drafting, tunnels, staffing and patrols, path and land management, ride service and scenario rules. The [development guide](docs/development-guide.md) describes the code as it stands.
+The project was built in four phases. [How the project was built](docs/history.md) records what each set out to do and what it built. The [development guide](docs/development-guide.md) describes the code as it stands.
 
 ---
 
