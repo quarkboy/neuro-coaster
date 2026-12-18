@@ -26,6 +26,7 @@ export function markAction(stage: "confirmed" | "reported" | "prompted") {
 
 export class ActionTimings {
   private recent: ActionTiming[] = [];
+  private awaitingPrompt: ActionTiming[] = [];
 
   begin(call: NeuroActionCall) {
     const timing: ActionTiming = { id: call.id, name: call.name, received: Date.now() };
@@ -38,8 +39,6 @@ export class ActionTimings {
     timing.started = Date.now();
     return active.run(timing, execute).finally(() => { timing.completed = Date.now(); });
   }
-
-  private awaitingPrompt: ActionTiming[] = [];
 
   drained() {
     const now = Date.now();

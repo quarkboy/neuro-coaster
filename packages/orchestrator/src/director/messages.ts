@@ -4,11 +4,13 @@ import { formatDollars } from "./currency.ts";
 /**
  * What the live engine tells Neuro after it has done something, or failed to.
  *
- * Every sentence the engine reports lives here, as a function of the facts it
- * mentions, so the wording can be read, compared and tested in one place and
- * the code that does the work carries no prose. `presenter.ts` holds the
- * longer texts (briefs, reports, menus); `coaster/messages.ts` holds the
- * coaster draft's.
+ * Each sentence is a function of the facts it mentions, so the wording can be
+ * read, compared and tested in one place. `presenter.ts` holds the longer
+ * texts (briefs, reports, menus); `coaster/messages.ts` holds the coaster
+ * draft's.
+ *
+ * Not everything is here yet. The modules for paths, land, ride service,
+ * cleanup, plants and ride drafts word their results inline.
  *
  * `why` is always the game's own explanation, already made readable by
  * `describeEngineError`.

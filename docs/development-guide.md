@@ -406,7 +406,7 @@ See the [maintenance review](maintenance-review.md) for the current priorities.
 - **Wording.** Still inline, and worth moving into message functions when those files are next touched: validation replies in `action-handlers.ts` and `park-director.ts` (about 70 strings), the landscaping planners' `missingReason` and `description`, and `coaster/diagnostics.ts`. `DirectorEngine` methods return `{ ok, message }`, not structured results.
 - **Proposers.** The three proposers in `live/proposals.ts` that dry-run paths share `pathsAccepted`, but each assembles its own proposals.
 - **Import cycles.** `tests/layering.test.ts` checks folders, not cycles inside one; check runtime imports when splitting modules.
-- **Benchmark coverage.** `terraform_zone` is not exercised: it needs a zone the mock would have to choose with care, since clearing trees in the entrance zone would undo the scenery check. The custom coaster is not either: the mock can build one (`customCoaster: true`) but the benchmark does not turn it on.
+- **Benchmark coverage.** `terraform_zone` is not exercised: it needs a zone the mock would have to choose with care, since clearing trees in the entrance zone would undo the scenery check. The custom coaster is not either: the mock builds one only in its `coaster_demo` playbook, which the benchmark does not use.
 
 ### Where 3.4 attached (done)
 

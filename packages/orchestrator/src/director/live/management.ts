@@ -394,6 +394,16 @@ export async function manageFinances(
     : { ok: true, message: financeMessages.updated() };
 }
 
+/** Picks a guest up and sets them down at a world position, as the pincers tool does. */
+function carryGuest(ctx: LiveContext, label: string, guest: { id: number; x: number }, to: { x: number; y: number; z: number }) {
+  return ctx.scenes.scene(label, () =>
+    ctx.scenes.act([
+      { action: "peeppickup", args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 } },
+      { action: "peeppickup", args: { type: PeepPickupType.PLACE, id: guest.id, x: to.x, y: to.y, z: to.z, playerId: 0 } },
+    ]),
+  );
+}
+
 export async function guestAction(
   ctx: LiveContext,
   opts: GuestRequest,
@@ -424,18 +434,7 @@ export async function guestAction(
     if (!target) {
       return { ok: false, message: guestMessages.noPathInZone(zone.name) };
     }
-    const res = await ctx.scenes.scene("guest move", () =>
-      ctx.scenes.act([
-        {
-          action: "peeppickup",
-          args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 },
-        },
-        {
-          action: "peeppickup",
-          args: { type: PeepPickupType.PLACE, id: guest.id, x: target.x, y: target.y, z: target.z, playerId: 0 },
-        },
-      ]),
-    );
+    const res = await carryGuest(ctx, "guest move", guest, target);
     return res.completedCount === 2
       ? { ok: true, message: guestMessages.moved(guest.name, zone.name) }
       : { ok: false, message: guestMessages.moveFailed(describeEngineError(res.results)) };
@@ -445,18 +444,7 @@ export async function guestAction(
   if (!water) {
     return { ok: false, message: guestMessages.noWater() };
   }
-  const res = await ctx.scenes.scene("guest drop", () =>
-    ctx.scenes.act([
-      {
-        action: "peeppickup",
-        args: { type: PeepPickupType.PICKUP, id: guest.id, x: guest.x, y: 0, z: 0, playerId: 0 },
-      },
-      {
-        action: "peeppickup",
-        args: { type: PeepPickupType.PLACE, id: guest.id, x: water.x, y: water.y, z: water.z, playerId: 0 },
-      },
-    ]),
-  );
+  const res = await carryGuest(ctx, "guest drop", guest, water);
   return res.completedCount === 2
     ? { ok: true, message: guestMessages.dropped(guest.name) }
     : { ok: false, message: guestMessages.dropFailed(describeEngineError(res.results)) };

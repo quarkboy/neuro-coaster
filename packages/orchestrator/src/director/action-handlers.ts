@@ -112,9 +112,11 @@ export interface ActionHandler {
   def: NeuroActionDef;
   /** Modes in which the action is accepted. */
   modes: readonly DirectorMode[];
-  /** Opt in only for stable targets with repeatable, side-effect-free preparation.
-   * Menus, drafts, quotes and
-   * changes that can invalidate another target require an empty queue. */
+  /**
+   * Opt in only for stable targets with repeatable, side-effect-free preparation.
+   * Menus, drafts, quotes and changes that can invalidate another target
+   * require an empty queue.
+   */
   queueGroup?: "clock" | "staff" | "rides" | "finances" | "guests" | "camera" | "gate";
   /**
    * Checks everything that can be checked up front. Arguments have already
@@ -127,6 +129,7 @@ const MANAGE: readonly DirectorMode[] = ["PARK_DIRECTOR"];
 const PLACE: readonly DirectorMode[] = ["PLACEMENT_MODE"];
 const COASTER: readonly DirectorMode[] = ["COASTER_BUILDER"];
 const ANY: readonly DirectorMode[] = ["PARK_DIRECTOR", "PLACEMENT_MODE", "COASTER_BUILDER"];
+const EVERYWHERE: readonly DirectorMode[] = [...ANY, "RIDE_BUILDER"];
 
 function dollarsToTenths(value: unknown): number | undefined {
   return typeof value === "number" ? Math.round(value * 10) : undefined;
@@ -179,12 +182,12 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
   },
   {
     def: ACTION_STOP_WORK,
-    modes: [...ANY, "RIDE_BUILDER"],
+    modes: EVERYWHERE,
     prepare: ops => ops.engine.work?.stop() ?? { ok: false, message: "No maintenance job." },
   },
   {
     def: ACTION_INSPECT_PARK,
-    modes: [...ANY, "RIDE_BUILDER"],
+    modes: EVERYWHERE,
     prepare(ops, args) {
       const topic = args.topic as InspectTopic;
       const style = (args.style as string | undefined)?.trim().toLowerCase();
@@ -708,13 +711,11 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       if (rideId !== undefined && !targeted) {
         return { ok: false, message: 'ride_id can only be used with ride_voucher, ride_ads or food_voucher.' };
       }
-      if (targeted && rideId !== undefined) {
-        const world = await ops.world();
-        if (!world.rides.some((r) => r.id === rideId)) {
-          return { ok: false, message: `Unknown ride #${rideId} for ${adCampaign} campaign.` };
-        }
+      const world = await ops.world();
+      if (targeted && !world.rides.some((r) => r.id === rideId)) {
+        return { ok: false, message: `Unknown ride #${rideId} for ${adCampaign} campaign.` };
       }
-      const { rules, attendance } = (await ops.world()).snapshot;
+      const { rules, attendance } = world.snapshot;
       if (attendance?.noMoney && (adCampaign || args.loan_delta_dollars !== undefined || args.park_entry_fee_dollars !== undefined))
         return { ok: false, message: "No-money park. Only research settings apply." };
       if (rules && !rules.gatePrice && args.park_entry_fee_dollars !== undefined)

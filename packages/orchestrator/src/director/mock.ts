@@ -11,8 +11,6 @@ interface MockDirectorOptions {
   thinkMs?: number;
   stepIntervalMs?: number;
   loop?: boolean;
-  /** When true, includes a `custom_coaster` build sequence in the deterministic plan. */
-  customCoaster?: boolean;
   /** Playbook profile: `"balanced"` (default park build) or `"coaster_demo"` (fast custom coaster showcase). */
   playbook?: MockPlaybook;
 }
@@ -148,12 +146,6 @@ export class MockDirector {
             { type: "loan", deltaDollars: 8000 },
             { type: "browse", category: "prebuilt_coaster" },
             { type: "build", category: "prebuilt_coaster", itemNumber: 1 },
-            ...(options.customCoaster
-              ? ([
-                  { type: "browse", category: "custom_coaster" },
-                  { type: "build", category: "custom_coaster", itemNumber: 1 },
-                ] satisfies PlanStep[])
-              : []),
             // Once there are rides and paths worth it: a way across the park, then the park's upkeep and looks.
             { type: "browse", category: "transport_ride" },
             { type: "build", category: "transport_ride", itemNumber: 1 },

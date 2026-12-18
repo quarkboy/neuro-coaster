@@ -64,8 +64,9 @@ export interface BuildPlanPayload {
   kind: "build_plan";
   interactive?: InventedRideInfo;
   plan: BuildPlan;
-  /** World-model revision the plan was made against. */
+  /** Plants to clear before building, when the site was found on a grid without them. */
   clearance?: Clearing;
+  /** World-model revision the plan was made against. */
   revision: number;
   /** Plans the same build at the same site on a newer grid; null if it no longer fits. */
   replan: (grid: TileGrid) => BuildPlan | null;
@@ -74,8 +75,8 @@ export interface BuildPlanPayload {
 export interface CoasterStationPayload {
   kind: "custom_coaster_station";
   stationSite: CustomCoasterStationSite;
-  /** World-model revision the site was found against. */
   clearance?: Clearing;
+  /** World-model revision the site was found against. */
   revision: number;
   /** The existing ride this station sits beside and departs with, when there is one. */
   syncPartner?: SyncPartnerInfo;

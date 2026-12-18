@@ -471,7 +471,6 @@ export class StreamManager implements ConsoleBackend {
           stepIntervalMs: launchCfg.headless ? 400 : 2400,
           loop: true,
           playbook: launchCfg.mockPlaybook,
-          customCoaster: launchCfg.mockPlaybook === "coaster_demo",
         });
         await neuroMock.start();
         mocks.push(neuroMock);
@@ -484,7 +483,6 @@ export class StreamManager implements ConsoleBackend {
           stepIntervalMs: launchCfg.headless ? 500 : 2700,
           loop: true,
           playbook: launchCfg.mockPlaybook,
-          customCoaster: launchCfg.mockPlaybook === "coaster_demo",
         });
         await evilMock.start();
         mocks.push(evilMock);

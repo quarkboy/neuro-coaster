@@ -112,8 +112,9 @@ const LOW_CASH_LOAN = 20_000;
  *
  * Each incoming action is validated and answered immediately (Neuro waits on
  * `action/result`). Writers, operator overrides and event timeouts share
- * one queue. Reports and cooperative stop requests bypass it. What each action does lives in `action-handlers.ts`; this class
- * coordinates events, validation and reporting with DirectorMenus and ActionQueue.
+ * one queue. Reports and cooperative stop requests bypass it. What each
+ * action does lives in `action-handlers.ts`; this class coordinates events,
+ * validation and reporting with DirectorMenus and ActionQueue.
  */
 export class ParkDirector {
   private readonly neuro: NeuroClient;
@@ -136,8 +137,6 @@ export class ParkDirector {
   private readonly maintenance: Maintenance;
   private readonly clock: AgentClock;
   private readonly timings = new ActionTimings();
-
-  getActionTimings() { return this.timings.snapshot(); }
   private readonly motor: ParkDirectorOptions["motor"];
   private drainId = 0;
   private building = false;
@@ -161,7 +160,6 @@ export class ParkDirector {
   private pendingRefresh: Promise<DirectorWorldView> | null = null;
   private stopped = false;
   private abort = new AbortController();
-
   private lastOverdue = new Set<number>();
 
   constructor(neuro: NeuroClient, engine: DirectorEngine, options: ParkDirectorOptions = {}) {
@@ -235,7 +233,7 @@ export class ParkDirector {
       applyCoasterResult: (feedback, kind) => this.applyCoasterResult(feedback, kind),
       toast: (message, title) => this.showToast(message, title),
       openMenu: (...args) => this.menus.openMenu(...args),
-      beginCancel: (menu) => this.beginCancel(menu, `Cancelled ${menu.itemName}`, "engine"),
+      beginCancel: (menu) => this.beginCancel(`Cancelled ${menu.itemName}`, "engine"),
       beginBuild: (menu, proposal, opts) => {
         const build = this.beginBuild(menu, proposal, opts, "engine");
         return async () => {
@@ -283,6 +281,10 @@ export class ParkDirector {
 
   getActiveCrisis(): CrisisEvent | null {
     return this.menus.crisis;
+  }
+
+  getActionTimings() {
+    return this.timings.snapshot();
   }
 
   isBuildingRide(): boolean {
@@ -589,7 +591,6 @@ export class ParkDirector {
   }
 
   private beginCancel(
-    _menu: PlacementMenu,
     message: string,
     source: ActivityEntry["source"],
     tellNeuro = false,
@@ -867,7 +868,7 @@ export class ParkDirector {
       return { ok: false, message: "No active placement menu to cancel." };
     }
     const message = `Operator cancelled placing ${menu.itemName}.`;
-    await this.queue.enqueue(this.beginCancel(menu, message, "operator", true));
+    await this.queue.enqueue(this.beginCancel(message, "operator", true));
     return { ok: true, message };
   }
 
