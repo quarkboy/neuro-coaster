@@ -44,15 +44,25 @@ export function coasterGoal(s: ParkSnapshot) {
   if (s.scenario.objectiveType === "10Rollercoasters") return { min: 600, length: 0 };
 }
 
+/** The names of the ride objects research files under roller coasters, by object index. */
+export function coasterObjects(research: ResearchSummary) {
+  return new Map(research.inventedRides.filter(r => r.category === "rollercoaster").map(r => [r.objectIndex, r.name]));
+}
+
 export function coasterEntries(world: DirectorWorldView) {
   const goal = coasterGoal(world.snapshot);
   if (!goal) return [];
-  const entries = new Set(world.research.inventedRides.filter(r => r.category === "rollercoaster").map(r => r.objectIndex));
+  const entries = coasterObjects(world.research);
   return world.rides.filter(r => r.operation && entries.has(r.operation.objectIndex)).map(ride => ({
     ride,
     qualifies: ride.status === "open" && ride.excitement >= goal.min && goal.length !== undefined &&
       (ride.lengthMetres ?? 0) >= goal.length,
   }));
+}
+
+/** Coaster objects that already count towards the goal. A second ride of one adds nothing. */
+export function qualifiedEntries(world: DirectorWorldView) {
+  return new Set(coasterEntries(world).filter(e => e.qualifies).map(e => e.ride.operation!.objectIndex));
 }
 
 export function siteRecovery(world: DirectorWorldView) {
@@ -75,7 +85,7 @@ export class CoasterTestWatch {
     this.park = world.snapshot.parkName;
     const next = new Map<string, number>();
     const overdue: number[] = [];
-    const coasterIds = new Set(world.research.inventedRides.filter(e => e.category === "rollercoaster").map(e => e.objectIndex));
+    const coasterIds = coasterObjects(world.research);
     for (const r of world.rides) {
       if (r.id === world.constructionRideId || !r.operation || !coasterIds.has(r.operation.objectIndex)) continue;
       if (r.excitement >= 0 || !["open", "testing"].includes(r.status) || r.crashed || r.brokenDown) continue;
@@ -93,7 +103,7 @@ export function challenge(s: ParkSnapshot, rides: RideSummary[], research: Resea
   const goal = coasterGoal(s);
   if (!goal) return [];
   const { min, length } = goal;
-  const entries = new Map(research.inventedRides.filter(r=>r.category === "rollercoaster").map(r=>[r.objectIndex,r.name]));
+  const entries = coasterObjects(research);
   const used = new Set<number>();
   const rows: string[] = [];
   for (const r of rides) {

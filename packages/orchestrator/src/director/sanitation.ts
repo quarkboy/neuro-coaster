@@ -1,4 +1,4 @@
-import { pointKey } from "@neuro-coaster/protocol";
+import { StaffOrders, pointKey } from "@neuro-coaster/protocol";
 import type { StaffSummary } from "@neuro-coaster/protocol";
 import type { DirectorWorldView } from "../world/world-view.ts";
 
@@ -20,7 +20,7 @@ export function litterBrief(world: DirectorWorldView) {
 }
 
 function roaming(staff: StaffSummary[]) {
-  return staff.filter(s => s.staffType === "handyman" && s.patrolMode === "roam" && (s.orders & 1) && s.x >= 0);
+  return staff.filter(s => s.staffType === "handyman" && s.patrolMode === "roam" && (s.orders & StaffOrders.HANDYMAN_SWEEPING) && s.x >= 0);
 }
 
 export function workload(world: DirectorWorldView) {

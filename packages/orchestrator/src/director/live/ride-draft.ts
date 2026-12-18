@@ -1,5 +1,5 @@
 import {
-  RideType, RideModifyType, describeEngineError, type InventedRideInfo,
+  RideType, RideModifyType, TILE_SIZE, TrackElemType, describeEngineError, type InventedRideInfo,
 } from "@neuro-coaster/protocol";
 import { bindStep, withRideOptions, type BuildPlan, type BuildStep } from "../../solver/build-plan.ts";
 import { towerTypes } from "../../solver/custom-rides.ts";
@@ -51,7 +51,7 @@ export class RideDraft {
     this.grid = grid;
     this.supported = supported;
     this.opts = opts;
-    this.stationLength = plan.steps.findIndex(s => s.call.args.trackType === 1) + 1;
+    this.stationLength = plan.steps.findIndex(s => s.call.args.trackType === TrackElemType.END_STATION) + 1;
     this.plan = { ...plan, steps: [], queueTiles: 0, exitTiles: 0 };
     this.release = ctx.stage.hold("ride draft");
   }
@@ -127,13 +127,13 @@ export class RideDraft {
     const position = type === RideType.MAZE
       ? `Half-tile (${last.mazeX},${last.mazeY}). Finish on an east wall at odd X. @ moves, - fills.`
       : towerTypes.has(type) ? `${this.history.length} vertical sections`
-      : head ? `From start (${head.x/32},${head.y/32}), height change ${head.z}, heading ${["W","S","E","N","SW","SE","NE","NW"][head.direction]}` : "";
+      : head ? `From start (${head.x / TILE_SIZE},${head.y / TILE_SIZE}), height change ${head.z}, heading ${["W","S","E","N","SW","SE","NE","NW"][head.direction]}` : "";
     try {
       this.design(this.history, false);
       choices.push("finish");
     } catch {
       if (head && !head.z && !(head.direction & 4) && this.history.length && !towerTypes.has(type)
-          && (type !== RideType.MINI_GOLF || design.trackElements.some(p => p.type >= 201 && p.type <= 205))
+          && (type !== RideType.MINI_GOLF || design.trackElements.some(p => p.type >= TrackElemType.MINI_GOLF_HOLE_A && p.type <= TrackElemType.MINI_GOLF_HOLE_E))
           && type !== RideType.MAZE && type !== RideType.CHAIRLIFT) choices.push("auto");
     }
     choices.push("scrap");

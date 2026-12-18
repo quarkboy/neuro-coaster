@@ -148,7 +148,7 @@ async function changeStaff(
       return { ok: false, message: "Ride #" + ride.id + ": " + mechanicHint(eligible) + "." };
     }
     const mechanic = opts.staffId === undefined ? eligible[0] : member;
-    if (mechanic?.staffType !== "mechanic" || !(mechanic.orders & 2) || mechanic.x < 0)
+    if (mechanic?.staffType !== "mechanic" || !(mechanic.orders & StaffOrders.MECHANIC_FIX_RIDES) || mechanic.x < 0)
       return { ok: false, message: "Select a placed mechanic with repair orders. " + mechanicHint(eligible) + "." };
     let covered = false;
     let attempted = false;

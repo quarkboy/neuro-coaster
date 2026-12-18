@@ -11,7 +11,7 @@ import { composition } from "../sanitation.ts";
 import { moveStaff } from "./patrols.ts";
 
 const identity = (p: LitterSummary) => p.observationId!;
-const sweeper = (s: StaffSummary) => s.staffType === "handyman" && (s.orders & 1) !== 0;
+const sweeper = (s: StaffSummary) => s.staffType === "handyman" && (s.orders & StaffOrders.HANDYMAN_SWEEPING) !== 0;
 const allowed = (s: StaffSummary, p: LitterSummary) =>
   !s.patrol?.length || s.patrol.some(tile => pointKey(tile) === pointKey(p));
 

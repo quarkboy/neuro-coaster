@@ -290,6 +290,10 @@ export const StaffType = {
 
 /** `staffOrders` bitmasks. */
 export const StaffOrders = {
+  /** The single handyman order bit for sweeping paths. */
+  HANDYMAN_SWEEPING: 1,
+  /** The single mechanic order bit for answering breakdowns. */
+  MECHANIC_FIX_RIDES: 2,
   /** Sweep + water gardens + empty bins, no mowing (keeps handymen on paths). */
   HANDYMAN_NO_MOWING: 7,
   /** Inspect + fix rides. */

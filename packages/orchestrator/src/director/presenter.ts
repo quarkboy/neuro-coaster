@@ -9,7 +9,7 @@ import { coversExit } from "../solver/ride-operations.ts";
 import { formatDollars } from "./currency.ts";
 import { presentDraft } from "../coaster/guidance.ts";
 import {
-  RideType, HEAT_CELL_TILES,
+  RideType, StaffOrders, HEAT_CELL_TILES,
   THOUGHT_ITEM_NONE,
   worldToTile,
   type InventedRideInfo,
@@ -597,7 +597,7 @@ function staffReport(world: DirectorWorldView, requestedPage: number): string {
       const area = tiles.length ? `${s.patrolMode ?? "auto"}, ${tiles.length} tiles in zones ${sectors.join(",")}${outside?", outside patrol":""}` : "roaming";
       const stats = report?.workers.get(s.id);
       const details = [area];
-      if (!(s.orders & 1)) details.push("sweeping disabled");
+      if (!(s.orders & StaffOrders.HANDYMAN_SWEEPING)) details.push("sweeping disabled");
       if (stats?.persistent) details.push(`${stats.persistent} persistent in patrol`);
       if (stats?.elapsed && (stats.sweeps || stats.persistent)) details.push(`recent sweeps ${stats.sweeps}`);
       if (stats?.previousBacklog !== undefined && (stats.previousBacklog || stats.persistent))

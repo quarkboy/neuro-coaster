@@ -4,6 +4,7 @@ import { reconnect, removeSection } from "./path-edits.ts";
 import { exitLinks, reconnections } from "../../solver/path-reconnect.ts";
 import { planRemoval } from "../../solver/path-removal.ts";
 import {
+  RctColour,
   TICKS_PER_WEEK,
   describeEngineError,
   tileToWorld,
@@ -17,9 +18,14 @@ import { executeStagedSteps } from "../../stage/run-steps.ts";
 import type { LiveContext } from "./context.ts";
 import type { PathAction } from "../engine.ts";
 
+/** `BannerSetStyleType::NoEntry` in the game's banner style action. */
+const BANNER_STYLE_NO_ENTRY = 2;
+/** The game stores a banner one path step above the path it stands on. */
+const BANNER_ABOVE_PATH = 16;
+
 const place = (g: Gate, object: number): EngineActionCall => ({
   action: "bannerplace",
-  args: { x: tileToWorld(g.x), y: tileToWorld(g.y), z: g.z, direction: g.direction, object, primaryColour: 28 },
+  args: { x: tileToWorld(g.x), y: tileToWorld(g.y), z: g.z, direction: g.direction, object, primaryColour: RctColour.BRIGHT_RED },
 });
 
 async function edit(ctx: LiveContext, tile: TileXY, z: number, call: EngineActionCall) {
@@ -44,7 +50,7 @@ async function toggle(ctx: LiveContext, f: SceneryFeature) {
   await edit(ctx, f, f.z, {
     action: "bannersetstyle",
     expectedFeature: f,
-    args: { id: f.bannerId, type: 2, parameter: f.noEntry ? 0 : 1 },
+    args: { id: f.bannerId, type: BANNER_STYLE_NO_ENTRY, parameter: f.noEntry ? 0 : 1 },
   });
   const current = await read(ctx, f, f.direction);
   if (!current || current.bannerId !== f.bannerId || current.noEntry === f.noEntry)
@@ -239,7 +245,7 @@ export async function managePaths(
       for (const [i, g] of route.gates.entries()) {
         await edit(ctx, g, g.z, calls[i]);
         const f = await read(ctx, g, g.direction);
-        if (!f || f.noEntry || f.z !== g.z + 16 || f.object !== banner.index)
+        if (!f || f.noEntry || f.z !== g.z + BANNER_ABOVE_PATH || f.object !== banner.index)
           throw new Error("Cannot verify new banner.");
         added.push(f);
       }

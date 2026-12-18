@@ -1,7 +1,7 @@
 import { RideType, PERSISTENT_LITTER_TICKS, type ParkSnapshot } from "@neuro-coaster/protocol";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import type { ParkBottleneck } from "../world/analyzer.ts";
-import { coasterEntries, coasterGoal } from "./scenario.ts";
+import { coasterGoal, coasterObjects, qualifiedEntries } from "./scenario.ts";
 
 export type BriefState = Pick<ParkSnapshot, "rating" | "guests"> & {
   park?: string;
@@ -14,7 +14,7 @@ export type BriefState = Pick<ParkSnapshot, "rating" | "guests"> & {
 };
 
 export function qualifiedCount(world: DirectorWorldView) {
-  return new Set(coasterEntries(world).filter(r => r.qualifies).map(r => r.ride.operation!.objectIndex)).size;
+  return qualifiedEntries(world).size;
 }
 
 function alertKey(b: ParkBottleneck) {
@@ -36,7 +36,7 @@ export function designatedCount(world: DirectorWorldView) {
   const minimum = goal.objectiveExcitement;
   if (goal.objectiveType !== "finish5Rollercoasters" || minimum === undefined ||
       !world.rides.some(r => r.indestructibleTrack !== undefined)) return undefined;
-  const entries = new Set(world.research.inventedRides.filter(r => r.category === "rollercoaster").map(r => r.objectIndex));
+  const entries = coasterObjects(world.research);
   return world.rides.filter(r => r.indestructibleTrack && r.operation && entries.has(r.operation.objectIndex) &&
     r.status !== "closed" && r.excitement >= minimum).length;
 }

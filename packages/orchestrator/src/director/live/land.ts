@@ -1,4 +1,4 @@
-import { CLEARANCE_Z, DIR_DELTAS, decodeMapTiles, type TileSummary } from "@neuro-coaster/protocol";
+import { CLEARANCE_Z, DIR_DELTAS, decodeMapTiles, tileToWorld, type TileSummary } from "@neuro-coaster/protocol";
 import type { TileGrid } from "../../world/tile-grid.ts";
 import { formatDollars } from "../currency.ts";
 import type { LiveContext } from "./context.ts";
@@ -139,7 +139,7 @@ export class LandDesk {
       return fail("Parcel changed. Survey again.");
     const centre = tiles[Math.floor(tiles.length/2)]!;
     const call = { action: "landbuyrights", landZ: Math.max(centre.surfaceZ, centre.waterHeight), args: {
-      x1: p.x*32, y1: p.y*32, x2: (p.x+p.size-1)*32, y2: (p.y+p.size-1)*32, setting: p.kind === "land" ? 0 : 1,
+      x1: tileToWorld(p.x), y1: tileToWorld(p.y), x2: tileToWorld(p.x + p.size - 1), y2: tileToWorld(p.y + p.size - 1), setting: p.kind === "land" ? 0 : 1,
     }};
     const [query, snapshot] = await Promise.all([ctx.client.queryBatch([call]), ctx.client.getSnapshot()]);
     const check = query.results[0];
