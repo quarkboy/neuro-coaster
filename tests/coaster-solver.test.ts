@@ -324,6 +324,19 @@ test("diagnostics and applyCoasterFix diagnose stalls, high lateral G, overspeed
     "stall", "station_overspeed", "high_lateral_g", "no_return_path",
   ]);
 
+  // A crash and a blocked piece are located by the section they happen in.
+  const crash = analyzeCoasterSimulation(draft, { ...sim, stalled: false, stationOverspeed: false, crashed: true, crashPieceIndex: 6 });
+  const crashAt = crash.diagnostics.find((d) => d.kind === "crash")!;
+  assert.equal(crashAt.severity, "fatal");
+  assert.equal(crashAt.sectionIndex, sections.findIndex((s) => s.startIndex <= 6 && 6 < s.endIndex));
+  assert.match(crashAt.message, new RegExp(`^Train crashes in section #${crashAt.sectionIndex + 1} \\(.+\\) at 44 mph`));
+  // Inside the station it is the overspeed that is reported.
+  assert.ok(!analyzeCoasterSimulation(draft, { ...sim, crashed: true, crashPieceIndex: 0 }).diagnostics.some((d) => d.kind === "crash"));
+  const blocked = analyzeCoasterSimulation(draft, { ...sim, ok: false, placementError: "Redwood Tree in the way", placementErrorIndex: 6 });
+  assert.deepEqual(blocked.diagnostics.map((d) => [d.kind, d.sectionIndex]), [["blocked", crashAt.sectionIndex]]);
+  assert.match(blocked.diagnostics[0]!.message, /is blocked: Redwood Tree in the way\. Undo back past it/);
+  assert.deepEqual(blocked.fixes, []);
+
   // Three peaks on the same turn share one actionable trim option.
   const peaks = { ...sim, pieceStats: sim.pieceStats.map((piece, i) =>
     i === 6 ? { ...piece, maxVerticalG: 5.8, minVerticalG: -2.5 } : piece) };

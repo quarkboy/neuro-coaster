@@ -13,6 +13,8 @@ export interface RideRatingTuple {
 }
 
 export type CoasterDiagnosticKind =
+  | "blocked"
+  | "crash"
   | "stall"
   | "high_lateral_g"
   | "high_vertical_g"
@@ -128,6 +130,7 @@ export interface CoasterPieceTelemetry {
 export interface CoasterSimResult {
   ok: boolean;
   error?: string;
+  /** The game's own refusal of a piece, and which piece it was. */
   placementError?: string;
   placementErrorIndex?: number;
   /** Native minimum rating checks on the measured track. Absent on older builds. */

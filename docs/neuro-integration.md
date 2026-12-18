@@ -312,6 +312,7 @@ On Inverted Impulse, Reverse Freefall and Air Powered Vertical, choose one launc
 - The close option flags eight or more consecutive flat straights, or a return of at least 20 pieces making up a third or more of the circuit. Both modes allow continuing the design or closing immediately.
 - If the circuit is still open it is closed automatically along the route the builder has been keeping available. If that fails: "Could not auto-close circuit: ...".
 - With only a station: "Cannot finish a coaster with only a station — add track elements first."
+- A crash, a stall and track the game now refuses (something built across it) each appear as a fatal diagnostic naming the section. Assisted mode gives the section without the speed.
 - A coaster that stalls, crashes or has a fatal diagnostic is refused with "Coaster failed safety check before opening: ..." unless the streamer has chaos enabled.
 - Success: `Finished & opened custom coaster "Neuro's Revenge" (#6) [E=6.12 I=5.40 N=3.02] [goth theme].` With `open_immediately: false` it says "placed in test mode". A synchronized partner and a saved design (`Saved as "Neuro's Revenge" in the prebuilt_coaster list.`) are noted in the same message. A save never replaces an earlier design; a repeated name gets a number.
 

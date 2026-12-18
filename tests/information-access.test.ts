@@ -29,6 +29,12 @@ test("Assisted keeps choices and safety advice without numerical previews or est
     assert.doesNotMatch(presentCoasterMessage(message, "assisted"), /E=|3\.7G|est\. Excitement|mph/);
   }
   assert.equal(presentDraft(draft, "engineering").options[1].preview, "E=5.40 I=6.10 N=2.80");
+
+  // A located crash names its section, still without speeds.
+  draft.diagnostics.unshift({ kind: "crash", sectionIndex: 2, severity: "fatal",
+    message: "Train crashes in section #3 (Small drop) at 44 mph." });
+  const located = presentDraft(draft, "assisted").diagnostics;
+  assert.deepEqual(located.filter(d => d.kind === "crash").map(d => d.message), ["Crash risk (section #3)"]);
 });
 
 test("litter memory starts on observation and resets on reuse, absence and rewind", () => {

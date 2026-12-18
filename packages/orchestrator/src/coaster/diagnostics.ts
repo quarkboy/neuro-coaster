@@ -146,9 +146,13 @@ export function analyzeCoasterSimulation(
 
   // Fix IDs follow diagnostic order and are used directly by apply_fix.
   const ctx = { draft, sim, diagnostics, allowed, supported, pushFix };
-  checkStall(ctx);
-  checkStation(ctx);
-  checkForces(ctx);
+  // Track the game refuses cannot be run, so there is nothing else to report on it.
+  if (!checkBlocked(ctx)) {
+    checkCrash(ctx);
+    checkStall(ctx);
+    checkStation(ctx);
+    checkForces(ctx);
+  }
 
   if (opts.returnRouteFound === false) {
     diagnostics.push({
@@ -169,6 +173,35 @@ interface AnalysisContext {
   allowed: (kind: CoasterFixKind, sectionIndex: number) => boolean;
   supported: ReadonlySet<number>;
   pushFix: (fix: Omit<CoasterFix, "fixId">) => void;
+}
+
+/** Whether something now stands where the draft's own track is. */
+function checkBlocked({ draft, sim, diagnostics }: AnalysisContext): boolean {
+  if (!sim.placementError) return false;
+  const sectionIndex = findSectionIndex(draft.sections, sim.placementErrorIndex ?? draft.pieces.length - 1);
+  diagnostics.push({
+    sectionIndex,
+    severity: "fatal",
+    kind: "blocked",
+    message: `Section ${sectionLabel(draft.sections, sectionIndex)} is blocked: ${sim.placementError}. Undo back past it or clear what is in the way.`,
+  });
+  return true;
+}
+
+function checkCrash(ctx: AnalysisContext) {
+  const { draft, sim, diagnostics } = ctx;
+  // A crash inside the station is reported as entering it too fast.
+  if (!sim.crashed || sim.stationOverspeed) return;
+  const pieceIndex = sim.crashPieceIndex ?? draft.pieces.length - 1;
+  const sectionIndex = findSectionIndex(draft.sections, pieceIndex);
+  const mph = Math.round(sim.pieceStats[pieceIndex]?.maxSpeedMph ?? sim.maxSpeedMph);
+  const hint = offerTrim(ctx, sectionIndex, pieceIndex) ? " — add trim brakes before it." : ".";
+  diagnostics.push({
+    sectionIndex,
+    severity: "fatal",
+    kind: "crash",
+    message: `Train crashes in section ${sectionLabel(draft.sections, sectionIndex)} at ${mph} mph${hint}`,
+  });
 }
 
 function checkStall({ draft, sim, allowed, supported, pushFix, diagnostics }: AnalysisContext) {
