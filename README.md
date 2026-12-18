@@ -7,7 +7,7 @@ An independent integration. Bring your own licensed RCT2 files. The built-in moc
 - Start with the [overview](docs/overview.md) and [setup instructions](#prerequisites).
 - For development see the [development guide](docs/development-guide.md), [architecture](PLAN.md), [SDK actions](docs/neuro-integration.md) and [plugin protocol](docs/protocol.md).
 - For coverage see [coasters](docs/coaster-compatibility.md), [57 scenarios](docs/scenario-readiness.md), [UI sweep and motor gaps](docs/ui-sweep.md), [window controls](docs/window-audit.md), [information access](docs/information-access-audit.md) and the [Crazy Castle retrospective](docs/crazy-castle-retrospective.md).
-- See [contributing](CONTRIBUTING.md), [security and private reporting](SECURITY.md) and the [maintenance review](docs/maintenance-review.md).
+- See [contributing](CONTRIBUTING.md), [security and private reporting](SECURITY.md) and the [release checklist](docs/release-checklist.md).
 
 ## Desktop and portable test builds
 

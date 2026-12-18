@@ -18,7 +18,7 @@ Contents:
 
 ## 1. Current status
 
-[How the project was built](history.md) covers the phases. The table lists where each larger feature stops today. See the [maintenance review](maintenance-review.md) for remaining work.
+[How the project was built](history.md) covers the phases. The table lists where each larger feature stops today. The [code sweep retrospective](code-sweep-retrospective.md) lists what was left as it is.
 
 | Area | Current behavior | Boundary |
 |---|---|---|
@@ -388,7 +388,7 @@ Run the [full UI sweep](ui-sweep.md) after changes to native widget bindings. It
 
 ## 8. Open work
 
-See the [maintenance review](maintenance-review.md) for the current priorities.
+See the [code sweep retrospective](code-sweep-retrospective.md) for the habits that keep the code clean and for what no check covers yet.
 
 ### Behaviour to know about
 

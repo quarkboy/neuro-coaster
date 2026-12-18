@@ -54,7 +54,7 @@ git tag -a "$tag" -m "Neuro Coaster $tag"
 git push origin "refs/tags/$tag"
 ```
 
-Each successful platform job uploads a versioned artifact containing both formats and their checksums. Tagged builds are retained for 30 days. For a seven-day test build without a new tag, choose **Actions → Desktop and portable builds → Run workflow**. Neither trigger publishes a GitHub Release. People with read access to the repository may download artifacts. Review the [distribution checklist](maintenance-review.md#release-checklist) before sharing builds, including corresponding source, notices and dependency licenses.
+Each successful platform job uploads a versioned artifact containing both formats and their checksums. Tagged builds are retained for 30 days. For a seven-day test build without a new tag, choose **Actions → Desktop and portable builds → Run workflow**. Neither trigger publishes a GitHub Release. People with read access to the repository may download artifacts. Review the [distribution checklist](release-checklist.md) before sharing builds, including corresponding source, notices and dependency licenses.
 
 For a local build use a fresh checkout, official Node 24 x64, npm, Git, curl and Python 3.10+ with its standard library. Install the native toolchain and dependencies listed in [the workflow](../.github/workflows/portable.yml). Run these commands at the project root.
 
