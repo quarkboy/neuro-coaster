@@ -44,7 +44,6 @@ interface SessionOptions {
  * and the live tests all start from it.
  */
 interface Session {
-  readonly config: AppConfig;
   readonly launcher: OpenRct2Launcher;
   readonly ipc: IpcClient;
   readonly world: WorldModel;
@@ -55,9 +54,6 @@ interface Session {
   readonly engine: LiveDirectorEngine;
   readonly settings: SettingsStore;
   readonly director: ParkDirector;
-  readonly camera: CameraDirector;
-  /** Idle cursor behaviour while nothing is being done. */
-  readonly presence: PresenceDirector;
   readonly controller: SessionController;
   /** Launches OpenRCT2 and connects to the plugin. */
   connect(): Promise<PingResult>;
@@ -137,6 +133,7 @@ export function createSession(options: SessionOptions): Session {
     },
   });
 
+  // Idle cursor behaviour while nothing is being done.
   const presence = new PresenceDirector({
     stage,
     motor,
@@ -145,7 +142,6 @@ export function createSession(options: SessionOptions): Session {
   });
 
   return {
-    config,
     launcher,
     ipc,
     world,
@@ -155,8 +151,6 @@ export function createSession(options: SessionOptions): Session {
     engine,
     settings,
     director,
-    camera,
-    presence,
     controller,
 
     async connect(): Promise<PingResult> {

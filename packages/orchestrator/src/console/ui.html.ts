@@ -1,4 +1,3 @@
-export { renderOverlayHtml } from "./overlay.html.ts";
 import { consoleStyles } from "./ui-styles.ts";
 import { consoleSetup } from "./ui-setup.ts";
 import { consolePanels } from "./ui-panels.ts";

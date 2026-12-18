@@ -237,7 +237,7 @@ export function formatScorecard(sc: BenchmarkScorecard): string {
     `Time: ${sc.finalDate} | Elapsed ticks: ${sc.elapsedTicks} | Wall time: ${(sc.wallMs / 1000).toFixed(1)}s`,
     `KPIs: Cash=${formatDollars(sc.finalCash)}, Loan=${formatDollars(sc.finalLoan)}, Guests=${sc.finalGuests}, Rating=${sc.finalRating}/999`,
     `Park: OpenRides=${sc.openRides}/${sc.totalRides}, Unconnected=${sc.unconnectedRides}, Staff=${sc.staffCount}, LostGuests=${sc.lostGuests}`,
-    `Phase 3: TransportRides=${sc.transportRides}, PathItems=+${sc.pathItemsAdded}, SceneryTiles=+${sc.sceneryTilesAdded}`,
+    `Additions: TransportRides=${sc.transportRides}, PathItems=+${sc.pathItemsAdded}, SceneryTiles=+${sc.sceneryTilesAdded}`,
     `SDK: Sent=${sc.mockStats.actionsSent}, Accepted=${sc.mockStats.actionsAccepted}, Rejected=${sc.mockStats.actionsRejected}, Forces=${sc.mockStats.forcesAnswered}`,
     "Checks:",
     ...sc.checks.map((c) => `  [${c.passed ? "PASS" : "FAIL"}] ${c.name}: ${c.detail}`),

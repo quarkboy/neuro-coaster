@@ -108,28 +108,15 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   );
   // The patched build (scripts/build-openrct2.sh) is what gives the session a cursor, so it is
   // used whenever it has been built. Naming a binary explicitly still wins.
-  const openrct2PatchedGuiBin = layout.gui;
-  const configuredGuiBin = overrides.openrct2GuiBin ?? read("OPENRCT2_BIN");
-  const openrct2GuiBinSource = configuredGuiBin
-    ? "configured"
-    : portable || fs.existsSync(openrct2PatchedGuiBin)
-      ? "patched"
-      : "stock";
-  const openrct2GuiBin =
-    openrct2GuiBinSource === "patched"
-      ? openrct2PatchedGuiBin
-      : resolveFromRoot(rootDir, configuredGuiBin ?? "./vendor/openrct2-app/usr/bin/openrct2");
-  const openrct2PatchedCliBin = layout.cli;
-  const configuredCliBin = overrides.openrct2CliBin ?? read("OPENRCT2_CLI_BIN");
-  const openrct2CliBinSource = configuredCliBin
-    ? "configured"
-    : portable || fs.existsSync(openrct2PatchedCliBin)
-      ? "patched"
-      : "stock";
-  const openrct2CliBin =
-    openrct2CliBinSource === "patched"
-      ? openrct2PatchedCliBin
-      : resolveFromRoot(rootDir, configuredCliBin ?? "./vendor/openrct2-app/usr/bin/openrct2-cli");
+  const pickBinary = (configured: string | undefined, patched: string, stock: string) => {
+    const source: AppConfig["openrct2GuiBinSource"] =
+      configured ? "configured" : portable || fs.existsSync(patched) ? "patched" : "stock";
+    return { source, bin: source === "patched" ? patched : resolveFromRoot(rootDir, configured ?? stock) };
+  };
+  const gui = pickBinary(overrides.openrct2GuiBin ?? read("OPENRCT2_BIN"), layout.gui,
+    "./vendor/openrct2-app/usr/bin/openrct2");
+  const cli = pickBinary(overrides.openrct2CliBin ?? read("OPENRCT2_CLI_BIN"), layout.cli,
+    "./vendor/openrct2-app/usr/bin/openrct2-cli");
   const openrct2DataPath = resolveFromRoot(
     rootDir,
     overrides.openrct2DataPath ??
@@ -151,12 +138,12 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     rootDir,
     rct2DataPath,
-    openrct2GuiBin,
-    openrct2GuiBinSource,
-    openrct2PatchedGuiBin,
-    openrct2CliBin,
-    openrct2CliBinSource,
-    openrct2PatchedCliBin,
+    openrct2GuiBin: gui.bin,
+    openrct2GuiBinSource: gui.source,
+    openrct2PatchedGuiBin: layout.gui,
+    openrct2CliBin: cli.bin,
+    openrct2CliBinSource: cli.source,
+    openrct2PatchedCliBin: layout.cli,
     openrct2DataPath,
     userDataPath,
     pluginBundlePath,

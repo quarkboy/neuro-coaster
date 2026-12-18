@@ -15,7 +15,7 @@ import type {
 import type { ActionExecutionFeedback } from "../director/engine.ts";
 import { MockDirector } from "../director/mock.ts";
 import { errorText } from "../errors.ts";
-import type { SessionSettings } from "../settings.ts";
+import { parseMotorSpeed, type SessionSettings } from "../settings.ts";
 import { createMultiAgentSession } from "./multi-session.ts";
 import { createSession } from "./session.ts";
 
@@ -110,6 +110,21 @@ function defaultLaunchConfig(config: AppConfig, overrides: Partial<StreamLaunchC
   };
 }
 
+/** The session settings a launch starts with. */
+function sessionSettings(launch: StreamLaunchConfig): SessionSettings {
+  return {
+    chaosEnabled: launch.chaosEnabled,
+    autoCamera: launch.autoCamera,
+    hudVisible: launch.hudVisible,
+    autoPauseOnModal: launch.autoPauseOnModal,
+    coasterMode: launch.coasterMode,
+    allowParkOpening: launch.allowParkOpening,
+    slowMaintenance: launch.slowMaintenance,
+    motorSpeed: launch.motorSpeed,
+    gameSpeed: launch.gameSpeed,
+  };
+}
+
 /**
  * Owns the lifecycle of an OpenRCT2 stream session (`startGame`, `stopGame`,
  * `restartGame`) while keeping `ConsoleServer` alive across restarts and standby.
@@ -152,7 +167,6 @@ export class StreamManager implements ConsoleBackend {
   private getLifecycleSnapshot(): StreamLifecycleSnapshot {
     return {
       phase: this.phase,
-      canControlLifecycle: true,
       startedAt: this.startedAt,
       lastError: this.lastError,
       config: { ...this.launchConfig },
@@ -199,17 +213,7 @@ export class StreamManager implements ConsoleBackend {
       neuroConnected: false,
       motor: { state: "off", reason: this.phase },
       mode,
-      settings: {
-        chaosEnabled: this.launchConfig.chaosEnabled,
-        autoCamera: this.launchConfig.autoCamera,
-        hudVisible: this.launchConfig.hudVisible,
-        autoPauseOnModal: this.launchConfig.autoPauseOnModal,
-        coasterMode: this.launchConfig.coasterMode,
-        allowParkOpening: this.launchConfig.allowParkOpening,
-        slowMaintenance: this.launchConfig.slowMaintenance,
-        motorSpeed: this.launchConfig.motorSpeed,
-        gameSpeed: this.launchConfig.gameSpeed,
-      },
+      settings: sessionSettings(this.launchConfig),
       stream,
       agents: [],
       players: [],
@@ -409,9 +413,8 @@ export class StreamManager implements ConsoleBackend {
       if (typeof patch.allowParkOpening === "boolean") this.launchConfig.allowParkOpening = patch.allowParkOpening;
       if (typeof patch.slowMaintenance === "boolean") this.launchConfig.slowMaintenance = patch.slowMaintenance;
       if (isGameSpeed(patch.gameSpeed)) this.launchConfig.gameSpeed = patch.gameSpeed;
-      if (typeof patch.motorSpeed === "number" && Number.isFinite(patch.motorSpeed) && patch.motorSpeed >= 0) {
-        this.launchConfig.motorSpeed = Math.min(4, patch.motorSpeed);
-      }
+      const motorSpeed = parseMotorSpeed(patch.motorSpeed);
+      if (motorSpeed !== undefined) this.launchConfig.motorSpeed = motorSpeed;
     }
 
     if (this.runtime) {
@@ -488,20 +491,25 @@ export class StreamManager implements ConsoleBackend {
         mocks.push(evilMock);
       }
 
+      const managed = (session: {
+        controller: ConsoleBackend;
+        launcher: { onExit(listener: (code: number | null) => void): void };
+        close(): Promise<void>;
+      }): ManagedRuntime => ({
+        controller: session.controller,
+        stop: async () => {
+          await session.close().catch(() => {});
+          await cleanupMocks();
+        },
+        onUnexpectedExit: (cb) => {
+          if (!this.attachOnly) session.launcher.onExit(cb);
+        },
+      });
+
       const neuroWsUrl = neuroMock?.getWsUrl() ?? launchCfg.neuroWsUrl;
       const evilWsUrl = evilMock?.getWsUrl() ?? launchCfg.evilWsUrl;
 
-      const baseSettings: SessionSettings = {
-        chaosEnabled: launchCfg.chaosEnabled,
-        hudVisible: launchCfg.hudVisible,
-        autoCamera: launchCfg.autoCamera,
-        autoPauseOnModal: launchCfg.autoPauseOnModal,
-        coasterMode: launchCfg.coasterMode,
-        allowParkOpening: launchCfg.allowParkOpening,
-        slowMaintenance: launchCfg.slowMaintenance,
-        motorSpeed: launchCfg.motorSpeed,
-        gameSpeed: launchCfg.gameSpeed,
-      };
+      const baseSettings = sessionSettings(launchCfg);
 
       const launchOpts = {
         scenarioPath: launchCfg.scenarioPath,
@@ -536,18 +544,7 @@ export class StreamManager implements ConsoleBackend {
           throw err;
         }
 
-        return {
-          controller: session.controller,
-          stop: async () => {
-            await session.close().catch(() => {});
-            await cleanupMocks();
-          },
-          onUnexpectedExit: (cb) => {
-            if (!this.attachOnly) {
-              session.launcher.onExit(cb);
-            }
-          },
-        };
+        return managed(session);
       }
 
       const session = createSession({
@@ -577,18 +574,7 @@ export class StreamManager implements ConsoleBackend {
         throw err;
       }
 
-      return {
-        controller: session.controller,
-        stop: async () => {
-          await session.close().catch(() => {});
-          await cleanupMocks();
-        },
-        onUnexpectedExit: (cb) => {
-          if (!this.attachOnly) {
-            session.launcher.onExit(cb);
-          }
-        },
-      };
+      return managed(session);
     } catch (err) {
       await cleanupMocks();
       throw err;

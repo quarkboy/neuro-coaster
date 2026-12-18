@@ -32,7 +32,7 @@ function getToken() {
   return new URLSearchParams(location.search).get('token') || '';
 }
 function render(s) {
-  if (!s.park && s.stream && s.stream.canControlLifecycle) {
+  if (!s.park && s.stream) {
     document.getElementById('ov-title').textContent = 'Neuro-Coaster · ' + (s.stream.phase || 'standby').toUpperCase();
     document.getElementById('ov-kpis').textContent = 'Standby — waiting for stream start';
   } else if (s.multiAgent && Array.isArray(s.agents) && s.agents.length > 0) {

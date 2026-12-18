@@ -4,7 +4,8 @@ import type net from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { errorText } from "../errors.ts";
 import type { ConsoleBackend, OverrideCommand } from "./controller.ts";
-import { renderConsoleHtml, renderOverlayHtml } from "./ui.html.ts";
+import { renderOverlayHtml } from "./overlay.html.ts";
+import { renderConsoleHtml } from "./ui.html.ts";
 
 interface ConsoleServerOptions {
   host?: string;

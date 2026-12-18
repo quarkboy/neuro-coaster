@@ -5,7 +5,7 @@ function renderStreamDeck(state) {
   const lifecycleBox = document.getElementById('lifecycle-box');
   const setupBox = document.getElementById('launch-setup');
   const errBox = document.getElementById('stream-error');
-  if (stream && stream.canControlLifecycle) {
+  if (stream) {
     lifecycleBox.style.display = '';
     setupBox.style.display = '';
     const phaseLabels = {

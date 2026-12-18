@@ -10,7 +10,6 @@ import type { WorldModel } from "../world/world-model.ts";
 
 interface RuntimeOptions {
   config: AppConfig;
-  headless: boolean;
   launch?: { ipcPort?: number };
   ipcRequestTimeoutMs?: number;
 }

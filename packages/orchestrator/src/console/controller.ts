@@ -108,7 +108,6 @@ export interface StreamScenarioOption {
 
 export interface StreamLifecycleSnapshot {
   phase: StreamPhase;
-  canControlLifecycle: boolean;
   startedAt: number | null;
   lastError: string | null;
   config: StreamLaunchConfig;
@@ -217,7 +216,12 @@ interface SessionControllerOptions {
   getMotorStatus?: () => MotorStatus;
 }
 
-const DEFAULT_ACCENTS = ["#ff5ca8", "#a855f7", "#38bdf8", "#f59e0b"];
+const AGENT_ACCENTS = ["#ff5ca8", "#a855f7", "#38bdf8", "#f59e0b"];
+
+/** The console colour of the agent at `index` when none was chosen for it. */
+export function agentAccent(index: number): string {
+  return AGENT_ACCENTS[index % AGENT_ACCENTS.length]!;
+}
 
 /** How often the motor is looked at for a change of state worth pushing to the console. */
 const MOTOR_WATCH_MS = 300;
@@ -288,7 +292,7 @@ export class SessionController implements ConsoleBackend {
           ];
     this.agents = rawAgents.map((a, idx) => ({
       ...a,
-      accent: a.accent ?? DEFAULT_ACCENTS[idx % DEFAULT_ACCENTS.length]!,
+      accent: a.accent ?? agentAccent(idx),
     }));
     let fallbackFocus = "auto";
     this.cameraFocusControl = options.cameraFocus ?? {
@@ -490,9 +494,6 @@ export class SessionController implements ConsoleBackend {
           if (typeof value === "boolean") cleanAgent[key] = value;
         }
         await target.settings.update(cleanAgent);
-        if (target.settings === this.settings) {
-          // Single-agent mode shares one store.
-        }
       }
       this.broadcastState();
       return this.getStateSnapshot();
@@ -547,9 +548,6 @@ export class SessionController implements ConsoleBackend {
 
   private async dispatchOverride(cmd: OverrideCommand): Promise<ActionExecutionFeedback> {
     if (cmd.type === "cycle_spotlight") {
-      if (this.agents.length === 0) {
-        return { ok: false, message: "No agents available." };
-      }
       const focus = this.cameraFocusControl.get();
       const current = focus !== "auto" ? focus : (this.cameraFocusControl.getActiveHolder?.() ?? null);
       const idx = this.agents.findIndex((a) => a.id === current);

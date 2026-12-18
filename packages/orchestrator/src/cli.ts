@@ -142,17 +142,10 @@ function buildConfigFromFlags(flags: Flags): AppConfig {
   });
 }
 
-async function runConsoleCommand(flags: Flags, config = buildConfigFromFlags(flags)): Promise<string> {
-  const headless = flags.headless ?? false;
-  const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
+/** What the flags ask of a stream manager, whichever command started it. */
+function managerOptions(flags: Flags, config: AppConfig, headless: boolean, mock: boolean) {
   const ipcPort = intFlag(flags, "ipc-port");
-  const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
-  const coasterDemo = flags["coaster-demo"] ?? false;
-  const mock = flags.mock ?? !flags.sdk;
-  const mockEvil = Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"]));
-
-  let shuttingDown = false;
-  const manager = new StreamManager({
+  return {
     config,
     attachOnly: flags.attach ?? false,
     ...(ipcPort !== undefined ? { ipcPort } : {}),
@@ -161,29 +154,39 @@ async function runConsoleCommand(flags: Flags, config = buildConfigFromFlags(fla
     initialConfig: {
       scenarioPath: config.defaultScenario,
       headless,
-      versus,
+      versus: Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]),
       mock,
-      mockPlaybook: coasterDemo ? "coaster_demo" : "balanced",
-      mockEvil,
+      mockPlaybook: flags["coaster-demo"] ? "coaster_demo" as const : "balanced" as const,
+      mockEvil: Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"])),
       neuroWsUrl: config.neuroSdkWsUrl,
       evilWsUrl: flags["evil-sdk"] ?? "ws://127.0.0.1:8001",
-      thinkMs,
+      thinkMs: intFlag(flags, "think-ms") ?? (headless ? 200 : 2200),
       chaosEnabled: flags.chaos ?? false,
       hudVisible: !flags["no-hud"],
       autoCamera: !flags["no-auto-camera"],
       autoPauseOnModal: flags["auto-pause"] ?? false,
       motorSpeed: config.motorSpeed,
-      gameSpeed: 1,
+      gameSpeed: 1 as const,
     },
-    onLog: (scope, message) => console.log(`[${scope}] ${message}`),
-  });
+    onLog: (scope: string, message: string) => console.log(`[${scope}] ${message}`),
+  };
+}
 
-  const consoleServer = new ConsoleServer({
+function consoleFor(config: AppConfig, manager: StreamManager): ConsoleServer {
+  return new ConsoleServer({
     host: config.consoleHost,
     port: config.consolePort,
     controller: manager,
     ...(config.consoleToken ? { authToken: config.consoleToken } : {}),
   });
+}
+
+async function runConsoleCommand(flags: Flags, config = buildConfigFromFlags(flags)): Promise<string> {
+  const headless = flags.headless ?? false;
+  let shuttingDown = false;
+  // The console stands by with the demo player unless an SDK address was given.
+  const manager = new StreamManager(managerOptions(flags, config, headless, flags.mock ?? !flags.sdk));
+  const consoleServer = consoleFor(config, manager);
 
   const shutdown = async (exitCode: number): Promise<never> => {
     if (!shuttingDown) {
@@ -230,14 +233,9 @@ async function runSetup(flags: Flags) {
 }
 
 async function runSession(headless: boolean, flags: Flags): Promise<void> {
-  const ipcPort = intFlag(flags, "ipc-port");
-  const thinkMs = intFlag(flags, "think-ms") ?? (headless ? 200 : 2200);
-  const attachOnly = flags.attach ?? false;
-  const versus = Boolean(flags.versus || flags["evil-sdk"] || flags["mock-evil"]);
-  const coasterDemo = flags["coaster-demo"] ?? false;
-  const mock = flags.mock ?? (coasterDemo && !flags.sdk);
-  const mockEvil = Boolean(flags["mock-evil"] || (mock && !flags["evil-sdk"]));
   const config = buildConfigFromFlags(flags);
+  // A session expects a real SDK server unless the mock or its coaster demo was asked for.
+  const mock = flags.mock ?? Boolean(flags["coaster-demo"] && !flags.sdk);
 
   let shuttingDown = false;
   let consoleServer: ConsoleServer | null = null;
@@ -254,29 +252,7 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
   };
 
   manager = new StreamManager({
-    config,
-    attachOnly,
-    ...(ipcPort !== undefined ? { ipcPort } : {}),
-    agentId: flags["agent-id"]?.trim() || "neuro",
-    agentName: flags["agent-name"]?.trim() || "Neuro",
-    initialConfig: {
-      scenarioPath: config.defaultScenario,
-      headless,
-      versus,
-      mock,
-      mockPlaybook: coasterDemo ? "coaster_demo" : "balanced",
-      mockEvil,
-      neuroWsUrl: config.neuroSdkWsUrl,
-      evilWsUrl: flags["evil-sdk"] ?? "ws://127.0.0.1:8001",
-      thinkMs,
-      chaosEnabled: flags.chaos ?? false,
-      hudVisible: !flags["no-hud"],
-      autoCamera: !flags["no-auto-camera"],
-      autoPauseOnModal: flags["auto-pause"] ?? false,
-      motorSpeed: config.motorSpeed,
-      gameSpeed: 1,
-    },
-    onLog: (scope, message) => console.log(`[${scope}] ${message}`),
+    ...managerOptions(flags, config, headless, mock),
     onUnexpectedExit: (code) => {
       if (shuttingDown) return;
       if (code !== null && code !== 0) {
@@ -287,12 +263,7 @@ async function runSession(headless: boolean, flags: Flags): Promise<void> {
     onShutdownRequested: () => void shutdown(0),
   });
 
-  consoleServer = new ConsoleServer({
-    host: config.consoleHost,
-    port: config.consolePort,
-    controller: manager,
-    ...(config.consoleToken ? { authToken: config.consoleToken } : {}),
-  });
+  consoleServer = consoleFor(config, manager);
 
   process.on("SIGINT", () => void shutdown(0));
   process.on("SIGTERM", () => void shutdown(0));

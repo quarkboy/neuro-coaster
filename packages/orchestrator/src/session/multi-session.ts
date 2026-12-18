@@ -10,16 +10,12 @@ import {
 import { IpcClient } from "../bridge/ipc-client.ts";
 import { OpenRct2Launcher, type LaunchOptions } from "../bridge/launcher.ts";
 import type { AppConfig } from "../config.ts";
-import {
-  SessionController,
-  type ReservationConsoleSummary,
-} from "../console/controller.ts";
+import { SessionController, agentAccent, type ReservationConsoleSummary } from "../console/controller.ts";
 import { CameraDirector } from "../director/camera-director.ts";
 import { LiveDirectorEngine } from "../director/live-engine.ts";
 import { ParkDirector, type ParkDirectorOptions } from "../director/park-director.ts";
 import { PresenceDirector } from "../director/presence-director.ts";
 import { errorText } from "../errors.ts";
-import { MotorEngine } from "../motor/engine.ts";
 import { connectAgent, createGameClient, createPresentation } from "./runtime.ts";
 import { NeuroClient } from "../neuro/client.ts";
 import { SettingsStore, type SessionSettings } from "../settings.ts";
@@ -62,27 +58,17 @@ interface ManagedAgentHandle {
   readonly accent: string;
   readonly ipc: IpcClient;
   readonly world: WorldModel;
-  readonly stage: Stage;
-  readonly engine: LiveDirectorEngine;
   readonly neuro: NeuroClient;
   readonly settings: SettingsStore;
   readonly director: ParkDirector;
 }
 
 interface MultiAgentSession {
-  readonly config: AppConfig;
   readonly launcher: OpenRct2Launcher;
-  readonly motor: MotorEngine;
-  readonly sharedStage: Stage;
-  readonly settings: SettingsStore;
   readonly agents: ManagedAgentHandle[];
   readonly controller: SessionController;
-  readonly camera: CameraDirector;
-  readonly presence: PresenceDirector;
   connect(): Promise<PingResult>;
   startDirector(opts?: { waitForNeuro?: boolean }): Promise<void>;
-  getCameraFocus(): string;
-  setCameraFocus(focus: string): void;
   close(): Promise<void>;
 }
 
@@ -258,8 +244,6 @@ function createSpotlight(agentIds: string[], notifyLeaseChange: () => void) {
   return { ...lease, setFocus };
 }
 
-const AGENT_ACCENTS = ["#ff5ca8", "#a855f7", "#38bdf8", "#f59e0b"];
-
 export function createMultiAgentSession(options: MultiAgentSessionOptions): MultiAgentSession {
   if (options.agents.length === 0) {
     throw new Error("createMultiAgentSession requires at least one agent.");
@@ -328,11 +312,9 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
     return {
       id: spec.id,
       name: spec.name,
-      accent: spec.accent ?? AGENT_ACCENTS[idx % AGENT_ACCENTS.length]!,
+      accent: spec.accent ?? agentAccent(idx),
       ipc,
       world,
-      stage,
-      engine,
       neuro,
       settings: agentSettings,
       director,
@@ -448,18 +430,9 @@ export function createMultiAgentSession(options: MultiAgentSessionOptions): Mult
   };
 
   return {
-    config,
     launcher,
-    motor,
-    sharedStage,
-    settings,
     agents,
     controller,
-    camera,
-    presence,
-
-    getCameraFocus: lease.getFocus,
-    setCameraFocus: lease.setFocus,
 
     async connect(): Promise<PingResult> {
       if (!attachOnly) {
