@@ -1,11 +1,10 @@
-import { staffCountError, type DirectorEngine } from "../engine.ts";
+import { staffCountError, type FinanceChange, type GuestRequest, type RideUpdate, type StaffRequest } from "../engine.ts";
 import { foodVouchers } from "../../world/food-vouchers.ts";
 import { mechanicLandings, coveringMechanics, coversExit, mechanicHint } from "../../solver/ride-operations.ts";
 import { rebalanceSummary } from "../sanitation.ts";
 import { cleanLitter } from "./cleanup.ts";
 import { markAction } from "../action-timing.ts";
 import { moveStaff, paint, rectangle, rebalanceStaffPatrolZones, requestPatrols } from "./patrols.ts";
-export { rebalanceStaffPatrolZones };
 import { planHandymen, cleaningCoverage, cleaningGraph, zonePaths, connect } from "../../world/handyman.ts";
 import {
   pointKey,
@@ -34,7 +33,6 @@ import { computeZonePatrolBox } from "../../world/zones.ts";
 import type {
   ActionExecutionFeedback,
   CrisisEvent,
-  GuestActionKind,
   RideStatusChange,
 } from "../engine.ts";
 import {
@@ -77,12 +75,8 @@ const RIDE_STATUS_CODE: Record<RideStatusChange, number> = {
 
 export async function updateRide(
   ctx: LiveContext,
-  opts: {
-  rideId: number;
-  status?: RideStatusChange;
-  priceTenths?: number;
-  name?: string;
-}): Promise<ActionExecutionFeedback> {
+  opts: RideUpdate,
+): Promise<ActionExecutionFeedback> {
   const calls: EngineActionCall[] = [];
   if (opts.name) {
     calls.push({ action: "ridesetname", args: { ride: opts.rideId, name: opts.name } });
@@ -120,8 +114,6 @@ export async function demolishRide(ctx: LiveContext, rideId: number): Promise<Ac
     ? { ok: true, message: rideMessages.demolished(rideId) + (await requestPatrols(ctx)) }
     : { ok: false, message: rideMessages.demolishFailed(rideId, describeEngineError(res.results)) };
 }
-
-type StaffRequest = Parameters<DirectorEngine["manageStaff"]>[0];
 
 export function manageStaff(
   ctx: LiveContext,
@@ -342,15 +334,7 @@ async function changeStaff(
 
 export async function manageFinances(
   ctx: LiveContext,
-  opts: {
-    loanDeltaTenths?: number;
-    parkEntryFeeTenths?: number;
-    campaignWeeks?: number;
-    researchFunding?: number;
-    researchFocus?: keyof typeof ResearchCategoryBit;
-    adCampaign?: keyof typeof AdCampaignType;
-    rideId?: number;
-  },
+  opts: FinanceChange,
 ): Promise<ActionExecutionFeedback> {
   const calls: EngineActionCall[] = [];
 
@@ -412,13 +396,7 @@ export async function manageFinances(
 
 export async function guestAction(
   ctx: LiveContext,
-  opts: {
-    guestId: number;
-    action: GuestActionKind;
-    name?: string;
-    zoneId?: number;
-    world: DirectorWorldView;
-  },
+  opts: GuestRequest,
 ): Promise<ActionExecutionFeedback> {
   if (opts.action === "rename") {
     const res = await ctx.scenes.scene("guest rename", () =>

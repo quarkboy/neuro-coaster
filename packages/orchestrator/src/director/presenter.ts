@@ -2,12 +2,11 @@ import { MAX_HANDYMAN_HIRES } from "./engine.ts";
 import { clockLabel } from "./clock.ts";
 import { briefAlerts, briefState, changes, designatedCount, qualifiedCount, type BriefState } from "./brief.ts";
 import { LITTER_WARNING, composition, litterBrief, workload } from "./sanitation.ts";
-import { observePaths, worsened } from "./live/paths.ts";
+import { observePaths, worsened, type PathSurvey } from "./live/paths.ts";
 import { ruleBrief, ledger, challenge, pace, coasterGoal, monthlyNet } from "./scenario.ts";
 import { attendanceBrief, attendanceReport, retentionReport, guestNeeds, marketingSummary } from "./attendance.ts";
 import { coversExit } from "../solver/ride-operations.ts";
 import { formatDollars } from "./currency.ts";
-export { formatDollars } from "./currency.ts";
 import { presentDraft } from "../coaster/guidance.ts";
 import {
   RideType, HEAT_CELL_TILES,
@@ -180,7 +179,12 @@ function testWarnings(world: DirectorWorldView) {
     `#${id} unrated for at least a game month. Inspect with service_ride for dispatch, access or a stalled train before building a replacement.`);
 }
 
-type InspectCatalog = { paths?: Awaited<ReturnType<typeof import("./live/paths.ts").listPaths>>; rows?: string[]; style?: string; search?: string };
+interface InspectCatalog {
+  paths?: PathSurvey;
+  rows?: string[];
+  style?: string;
+  search?: string;
+}
 
 export function formatInspectReport(topic: InspectTopic, world: DirectorWorldView, requestedPage = 1,
   catalog: InspectCatalog = {}): string {

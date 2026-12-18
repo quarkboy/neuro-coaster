@@ -1,48 +1,57 @@
-import { SavedDesignMisses } from "./coaster-discovery.ts";
-import { repairPrompt } from "./live/diversions.ts";
-import { COST_MARGIN } from "./build-executor.ts";
-import { formatDollars } from "./currency.ts";
-import { clearForBuild, clearingLabel } from "./live/vegetation.ts";
-import { countZoneBuildableTiles } from "../solver/terraform.ts";
-import { CoasterTestWatch } from "./scenario.ts";
-import { RideWatch } from "../solver/ride-operations.ts";
-import { serviceRide, type ServiceRequest } from "./live/service.ts";
-import { LandDesk, type LandRequest } from "./live/land.ts";
-
-import { pathWarning, listPaths, managePaths, type PathHistory } from "./live/paths.ts";
-import { requestPatrols } from "./live/patrols.ts";
-import { assistHotspot } from "./live/cleanup.ts";
-import { ParkWork } from "./live/work.ts";
-import { CleaningHistory } from "../world/cleaning-history.ts";
-import { cleaningGraph, cleaningCoverage, litterAccess } from "../world/handyman.ts";
-import { RideDraft } from "./live/ride-draft.ts";
 import type { GameSpeed, HudStateParams, ZoneSummary } from "@neuro-coaster/protocol";
 import type { IpcClient } from "../bridge/ipc-client.ts";
 import type { CoasterTuneOptions } from "../coaster/operating-modes.ts";
+import { RideWatch } from "../solver/ride-operations.ts";
+import { listAvailableSceneryStyles, sceneryMenu } from "../solver/scenery.ts";
+import { countZoneBuildableTiles } from "../solver/terraform.ts";
 import type { Stage } from "../stage/stage.ts";
 import { analyzePark } from "../world/analyzer.ts";
+import { CleaningHistory } from "../world/cleaning-history.ts";
+import { cleaningGraph, cleaningCoverage, litterAccess } from "../world/handyman.ts";
 import type { WorldModel } from "../world/world-model.ts";
+import type { DirectorWorldView } from "../world/world-view.ts";
+import { COST_MARGIN } from "./build-executor.ts";
+import { SavedDesignMisses } from "./coaster-discovery.ts";
+import { formatDollars } from "./currency.ts";
 import type {
   ActionExecutionFeedback,
+  CameraRequest,
   CoasterDraftFeedback,
   CommitSiteFeedback,
   CommitSiteOptions,
   CrisisEvent,
+  DecorateRequest,
   DirectorEngine,
+  FinanceChange,
+  FinishCoasterOptions,
+  FurnishRequest,
+  GuestRequest,
+  PathAction,
   PlacementMenu,
+  RideUpdate,
   SiteProposal,
+  StaffRequest,
+  TerraformRequest,
 } from "./engine.ts";
 import { focusCamera } from "./live/camera-target.ts";
 import { EngineCatalog } from "./live/catalog.ts";
+import { assistHotspot } from "./live/cleanup.ts";
 import { CoasterDrafts } from "./live/coaster-drafts.ts";
 import { commitBuildPlan } from "./live/commit.ts";
 import { SceneRunner, type LiveContext } from "./live/context.ts";
-import { listAvailableSceneryStyles, sceneryMenu } from "../solver/scenery.ts";
+import { repairPrompt } from "./live/diversions.ts";
+import { LandDesk, type LandRequest } from "./live/land.ts";
 import * as landscaping from "./live/landscaping.ts";
 import * as management from "./live/management.ts";
+import { pathWarning, listPaths, managePaths, type PathHistory } from "./live/paths.ts";
+import { rebalanceStaffPatrolZones, requestPatrols } from "./live/patrols.ts";
 import { listBuildCatalog, payloadOf, proposeSites } from "./live/proposals.ts";
+import { RideDraft } from "./live/ride-draft.ts";
+import { serviceRide, type ServiceRequest } from "./live/service.ts";
+import { clearForBuild, clearingLabel } from "./live/vegetation.ts";
+import { ParkWork } from "./live/work.ts";
 import type { BuildMenuOption } from "./presenter.ts";
-import type { DirectorWorldView } from "../world/world-view.ts";
+import { CoasterTestWatch } from "./scenario.ts";
 import type { BuildCategory } from "./schemas.ts";
 
 interface LiveDirectorEngineOptions {
@@ -78,13 +87,13 @@ export class LiveDirectorEngine implements DirectorEngine {
   private readonly savedDesignMisses = new SavedDesignMisses();
   private readonly cleaningHistory = new CleaningHistory();
   private readonly ctx: LiveContext;
+  private readonly pathHistory: PathHistory = new Map();
+  private readonly rideWatch = new RideWatch();
+  private readonly testWatch = new CoasterTestWatch();
+  private readonly land = new LandDesk();
+  private readonly coaster: CoasterDrafts;
   private rideDraft?: RideDraft;
   private creatingRideId?: number;
-
-  private get constructionRideId() {
-    return this.creatingRideId ?? this.rideDraft?.id ?? this.coaster.rideId;
-  }
-  private readonly coaster: CoasterDrafts;
   private readonly menuReservationId: string;
   private hasMenuReservation = false;
   /** Keeps the auto-camera off the candidate sites while a placement menu is open. */
@@ -106,8 +115,12 @@ export class LiveDirectorEngine implements DirectorEngine {
     this.coaster = new CoasterDrafts(this.ctx);
   }
 
+  private get constructionRideId() {
+    return this.creatingRideId ?? this.rideDraft?.id ?? this.coaster.rideId;
+  }
+
   maintainPatrols() {
-    return this.ctx.scenes.scene("patrol zones", () => management.rebalanceStaffPatrolZones(this.ctx));
+    return this.ctx.scenes.scene("patrol zones", () => rebalanceStaffPatrolZones(this.ctx));
   }
 
   assistHotspot(workerId: number, zone: ZoneSummary) {
@@ -232,7 +245,7 @@ export class LiveDirectorEngine implements DirectorEngine {
       payload.revision = this.ctx.world.getRevision();
     }
     if (payload.kind === "build_plan" && payload.interactive) {
-      if (this.rideDraft) return Promise.resolve({ok:false,message:"Finish or scrap the current ride."});
+      if (this.rideDraft) return { ok: false, message: "Finish or scrap the current ride." };
       return RideDraft.start(this.ctx,payload,opts).then(({session,feedback}) => {
         this.rideDraft = session;
         return feedback;
@@ -271,7 +284,7 @@ export class LiveDirectorEngine implements DirectorEngine {
     return this.coaster.applyFix(fixId);
   }
 
-  finishCoaster(opts: Parameters<DirectorEngine["finishCoaster"]>[0]): Promise<CoasterDraftFeedback> {
+  finishCoaster(opts: FinishCoasterOptions): Promise<CoasterDraftFeedback> {
     return this.coaster.finish(opts);
   }
 
@@ -281,7 +294,7 @@ export class LiveDirectorEngine implements DirectorEngine {
 
   // --- Management ------------------------------------------------------------
 
-  updateRide(opts: Parameters<DirectorEngine["updateRide"]>[0]): Promise<ActionExecutionFeedback> {
+  updateRide(opts: RideUpdate): Promise<ActionExecutionFeedback> {
     return management.updateRide(this.ctx, opts);
   }
 
@@ -289,27 +302,27 @@ export class LiveDirectorEngine implements DirectorEngine {
     return management.demolishRide(this.ctx, rideId);
   }
 
-  private readonly pathHistory: PathHistory = new Map();
-
   async listPaths() {
     return listPaths(this.ctx, this.pathHistory);
   }
 
-  repairPrompt() { return repairPrompt(this.ctx); }
+  repairPrompt() {
+    return repairPrompt(this.ctx);
+  }
 
-  managePaths(action: "close" | "reopen" | "remove" | "reconnect", id: string) {
+  managePaths(action: PathAction, id: string) {
     return this.ctx.scenes.scene("paths", () => managePaths(this.ctx, action, id, this.pathHistory));
   }
 
-  manageStaff(opts: Parameters<DirectorEngine["manageStaff"]>[0]): Promise<ActionExecutionFeedback> {
+  manageStaff(opts: StaffRequest): Promise<ActionExecutionFeedback> {
     return management.manageStaff(this.ctx, opts);
   }
 
-  manageFinances(opts: Parameters<DirectorEngine["manageFinances"]>[0]): Promise<ActionExecutionFeedback> {
+  manageFinances(opts: FinanceChange): Promise<ActionExecutionFeedback> {
     return management.manageFinances(this.ctx, opts);
   }
 
-  guestAction(opts: Parameters<DirectorEngine["guestAction"]>[0]): Promise<ActionExecutionFeedback> {
+  guestAction(opts: GuestRequest): Promise<ActionExecutionFeedback> {
     return management.guestAction(this.ctx, opts);
   }
 
@@ -325,14 +338,9 @@ export class LiveDirectorEngine implements DirectorEngine {
     return management.setPaused(this.ctx, paused);
   }
 
-  private readonly rideWatch = new RideWatch();
-  private readonly testWatch = new CoasterTestWatch();
-
   serviceRide(request: ServiceRequest) {
     return serviceRide(this.ctx, request);
   }
-
-  private readonly land = new LandDesk();
 
   manageLand(request: LandRequest): Promise<ActionExecutionFeedback> {
     return this.land.run(this.ctx, request);
@@ -344,7 +352,7 @@ export class LiveDirectorEngine implements DirectorEngine {
 
   // --- Landscaping -----------------------------------------------------------
 
-  furnishArea(opts: Parameters<DirectorEngine["furnishArea"]>[0]): Promise<ActionExecutionFeedback> {
+  furnishArea(opts: FurnishRequest): Promise<ActionExecutionFeedback> {
     return landscaping.furnishArea(this.ctx, opts);
   }
 
@@ -352,17 +360,17 @@ export class LiveDirectorEngine implements DirectorEngine {
     return sceneryMenu(await this.ctx.catalog.loadScenery(), style);
   }
 
-  decorateArea(opts: Parameters<DirectorEngine["decorateArea"]>[0]): Promise<ActionExecutionFeedback> {
+  decorateArea(opts: DecorateRequest): Promise<ActionExecutionFeedback> {
     return landscaping.decorateArea(this.ctx, opts);
   }
 
-  terraformZone(opts: Parameters<DirectorEngine["terraformZone"]>[0]): Promise<ActionExecutionFeedback> {
+  terraformZone(opts: TerraformRequest): Promise<ActionExecutionFeedback> {
     return landscaping.terraformZone(this.ctx, opts);
   }
 
   // --- Camera and HUD --------------------------------------------------------
 
-  focusCamera(opts: Parameters<DirectorEngine["focusCamera"]>[0]): Promise<ActionExecutionFeedback> {
+  focusCamera(opts: CameraRequest): Promise<ActionExecutionFeedback> {
     return focusCamera(this.ctx, opts);
   }
 

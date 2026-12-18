@@ -28,8 +28,8 @@ import type {
   SiteProposal,
 } from "./engine.ts";
 import { crisisMessages } from "./messages.ts";
+import { formatDollars } from "./currency.ts";
 import {
-  formatDollars,
   formatParkBrief,
   formatDate,
   objectiveProgress,
@@ -369,7 +369,7 @@ export class ParkDirector {
     if (this.menus.mode === "PLACEMENT_MODE") return this.menus.promptPlacement();
     if (this.menus.mode === "COASTER_BUILDER") return this.menus.promptCoaster();
     if (this.menus.mode !== "PARK_DIRECTOR") return;
-    const repair = !this.neuro.hasActiveForce() && this.engine.repairPrompt?.();
+    const repair = !this.neuro.hasActiveForce() && this.engine.repairPrompt();
     if (repair) {
       this.timings.prompted();
       this.neuro.forceActions({
@@ -656,7 +656,7 @@ export class ParkDirector {
 
   private editRide(stepId: number, piece: string, name?: string): PreparedAction {
     const draft = this.getActiveRideDraft();
-    if (!draft || !this.engine.editRideDraft) return { ok: false, message: "No active ride draft." };
+    if (!draft) return { ok: false, message: "No active ride draft." };
     if (stepId !== draft.stepId) return { ok: false, message: `Stale step_id (expected ${draft.stepId}).` };
     if (name !== undefined && piece !== "finish" && piece !== "auto") {
       return { ok: false, message: "Set the ride name with finish or auto." };
@@ -668,7 +668,7 @@ export class ParkDirector {
       run: async () => {
         try {
           await this.menus.releaseModalPause();
-          const result = await this.engine.editRideDraft!(stepId, piece, name);
+          const result = await this.engine.editRideDraft(stepId, piece, name);
           this.building = false;
           if (result.ok) markAction("confirmed");
           if (result.rideDraft) return await this.menus.showRideDraft(result.rideDraft, result.message);

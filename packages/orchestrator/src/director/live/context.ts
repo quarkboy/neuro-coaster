@@ -3,6 +3,7 @@ import type { IpcClient } from "../../bridge/ipc-client.ts";
 import type { Stage } from "../../stage/stage.ts";
 import type { WorldModel } from "../../world/world-model.ts";
 import type { EngineCatalog } from "./catalog.ts";
+import type { ParkWork } from "./work.ts";
 
 /**
  * What every part of the live engine works with. `LiveDirectorEngine` builds
@@ -14,7 +15,7 @@ export interface LiveContext {
   readonly world: WorldModel;
   readonly stage: Stage;
   readonly catalog: EngineCatalog;
-  readonly work?: import("./work.ts").ParkWork;
+  readonly work?: ParkWork;
   readonly scenes: SceneRunner;
   /** Optional multi-agent identity for reservation & attribution filtering. */
   readonly agentId?: string;

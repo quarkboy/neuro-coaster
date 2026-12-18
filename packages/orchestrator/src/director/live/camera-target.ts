@@ -1,16 +1,13 @@
 import { tileToWorld, worldToTile, type CameraFocusParams } from "@neuro-coaster/protocol";
-import type { ActionExecutionFeedback, CameraTargetType } from "../engine.ts";
+import type { ActionExecutionFeedback, CameraRequest, CameraTargetType } from "../engine.ts";
 import type { DirectorWorldView } from "../../world/world-view.ts";
 import type { LiveContext } from "./context.ts";
 import { cameraMessages } from "../messages.ts";
 
 export async function focusCamera(
   ctx: LiveContext,
-  opts: {
-  targetType: CameraTargetType;
-  targetId?: number;
-  world: DirectorWorldView;
-}): Promise<ActionExecutionFeedback> {
+  opts: CameraRequest,
+): Promise<ActionExecutionFeedback> {
   const { target, label } = resolveCameraTarget(ctx, opts.targetType, opts.targetId, opts.world);
   await ctx.stage.focus(target);
   return { ok: true, message: cameraMessages.focused(label) };

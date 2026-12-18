@@ -1,5 +1,5 @@
 import { GAME_MULTIPLIERS } from "./clock.ts";
-import { formatDollars } from "./presenter.ts";
+import { formatDollars } from "./currency.ts";
 
 /**
  * What the live engine tells Neuro after it has done something, or failed to.

@@ -6,7 +6,7 @@ import {
 } from "@neuro-coaster/protocol";
 import { planDecorateArea } from "../packages/orchestrator/src/solver/scenery.ts";
 import { sceneryPoses, overlap } from "../packages/orchestrator/src/solver/scenery-space.ts";
-import { validateDecorations } from "../packages/orchestrator/src/director/live/landscaping.ts";
+import { validateDecorations } from "../packages/orchestrator/src/director/live/decoration-budget.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";

@@ -2,12 +2,12 @@ import { markAction } from "../action-timing.ts";
 import { executeBuildPlan } from "../build-executor.ts";
 import type { CoasterTuneOptions } from "../../coaster/operating-modes.ts";
 import { CoasterDraftSession } from "../../coaster/session.ts";
-import type { ColorTheme } from "../../solver/color-themes.ts";
 import type {
   ActionExecutionFeedback,
   CoasterDraftFeedback,
   CommitSiteFeedback,
   CommitSiteOptions,
+  FinishCoasterOptions,
   PlacementMenu,
   SiteProposal,
 } from "../engine.ts";
@@ -141,14 +141,7 @@ export class CoasterDrafts {
   }
 
   /** Closes the circuit if need be, opens the ride, and ends the draft. A refused finish leaves it open. */
-  async finish(opts: {
-    name: string;
-    priceTenths?: number;
-    colorTheme?: ColorTheme;
-    openImmediately: boolean;
-    saveTd6?: boolean;
-    chaosEnabled?: boolean;
-  }): Promise<CoasterDraftFeedback> {
+  async finish(opts: FinishCoasterOptions): Promise<CoasterDraftFeedback> {
     if (!this.draft) return NO_DRAFT;
     const { saveTd6, ...finish } = opts;
     const { ctx } = this;

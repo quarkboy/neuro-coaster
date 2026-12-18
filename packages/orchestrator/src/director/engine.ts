@@ -22,6 +22,11 @@ import type {
   GroundStyle,
   TerraformOperation,
 } from "./options.ts";
+import type { LandRequest } from "./live/land.ts";
+import type { PathSurvey } from "./live/paths.ts";
+import type { RideDraftView } from "./live/ride-draft.ts";
+import type { ServiceRequest } from "./live/service.ts";
+import type { ParkWork } from "./live/work.ts";
 import type { BuildMenuOption } from "./presenter.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import type { BuildCategory } from "./schemas.ts";
@@ -77,7 +82,7 @@ export interface ActionExecutionFeedback {
 }
 
 export interface CommitSiteFeedback extends ActionExecutionFeedback {
-  rideDraft?: import("./live/ride-draft.ts").RideDraftView;
+  rideDraft?: RideDraftView;
   /** Built ride ID when a ride/attraction/station was created. */
   rideId?: number;
   /** Present when choosing a `custom_coaster` station enters `COASTER_BUILDER` mode. */
@@ -107,6 +112,9 @@ export const STAFF_ACTIONS = [
 ] as const;
 export type StaffAction = (typeof STAFF_ACTIONS)[number];
 
+export const PATH_ACTIONS = ["close", "reopen", "remove", "reconnect"] as const;
+export type PathAction = (typeof PATH_ACTIONS)[number];
+
 export const RIDE_STATUSES = ["open", "close", "test"] as const;
 export type RideStatusChange = (typeof RIDE_STATUSES)[number];
 
@@ -125,19 +133,96 @@ export interface CommitSiteOptions {
   signal?: AbortSignal;
 }
 
+export interface FinishCoasterOptions {
+  name: string;
+  priceTenths?: number;
+  colorTheme?: ColorTheme;
+  openImmediately: boolean;
+  saveTd6?: boolean;
+  chaosEnabled?: boolean;
+}
+
+export interface RideUpdate {
+  rideId: number;
+  status?: RideStatusChange;
+  priceTenths?: number;
+  name?: string;
+}
+
+export interface StaffRequest {
+  action: StaffAction;
+  count?: number;
+  staffId?: number;
+  rideId?: number;
+  zoneId?: number;
+  world?: DirectorWorldView;
+}
+
+export interface FinanceChange {
+  loanDeltaTenths?: number;
+  parkEntryFeeTenths?: number;
+  campaignWeeks?: number;
+  researchFunding?: number;
+  researchFocus?: ResearchFocus;
+  adCampaign?: AdCampaign;
+  rideId?: number;
+}
+
+export type FurnishRequest = FurnishOptions & {
+  budgetCapTenths?: number;
+  world: DirectorWorldView;
+};
+
+export type DecorateRequest = CreativeOptions & {
+  targetType: DecorateTargetType;
+  targetId?: number;
+  style: string;
+  density: DecorateDensity;
+  layout?: DecorateLayout;
+  placement?: DecoratePlacement;
+  signText?: string;
+  mode?: DecorateMode;
+  colorTheme?: ColorTheme;
+  budgetCapTenths?: number;
+  world: DirectorWorldView;
+};
+
+export interface TerraformRequest {
+  zoneId: number;
+  operation: TerraformOperation;
+  groundStyle?: GroundStyle;
+  plantFocus?: TileXY;
+  budgetCapTenths?: number;
+  world: DirectorWorldView;
+}
+
+export interface CameraRequest {
+  targetType: CameraTargetType;
+  targetId?: number;
+  world: DirectorWorldView;
+}
+
+export interface GuestRequest {
+  guestId: number;
+  action: GuestActionKind;
+  name?: string;
+  zoneId?: number;
+  world: DirectorWorldView;
+}
+
 /**
  * Everything the director can ask of the game. `ParkDirector` decides *what*
  * to do from Neuro's actions; an engine knows *how* to do it in OpenRCT2.
  * The live implementation is `LiveDirectorEngine`; tests substitute stubs.
  */
 export interface DirectorEngine {
-  listPaths?(): Promise<Awaited<ReturnType<typeof import("./live/paths.ts").listPaths>>>;
-  repairPrompt?(): string | undefined;
-  managePaths?(action: "close" | "reopen" | "remove" | "reconnect", id: string): Promise<ActionExecutionFeedback>;
-  readonly work?: import("./live/work.ts").ParkWork;
+  refreshWorld(): Promise<DirectorWorldView>;
+
+  /** Background maintenance. An engine without it leaves all three out. */
+  readonly work?: ParkWork;
   maintainPatrols?(): Promise<string>;
   assistHotspot?(workerId: number, zone: ZoneSummary): Promise<string>;
-  refreshWorld(): Promise<DirectorWorldView>;
+
   listBuildCatalog(category: BuildCategory, world: DirectorWorldView): Promise<BuildMenuOption[]>;
   /** Finds sites, and shows them on stage (camera + highlight). */
   proposeSites(
@@ -156,82 +241,22 @@ export interface DirectorEngine {
     proposal: SiteProposal,
     opts: CommitSiteOptions,
   ): Promise<CommitSiteFeedback>;
-  editRideDraft?(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback>;
+  editRideDraft(stepId: number, move: string, name?: string): Promise<CommitSiteFeedback>;
+
   addCoasterElement(choice: number): Promise<CoasterDraftFeedback>;
   undoCoasterElements(count: number): Promise<CoasterDraftFeedback>;
   tuneCoaster(opts: CoasterTuneOptions): Promise<CoasterDraftFeedback>;
   applyCoasterFix(fixId: number): Promise<CoasterDraftFeedback>;
-  finishCoaster(opts: {
-    name: string;
-    priceTenths?: number;
-    colorTheme?: ColorTheme;
-    openImmediately: boolean;
-    saveTd6?: boolean;
-    chaosEnabled?: boolean;
-  }): Promise<CoasterDraftFeedback>;
+  finishCoaster(opts: FinishCoasterOptions): Promise<CoasterDraftFeedback>;
   scrapCoaster(): Promise<ActionExecutionFeedback>;
-  updateRide(opts: {
-    rideId: number;
-    status?: RideStatusChange;
-    priceTenths?: number;
-    name?: string;
-  }): Promise<ActionExecutionFeedback>;
+
+  updateRide(opts: RideUpdate): Promise<ActionExecutionFeedback>;
+  serviceRide(request: ServiceRequest): Promise<ActionExecutionFeedback>;
   demolishRide(rideId: number): Promise<ActionExecutionFeedback>;
-  manageStaff(opts: {
-    action: StaffAction;
-    count?: number;
-    staffId?: number;
-    rideId?: number;
-    zoneId?: number;
-    world?: DirectorWorldView;
-  }): Promise<ActionExecutionFeedback>;
-  manageFinances(opts: {
-    loanDeltaTenths?: number;
-    parkEntryFeeTenths?: number;
-    campaignWeeks?: number;
-    researchFunding?: number;
-    researchFocus?: ResearchFocus;
-    adCampaign?: AdCampaign;
-    rideId?: number;
-  }): Promise<ActionExecutionFeedback>;
-  furnishArea(opts: FurnishOptions & {
-    budgetCapTenths?: number;
-    world: DirectorWorldView;
-  }): Promise<ActionExecutionFeedback>;
-  listScenery?(style?: string): Promise<string[]>;
-  decorateArea(opts: CreativeOptions & {
-    targetType: DecorateTargetType;
-    targetId?: number;
-    style: string;
-    density: DecorateDensity;
-    layout?: DecorateLayout;
-    placement?: DecoratePlacement;
-    signText?: string;
-    mode?: DecorateMode;
-    colorTheme?: ColorTheme;
-    budgetCapTenths?: number;
-    world: DirectorWorldView;
-  }): Promise<ActionExecutionFeedback>;
-  terraformZone(opts: {
-    zoneId: number;
-    operation: TerraformOperation;
-    groundStyle?: GroundStyle;
-    plantFocus?: TileXY;
-    budgetCapTenths?: number;
-    world: DirectorWorldView;
-  }): Promise<ActionExecutionFeedback>;
-  focusCamera(opts: {
-    targetType: CameraTargetType;
-    targetId?: number;
-    world: DirectorWorldView;
-  }): Promise<ActionExecutionFeedback>;
-  guestAction(opts: {
-    guestId: number;
-    action: GuestActionKind;
-    name?: string;
-    zoneId?: number;
-    world: DirectorWorldView;
-  }): Promise<ActionExecutionFeedback>;
+  manageStaff(opts: StaffRequest): Promise<ActionExecutionFeedback>;
+  manageFinances(opts: FinanceChange): Promise<ActionExecutionFeedback>;
+  manageLand(request: LandRequest): Promise<ActionExecutionFeedback>;
+  guestAction(opts: GuestRequest): Promise<ActionExecutionFeedback>;
   resolveCrisis(
     crisis: CrisisEvent,
     choice: number,
@@ -239,8 +264,18 @@ export interface DirectorEngine {
   ): Promise<ActionExecutionFeedback>;
   setGameSpeed(speed: GameSpeed): Promise<ActionExecutionFeedback>;
   setPaused(paused: boolean): Promise<ActionExecutionFeedback & { changed: boolean }>;
-  serviceRide?(request: import("./live/service.ts").ServiceRequest): Promise<ActionExecutionFeedback>;
-  manageLand?(request: import("./live/land.ts").LandRequest): Promise<ActionExecutionFeedback>;
   setParkOpen(open: boolean): Promise<ActionExecutionFeedback>;
+
+  listPaths(): Promise<PathSurvey>;
+  /** A forced prompt for guest paths this engine cut and has yet to reconnect. */
+  repairPrompt(): string | undefined;
+  managePaths(action: PathAction, id: string): Promise<ActionExecutionFeedback>;
+
+  furnishArea(opts: FurnishRequest): Promise<ActionExecutionFeedback>;
+  listScenery(style?: string): Promise<string[]>;
+  decorateArea(opts: DecorateRequest): Promise<ActionExecutionFeedback>;
+  terraformZone(opts: TerraformRequest): Promise<ActionExecutionFeedback>;
+
+  focusCamera(opts: CameraRequest): Promise<ActionExecutionFeedback>;
   updateHud(params: HudStateParams): Promise<void>;
 }

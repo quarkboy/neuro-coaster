@@ -1,25 +1,16 @@
 import { validateDecorations } from "./decoration-budget.ts";
-export { validateDecorations } from "./decoration-budget.ts";
 import { signNameCall, featurePaintable } from "../../solver/features.ts";
 import { wallPaintable } from "../../solver/walls.ts";
-import type { DecoratePlacement } from "../../solver/scenery-space.ts";
 import { sceneryContext } from "../../solver/scenery-context.ts";
-import type { ColorTheme } from "../../solver/color-themes.ts";
 import { DIR_DELTAS, SmallSceneryFlag, describeEngineError, rotateXY, tileKey, worldToTile, type TileXY } from "@neuro-coaster/protocol";
 import type { AreaPlan } from "../../solver/area-plan.ts";
 import type { BuildStep } from "../../solver/build-plan.ts";
-import { planDecorateArea, type CreativeOptions, type DecorateDensity, type DecorateLayout, type DecorateMode, type DecorateTargetType } from "../../solver/scenery.ts";
-import {
-  countZoneBuildableTiles,
-  planTerraformZone,
-  type GroundStyle,
-  type TerraformOperation,
-} from "../../solver/terraform.ts";
-import { planFurnishArea, type FurnishOptions } from "../../solver/upkeep.ts";
+import { planDecorateArea } from "../../solver/scenery.ts";
+import { countZoneBuildableTiles, planTerraformZone } from "../../solver/terraform.ts";
+import { planFurnishArea } from "../../solver/upkeep.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
-import type { ActionExecutionFeedback } from "../engine.ts";
+import type { ActionExecutionFeedback, DecorateRequest, FurnishRequest, TerraformRequest } from "../engine.ts";
 import { landscapeMessages } from "../messages.ts";
-import type { DirectorWorldView } from "../../world/world-view.ts";
 import type { LiveContext } from "./context.ts";
 
 /**
@@ -174,10 +165,7 @@ async function planningInputs(ctx: LiveContext) {
 
 export async function furnishArea(
   ctx: LiveContext,
-  opts: FurnishOptions & {
-    budgetCapTenths?: number;
-    world: DirectorWorldView;
-  },
+  opts: FurnishRequest,
 ): Promise<ActionExecutionFeedback> {
   // Guest vandalism happens in the simulation without a map_dirty game action.
   // Linking a queue can also change ownership far from the edited tile.
@@ -203,19 +191,7 @@ export async function furnishArea(
 
 export async function decorateArea(
   ctx: LiveContext,
-  opts: CreativeOptions & {
-    targetType: DecorateTargetType;
-    targetId?: number;
-    style: string;
-    density: DecorateDensity;
-    layout?: DecorateLayout;
-    placement?: DecoratePlacement;
-    signText?: string;
-    mode?: DecorateMode;
-    colorTheme?: ColorTheme;
-    budgetCapTenths?: number;
-    world: DirectorWorldView;
-  },
+  opts: DecorateRequest,
 ): Promise<ActionExecutionFeedback> {
   const rideId = opts.targetType === "ride" ? opts.targetId : undefined;
   const [catalog, grid, snapshot, reservations, rides, staff] = await Promise.all([
@@ -323,14 +299,7 @@ export async function decorateArea(
 
 export async function terraformZone(
   ctx: LiveContext,
-  opts: {
-    zoneId: number;
-    operation: TerraformOperation;
-    groundStyle?: GroundStyle;
-    plantFocus?: TileXY;
-    budgetCapTenths?: number;
-    world: DirectorWorldView;
-  },
+  opts: TerraformRequest,
 ): Promise<ActionExecutionFeedback> {
   const { catalog, grid } = await planningInputs(ctx);
   const plants = opts.plantFocus || opts.operation === "clear_plants" ? await ctx.catalog.loadScenery() : undefined;

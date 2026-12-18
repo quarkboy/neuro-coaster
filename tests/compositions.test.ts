@@ -5,7 +5,7 @@ import { makeStubWorld } from "./helpers/stub-engine.ts";
 import { makeParkGrid } from "./helpers/offline-world.ts";
 import { withLiveDirector } from "./helpers/live-session.ts";
 import { planDecorateArea } from "../packages/orchestrator/src/solver/scenery.ts";
-import { validateDecorations } from "../packages/orchestrator/src/director/live/landscaping.ts";
+import { validateDecorations } from "../packages/orchestrator/src/director/live/decoration-budget.ts";
 
 test("a plaza shares one quote, tile reservations and density limit across categories", async () => {
   const grid = makeParkGrid(32,32);

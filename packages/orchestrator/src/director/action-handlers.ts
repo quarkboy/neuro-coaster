@@ -21,6 +21,7 @@ import type {
   GroundStyle,
   TerraformOperation,
 } from "./options.ts";
+import type { ServiceRequest } from "./live/service.ts";
 import type { NeuroActionDef } from "../neuro/types.ts";
 import type {
   ActionExecutionFeedback,
@@ -30,6 +31,7 @@ import type {
   CrisisEvent,
   DirectorEngine,
   GuestActionKind,
+  PathAction,
   PlacementMenu,
   RideStatusChange,
   SiteProposal,
@@ -171,9 +173,8 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     def: ACTION_MANAGE_PATHS,
     modes: MANAGE,
     prepare(ops,args) {
-      if (!ops.engine.managePaths) return { ok: false, message: "Path management unavailable." };
       return engineAction(ops, "Checking guest paths.", () =>
-        ops.engine.managePaths!(args.action as "close" | "reopen" | "remove" | "reconnect", args.id as string));
+        ops.engine.managePaths(args.action as PathAction, args.id as string));
     },
   },
   {
@@ -198,8 +199,8 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
         run: async () => {
           const world = await ops.refreshWorld();
           ops.note(`Sent ${topic} report`);
-          const rows = topic === "scenery" ? await ops.engine.listScenery?.(style) : undefined;
-          const paths = topic === "paths" ? await ops.engine.listPaths?.() : undefined;
+          const rows = topic === "scenery" ? await ops.engine.listScenery(style) : undefined;
+          const paths = topic === "paths" ? await ops.engine.listPaths() : undefined;
           const progress = ops.engine.work?.status;
           ops.tell((progress ? progress + "\n" : "") + formatInspectReport(topic, world, page, { rows, style, search, paths }));
         },
@@ -560,8 +561,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     queueGroup: "rides",
     modes: MANAGE,
     prepare(ops, args) {
-      if (!ops.engine.serviceRide) return { ok:false, message:"Ride service unavailable." };
-      const request = args as unknown as import("./live/service.ts").ServiceRequest;
+      const request = args as unknown as ServiceRequest;
       const access = ["repair_entrance","repair_exit","extend_queue"].includes(request.action);
       if ((request.action === "inspection") !== (request.minutes !== undefined) ||
           (request.action === "dispatch") !== (request.dispatch !== undefined) ||
@@ -569,7 +569,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
           (!access && (request.station !== undefined || (request.action !== "refurbish" && request.max_cost_dollars !== undefined)))) {
         return { ok:false, message:"Supply only settings for this service. Inspection needs minutes, dispatch needs a profile, trains needs trains or cars_per_train." };
       }
-      return engineAction(ops, "Checking ride #"+request.ride_id+".", () => ops.engine.serviceRide!(request));
+      return engineAction(ops, "Checking ride #"+request.ride_id+".", () => ops.engine.serviceRide(request));
     },
   },
 
@@ -647,7 +647,6 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
     def: ACTION_MANAGE_LAND,
     modes: MANAGE,
     async prepare(ops, args) {
-      if (!ops.engine.manageLand) return { ok: false, message: "Land survey unavailable." };
       const action = args.action as "survey" | "buy" | "cancel";
       const quote = args.quote as number | undefined;
       const cap = args.max_cost_dollars === undefined ? undefined : Math.floor(Number(args.max_cost_dollars) * 10);
@@ -658,7 +657,7 @@ export const ACTION_HANDLERS: readonly ActionHandler[] = [
       if (args.zone_id !== undefined && (!zone || action !== "survey"))
         return { ok: false, message: "Use a valid zone_id with survey only." };
       const near = zone && { x: zone.centerX, y: zone.centerY };
-      return engineAction(ops, "Land " + action + ".", () => ops.engine.manageLand!({ action, quote, cap, near }));
+      return engineAction(ops, "Land " + action + ".", () => ops.engine.manageLand({ action, quote, cap, near }));
     },
   },
 

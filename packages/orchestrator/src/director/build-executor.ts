@@ -11,7 +11,7 @@ import type { IpcClient } from "../bridge/ipc-client.ts";
 import { availableRideName } from "../solver/ride-names.ts";
 import { bindStep, type BuildPlan } from "../solver/build-plan.ts";
 import type { Stage, StagedBuild } from "../stage/stage.ts";
-import { formatDollars } from "./presenter.ts";
+import { formatDollars } from "./currency.ts";
 
 /** Why a build did not complete. */
 type BuildFailure =

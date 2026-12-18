@@ -15,6 +15,7 @@ import {
 import { pathAccess, type Gate } from "../../world/path-access.ts";
 import { executeStagedSteps } from "../../stage/run-steps.ts";
 import type { LiveContext } from "./context.ts";
+import type { PathAction } from "../engine.ts";
 
 const place = (g: Gate, object: number): EngineActionCall => ({
   action: "bannerplace",
@@ -160,9 +161,11 @@ export async function listPaths(ctx: LiveContext, history: PathHistory) {
   return { ...survey, links, repairs, closures };
 }
 
+export type PathSurvey = Awaited<ReturnType<typeof listPaths>>;
+
 export async function managePaths(
   ctx: LiveContext,
-  action: "close" | "reopen" | "remove" | "reconnect",
+  action: PathAction,
   id: string,
   history: PathHistory,
 ) {

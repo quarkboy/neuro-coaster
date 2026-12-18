@@ -13,9 +13,12 @@ import type {
   CommitSiteOptions,
   CrisisEvent,
   DirectorEngine,
+  PathAction,
   PlacementMenu,
   SiteProposal,
 } from "../../packages/orchestrator/src/director/engine.ts";
+import type { PathSurvey } from "../../packages/orchestrator/src/director/live/paths.ts";
+import type { ServiceRequest } from "../../packages/orchestrator/src/director/live/service.ts";
 import type { BuildMenuOption } from "../../packages/orchestrator/src/director/presenter.ts";
 import type { DirectorWorldView } from "../../packages/orchestrator/src/world/world-view.ts";
 import type { BuildCategory } from "../../packages/orchestrator/src/director/schemas.ts";
@@ -204,6 +207,9 @@ export class StubDirectorEngine implements DirectorEngine {
   cameraFocuses: Array<{ targetType: string; targetId?: number }> = [];
   crisisResolutions: Array<{ kind: string; choice: number }> = [];
   hudUpdates: HudStateParams[] = [];
+  /** A park with no paths worth reporting. */
+  paths = { active: 0, physical: 0, junctions: 0, deadEnds: 0, core: 0, detours: [], signed: [],
+    links: [], repairs: [], closures: [] } as unknown as PathSurvey;
 
   async refreshWorld(): Promise<DirectorWorldView> {
     return this.world;
@@ -429,5 +435,26 @@ export class StubDirectorEngine implements DirectorEngine {
   }
   async updateHud(params: HudStateParams): Promise<void> {
     this.hudUpdates.push(params);
+  }
+  async editRideDraft(): Promise<CommitSiteFeedback> {
+    return { ok: false, message: "The stub has no ride drafts." };
+  }
+  async serviceRide(request: ServiceRequest): Promise<ActionExecutionFeedback> {
+    return { ok: true, message: `Serviced ride #${request.ride_id} (${request.action}).` };
+  }
+  async manageLand(): Promise<ActionExecutionFeedback> {
+    return { ok: true, message: "Land surveyed." };
+  }
+  async listPaths(): Promise<PathSurvey> {
+    return this.paths;
+  }
+  repairPrompt(): string | undefined {
+    return undefined;
+  }
+  async managePaths(action: PathAction, id: string): Promise<ActionExecutionFeedback> {
+    return { ok: true, message: `Paths: ${action} ${id}.` };
+  }
+  async listScenery(): Promise<string[]> {
+    return [];
   }
 }

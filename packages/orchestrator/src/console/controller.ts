@@ -3,7 +3,9 @@ import { isGameSpeed, type GameSpeed } from "@neuro-coaster/protocol";
 import type { CoasterBuilderView } from "../coaster/session.ts";
 import type { ActionExecutionFeedback, PlacementMenu } from "../director/engine.ts";
 import type { ActivityEntry, ParkDirector } from "../director/park-director.ts";
-import { formatDate, formatDollars } from "../director/presenter.ts";
+import { formatDollars } from "../director/currency.ts";
+import type { RideDraftView } from "../director/live/ride-draft.ts";
+import { formatDate } from "../director/presenter.ts";
 import type { DirectorWorldView } from "../world/world-view.ts";
 import type { MockPlaybook } from "../director/mock.ts";
 import type { NeuroClient } from "../neuro/client.ts";
@@ -62,7 +64,7 @@ interface AgentConsoleState {
   totalProfitTenths: number;
   totalProfitFormatted: string;
   activeMenu: AgentActiveMenuSnapshot | null;
-  activeRideDraft?: import("../director/live/ride-draft.ts").RideDraftView | null;
+  activeRideDraft?: RideDraftView | null;
   activeCoasterDraft: AgentCoasterDraftSnapshot | null;
   activeCrisis: AgentCrisisSnapshot | null;
 }
@@ -149,7 +151,7 @@ export interface ConsoleStateSnapshot {
     ownerId?: string;
   }>;
   activeMenu: AgentActiveMenuSnapshot | null;
-  activeRideDraft?: import("../director/live/ride-draft.ts").RideDraftView | null;
+  activeRideDraft?: RideDraftView | null;
   activeCoasterDraft: AgentCoasterDraftSnapshot | null;
   activeCrisis: AgentCrisisSnapshot | null;
   activity: ActivityEntry[];

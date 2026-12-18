@@ -17,7 +17,7 @@ import {
   GROUND_STYLES,
   TERRAFORM_OPERATIONS,
 } from "./options.ts";
-import { CAMERA_TARGETS, GUEST_ACTIONS, RIDE_STATUSES, MAX_HANDYMAN_HIRES, STAFF_ACTIONS } from "./engine.ts";
+import { CAMERA_TARGETS, GUEST_ACTIONS, PATH_ACTIONS, RIDE_STATUSES, MAX_HANDYMAN_HIRES, STAFF_ACTIONS } from "./engine.ts";
 
 export type DirectorMode = "PARK_DIRECTOR" | "PLACEMENT_MODE" | "COASTER_BUILDER" | "RIDE_BUILDER";
 
@@ -93,7 +93,7 @@ export const ACTION_MANAGE_PATHS: NeuroActionDef = {
   name: "manage_paths",
   description: "Inspect paths first. Close a detour by ID with one-way no-entry banners, preserving the route back. Reopen a whole closure by its ID or one owned sign by its sign ID. Remove permanently only by tested closure ID when clear. Reconnect by station fence ID or construction repair ID. Rebalance cleaners afterwards.",
   schema: { type: "object", properties: {
-    action: { type: "string", enum: ["close", "reopen", "remove", "reconnect"] },
+    action: { type: "string", enum: PATH_ACTIONS },
     id: { type: "string", minLength: 1, maxLength: 40 },
   }, required: ["action", "id"], additionalProperties: false },
 };

@@ -16,7 +16,8 @@ import {
 } from "@neuro-coaster/protocol";
 import { IpcClient } from "../packages/orchestrator/src/bridge/ipc-client.ts";
 import { SceneRunner, type LiveContext } from "../packages/orchestrator/src/director/live/context.ts";
-import { furnishArea, terraformZone, validateDecorations } from "../packages/orchestrator/src/director/live/landscaping.ts";
+import { validateDecorations } from "../packages/orchestrator/src/director/live/decoration-budget.ts";
+import { furnishArea, terraformZone } from "../packages/orchestrator/src/director/live/landscaping.ts";
 import type { BuildStep } from "../packages/orchestrator/src/solver/build-plan.ts";
 import { HeadlessStage } from "../packages/orchestrator/src/stage/stage.ts";
 import { formatInspectReport } from "../packages/orchestrator/src/director/presenter.ts";
